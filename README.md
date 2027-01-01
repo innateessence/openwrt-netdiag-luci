@@ -1,6 +1,6 @@
 # OpenWrt Network Diagnostics for LuCI
 
-A lightweight, self-hosted diagnostic dashboard under **Status → Network Diagnostics** in LuCI. The Python installer runs from a Linux or macOS workstation and deploys a shell/ucode collector, LuCI view, read permissions and two cron entries over SSH. It does not require Python on the router.
+A self-hosted diagnostic dashboard under **Status → Network Diagnostics** in LuCI. The native OpenWrt APK includes a LuCI configuration page and a supervised collector; no SSH is required to configure or operate the installed app. A separate workstation-based installer remains available for legacy deployments.
 
 - Per-minute WAN/LAN link status, utilization, Ethernet errors, CRC errors, drops, and carrier changes.
 - IPv4/IPv6 reachability, packet loss, latency, jitter, local DNS timing, and optional LAN access-point probes.
@@ -8,6 +8,38 @@ A lightweight, self-hosted diagnostic dashboard under **Status → Network Diagn
 - Debounced incident detection and recovery history; day/week/month charts refreshed every two minutes.
 - Up to 30 UTC dates of local JSONL history, with bounded-size chart summaries in RAM.
 - Optional integration with an existing compatible speed-test collector (not installed by this project).
+
+## Screenshots (dark mode)
+
+The screenshots show the actual application views with simulated data.
+
+![Network Diagnostics dashboard in dark mode](docs/screenshots/dashboard-dark.png)
+
+![Network Diagnostics settings in dark mode](docs/screenshots/settings-dark.png)
+
+## Quick start — native APK (recommended)
+
+1. Download the `luci-app-netdiag-*.apk` and `SHA256SUMS` from [GitHub Releases](https://github.com/innateessence/openwrt-netdiag-luci/releases). The package is architecture-independent (`noarch`), but its dependencies must be available for your OpenWrt 25.12 device.
+2. In LuCI, open **System → Software**, update package lists, and try **Upload Package…**. Verify the downloaded package checksum first. Some stock OpenWrt 25.12 builds reject third-party unsigned APK uploads ([upstream issue](https://github.com/openwrt/luci/issues/8482)); if so, install the verified local file once using `apk add --allow-untrusted /tmp/upload.apk` from a trusted administrative session. Do not disable signature verification globally. The first release is a prerelease and has not been tested on physical hardware.
+3. Refresh LuCI or sign in again. Open **Status → Network Diagnostics Settings**. Review the detected WAN and LAN interfaces, expected speeds, and history location. Enable monitoring and click **Save & Apply**.
+4. Visit **Status → Network Diagnostics**. The first sample should appear within a minute. The collector runs under procd and starts automatically on reboot when enabled.
+
+The native package initializes a private `/etc/netdiag/config.json` (editable through the web UI). It defaults to disabled monitoring and RAM history (up to two UTC dates). For persistent 30-date history, select disk mode only on a sufficiently large writable native block-device root. The collector writes JSONL history to `/root/netdiag-app` in disk mode and to RAM otherwise. Removing the package stops the service and retains saved configuration and disk history. The native package uses Python 3 for its local profile-validation/templating controller and shell/ucode for collection. It does not require a separate computer or SSH after installation.
+
+The native package and legacy SSH installer use separate paths: remove the legacy dashboard and stop its collection before enabling native collection to avoid duplicate probes and duplicate Status entries. Existing legacy history is not automatically migrated.
+
+## Building an APK locally
+
+GitHub Actions builds a versioned APKv3 release from `VERSION`, runs the tests, and publishes a SHA-256 checksum. A release is not overwritten; increment the version for a new release. On a Linux build host with Python 3 and apk-tools v3 including `mkpkg`:
+
+```sh
+python3 -m unittest discover -s tests -v
+python3 package/build.py
+```
+
+## Legacy workstation installer
+
+The instructions below apply only to the optional SSH installer, not the native package.
 
 ## Requirements and limitations
 

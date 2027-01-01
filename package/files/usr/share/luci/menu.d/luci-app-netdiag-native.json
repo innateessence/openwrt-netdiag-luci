@@ -1,0 +1,14 @@
+{
+  "admin/status/netdiag-app": {
+    "title": "Network Diagnostics",
+    "order": 9,
+    "action": {"type":"view","path":"status/netdiag-app"},
+    "depends": {"acl":["luci-app-netdiag-native"]}
+  },
+  "admin/status/netdiag-settings": {
+    "title": "Network Diagnostics Settings",
+    "order": 10,
+    "action": {"type":"view","path":"status/netdiag-settings"},
+    "depends": {"acl":["luci-app-netdiag-native"]}
+  }
+}
