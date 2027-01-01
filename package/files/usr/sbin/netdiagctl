@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """Root-only controller for the native LuCI package; fixed paths and strict profiles."""
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,7 @@ CONFIG = Path('/etc/netdiag/config.json')
 RUNTIME = Path('/tmp/netdiag-app')
 DISK = Path('/root/netdiag-app')
 SERVICE = '/etc/init.d/netdiag'
-ENGINE = Path('/usr/share/netdiag/engine.py')
+SOURCE_ROOT = Path('/usr/share/netdiag')
 DEFAULTS = dict(enabled=False, wan_interface='eth0', lan_bridge='br-lan',
                 lan_uplink='eth1', monitored_interfaces=['eth0','eth1'],
                 wan_expected_mbps=0, lan_expected_mbps=0, access_point_ipv4=None,
@@ -116,27 +115,27 @@ def validate(c, live=False):
     return c
 
 def templates(c):
-    spec=importlib.util.spec_from_file_location('netdiag_engine',ENGINE)
-    engine=importlib.util.module_from_spec(spec); spec.loader.exec_module(engine)
-    # Derive the display hostname; do not interpolate arbitrary shell characters.
-    host=re.sub('[^A-Za-z0-9_-]','-',socket.gethostname())[:63] or 'OpenWrt'
-    legacy=dict(target='root@localhost',hostname=host,architecture=platform.machine(),
-                root_device='unused',root_filesystem='ext4')
-    legacy.update({k:v for k,v in c.items() if k not in ('enabled','storage')})
-    render=engine.renderer(legacy)
-    collector=re.search(r"<<'END_COLLECT'\n(.*?)^END_COLLECT$",engine.SAMPLE,re.M|re.S)[1]
-    compute=re.search(r"<<'END_COMPUTE'\n(.*?)^END_COMPUTE$",engine.SAMPLE,re.M|re.S)[1]
-    collector=collector.replace('cd "${0%/*}"','cd "$1"').replace('ucode ./compute.uc "$t"','ucode /tmp/netdiag-app/compute.uc "$t"')
-    if c['storage']=='ram':
-        # Retain today and the preceding day, limiting flash writes and RAM usage.
-        compute=compute.replace('date(now-29*86400)','date(now-86400)')
-        compute=compute.replace("watch('disk',free==null ? null : free<@ND_MIN_DISK_MIB@", "watch('disk',null")
-    data=DISK if c['storage']=='disk' else RUNTIME/'data'
-    # Keep the per-sample WAN identity for rollups across profile changes.
-    compute=compute.replace('let sample={ts:now,','let sample={wan_interface:"@ND_WAN@",ts:now,')
-    rollup=engine.ASSETS['rollup'][2].replace('/root/netdiag/history/',str(data)+'/history/').replace('/tmp/netdiag-luci/','/tmp/netdiag-app/charts/')
-    rollup=rollup.replace("row.ports ? row.ports['@ND_WAN@'] : null", "row.ports ? row.ports[row.wan_interface ?? '@ND_WAN@'] : null")
-    return data,render(collector),render(compute),render(rollup)
+    # The package carries the shared Python modules and separate language-specific sources.
+    if str(SOURCE_ROOT) not in sys.path:
+        sys.path.insert(0, str(SOURCE_ROOT))
+    from netdiag.assets import collector_sources
+
+    host = re.sub('[^A-Za-z0-9_-]', '-', socket.gethostname())[:63]
+    if not host or not host[0].isalnum():
+        host = 'OpenWrt'
+    legacy = dict(target='root@localhost', hostname=host, architecture=platform.machine(),
+                  root_device='unused', root_filesystem='ext4')
+    legacy.update({key: value for key, value in c.items() if key not in ('enabled', 'storage')})
+    data = DISK if c['storage'] == 'disk' else RUNTIME / 'data'
+    persistent = c['storage'] == 'disk'
+    files = collector_sources(
+        legacy,
+        history_dir=str(data / 'history') + '/',
+        chart_dir=str(RUNTIME / 'charts') + '/',
+        history_days=30 if persistent else 2,
+        disk_alert=persistent,
+    )
+    return data, files['collect.sh'], files['compute.uc'], files['rollup.uc']
 
 def prepare(c):
     validate(c,live=True)

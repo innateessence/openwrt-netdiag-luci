@@ -10,7 +10,7 @@ cd "$data"
 n=0
 while :; do
     start=$(date +%s)
-    if "$base/collect.sh" "$data"; then
+    if "$base/collect.sh" "$data" "$base/compute.uc"; then
         if [ -s "$data/status.json" ]; then
             cp "$data/status.json" "$base/status.new"
             mv "$base/status.new" "$base/status.json"

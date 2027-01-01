@@ -1,0 +1,44 @@
+[
+  {
+    "name": "dashboard.js",
+    "source": "luci/dashboard.js",
+    "target": "/www/luci-static/resources/view/status/netdiag.js",
+    "mode": "644"
+  },
+  {
+    "name": "dashboard.css",
+    "source": "luci/dashboard.css",
+    "target": "/www/luci-static/resources/view/status/netdiag.css",
+    "mode": "644"
+  },
+  {
+    "name": "dashboard.json",
+    "source": null,
+    "target": "/root/netdiag/dashboard.json",
+    "mode": "600"
+  },
+  {
+    "name": "acl.json",
+    "source": "luci/legacy-acl.json",
+    "target": "/usr/share/rpcd/acl.d/luci-app-netdiag.json",
+    "mode": "644"
+  },
+  {
+    "name": "menu.json",
+    "source": "luci/legacy-menu.json",
+    "target": "/usr/share/luci/menu.d/luci-app-netdiag.json",
+    "mode": "644"
+  },
+  {
+    "name": "rollup.uc",
+    "source": "charts/rollup.uc",
+    "target": "/root/netdiag/luci-rollup.uc",
+    "mode": "600"
+  },
+  {
+    "name": "refresh.sh",
+    "source": "charts/refresh.sh",
+    "target": "/root/netdiag/luci-refresh.sh",
+    "mode": "700"
+  }
+]

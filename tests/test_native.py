@@ -11,7 +11,7 @@ def module(name,path):
     spec=importlib.util.spec_from_loader(name,importlib.machinery.SourceFileLoader(name,str(path)))
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 CTL=module('ctl',ROOT/'package/files/usr/sbin/netdiagctl')
-CTL.ENGINE=ROOT/'openwrt-netdiag-luci.py'
+CTL.SOURCE_ROOT=ROOT
 BUILD=module('build',ROOT/'package/build.py')
 class Native(unittest.TestCase):
     def test_disabled_default(self):
@@ -30,6 +30,9 @@ class Native(unittest.TestCase):
             d=Path(t)/'pkg';BUILD.stage(d)
             self.assertTrue((d/'www/luci-static/resources/view/status/netdiag-settings.js').is_file())
             self.assertTrue((d/'usr/sbin/netdiagctl').stat().st_mode&0o100)
+            self.assertTrue((d/'www/luci-static/resources/view/status/netdiag-app.css').is_file())
+            self.assertTrue((d/'usr/share/netdiag/netdiag/resources/collector/compute.uc').is_file())
+            self.assertFalse((d/'usr/share/netdiag/engine.py').exists())
             for p in [d/'etc/init.d/netdiag',d/'usr/libexec/netdiag-run',*ROOT.glob('package/*sh')]:
                 subprocess.run(['sh','-n',str(p)],check=True)
             if shutil.which('node'):

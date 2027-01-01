@@ -1,0 +1,7 @@
+body{background:#151d27;color:#f0f5fd;margin:0 auto;padding:24px;max-width:1240px;font:14px/1.5 system-ui,sans-serif}
+a{color:#79b2ff}#demo{font-size:12px;color:#afbed1;margin-bottom:18px;border-bottom:1px solid #39475a;padding-bottom:9px}
+.cbi-section{background:#1f2936;border:1px solid #39475a;border-radius:10px;padding:15px 22px;margin:16px 0}
+h2{font-size:24px;margin:0 0 12px}h3{margin:0 0 14px}.cbi-value{display:grid;grid-template-columns:minmax(180px,34%) 1fr;gap:18px;padding:10px 0;border-top:1px solid #39475a}
+.cbi-value-title{font-weight:600}.cbi-input-text,.cbi-input-select{background:#263447;color:#f0f5fd;border:1px solid #52627a;border-radius:5px;padding:8px;width: min(90%,370px);font:inherit}
+.cbi-value-description{color:#afbed1;font-size:12px;margin-top:5px}.btn{background:#245ba1;color:white;padding:10px 18px;border:0;border-radius:6px;font:inherit;font-weight:600}
+

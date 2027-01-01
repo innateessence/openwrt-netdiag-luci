@@ -1,0 +1,29 @@
+{
+  "luci-app-netdiag": {
+    "description": "Read network diagnostics snapshots and chart summaries",
+    "read": {
+      "ubus": {
+        "file": [
+          "read"
+        ]
+      },
+      "file": {
+        "/root/netdiag/status.json": [
+          "read"
+        ],
+        "/tmp/netdiag-luci/day.json": [
+          "read"
+        ],
+        "/tmp/netdiag-luci/week.json": [
+          "read"
+        ],
+        "/tmp/netdiag-luci/month.json": [
+          "read"
+        ],
+        "/root/netdiag/dashboard.json": [
+          "read"
+        ]
+      }
+    }
+  }
+}

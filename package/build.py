@@ -1,47 +1,32 @@
 #!/usr/bin/env python3
 """Stage the native OpenWrt package and generate its shared dashboard."""
 import argparse
-import importlib.util
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import os
+import sys
 
 ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from netdiag.assets import dashboard_source, dashboard_styles
 VERSION=(ROOT/'VERSION').read_text().strip()
 NAME='luci-app-netdiag'
 URL='https://github.com/innateessence/openwrt-netdiag-luci'
 def native_view():
-    spec=importlib.util.spec_from_file_location('engine',ROOT/'openwrt-netdiag-luci.py')
-    engine=importlib.util.module_from_spec(spec);spec.loader.exec_module(engine)
-    js=engine.ASSETS['view'][2]
-    js=js.replace("const statusFile='/root/netdiag/status.json';", "let cfg;\nconst statusFile='/tmp/netdiag-app/status.json';")
-    js=js.replace('/tmp/netdiag-luci/','/tmp/netdiag-app/charts/')
-    js=js.replace(' render() {',''' load() { return fs.read('/etc/netdiag/config.json').then(JSON.parse).catch(()=>({enabled:false})); },
- render(profile) {
-  cfg=profile;
-  if(!cfg.enabled) {
-    const box=div('',title('Network Diagnostics'),cap('Monitoring is disabled. Configure the router profile to begin collecting samples.'));
-    const link=el('a','','Open Network Diagnostics Settings');
-    link.href=L.url('admin/status/netdiag-settings');box.append(link);return box;
-  }''',1)
-    js=js.replace("next.host!=='@ND_HOST@'","typeof next.host!=='string'")
-    js=js.replace("'@ND_HOST@'","'Network Diagnostics'")
-    markers={"'@ND_WAN@'":"cfg.wan_interface","'@ND_LAN@'":"cfg.lan_uplink",
-             '@ND_PORTS@':'cfg.monitored_interfaces','@ND_WAN_RATE@':'cfg.wan_expected_mbps',
-             '@ND_LAN_RATE@':'cfg.lan_expected_mbps','@ND_AP_ENABLED@':'Boolean(cfg.access_point_ipv4)',
-             '@ND_SPEEDTEST@':'cfg.speedtest_enabled'}
-    for key,value in markers.items(): js=js.replace(key,value)
-    if '@ND_' in js: raise ValueError('Unresolved dashboard template')
-    return js
+    """Build the native view from the shared JavaScript source."""
+    return dashboard_source(native=True)
 
 def stage(dest):
     shutil.copytree(ROOT/'package/files',dest,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
     (dest/'usr/share/netdiag').mkdir(parents=True,exist_ok=True)
-    shutil.copyfile(ROOT/'openwrt-netdiag-luci.py',dest/'usr/share/netdiag/engine.py')
+    shutil.copytree(ROOT/'netdiag', dest/'usr/share/netdiag/netdiag',
+                    ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     shutil.copyfile(ROOT/'LICENSE',dest/'usr/share/netdiag/LICENSE')
-    p=dest/'www/luci-static/resources/view/status/netdiag-app.js';p.write_text(native_view())
+    view_dir = dest/'www/luci-static/resources/view/status'
+    (view_dir/'netdiag-app.js').write_text(native_view(), encoding='utf-8')
+    (view_dir/'netdiag-app.css').write_text(dashboard_styles(), encoding='utf-8')
     for p in dest.rglob('*'):
         if p.is_file(): p.chmod(0o755 if p.name in ('netdiagctl','netdiag-run','netdiag') else 0o644)
     # OpenWrt package bookkeeping; mutable config is initialized by the post-install script.

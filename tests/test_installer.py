@@ -1,82 +1,127 @@
+"""Legacy profile validation, archive transport and language-specific resources."""
+
 import hashlib
-import importlib.util
+import io
 import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
+from netdiag.assets import dashboard_source, dashboard_styles
+from netdiag.config import load_config
+from netdiag.installer import bundle, bundle_files, remote_command
+
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('installer', ROOT / 'openwrt-netdiag-luci.py')
-INSTALLER = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(INSTALLER)
 
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
-        self.config = INSTALLER.load_config(ROOT / 'config.example.json')
+        self.config = load_config(ROOT / "config.example.json")
 
     def validate(self, changes):
         config = dict(self.config, **changes)
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / 'config.json'
-            p.write_text(json.dumps(config))
-            return INSTALLER.load_config(p)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            return load_config(path)
 
     def test_alternate_configuration(self):
         config = self.validate(dict(
-            target='root@router.test', hostname='router-test', architecture='aarch64',
-            root_device='mmcblk0p2', lan_bridge='bridge-test',
-            wan_interface='wan-1', lan_uplink='lan-1',
-            monitored_interfaces=['wan-1','lan-1','lan-2'],
-            access_point_ipv4='10.20.30.40', wan_expected_mbps=2500,
+            target="root@router.test", hostname="router-test", architecture="aarch64",
+            root_device="mmcblk0p2", lan_bridge="bridge-test",
+            wan_interface="wan-1", lan_uplink="lan-1",
+            monitored_interfaces=["wan-1", "lan-1", "lan-2"],
+            access_point_ipv4="10.20.30.40", wan_expected_mbps=2500,
             lan_expected_mbps=0, speedtest_enabled=True,
         ))
-        payload = INSTALLER.payload('install',config)
-        self.assertNotIn('@ND_',payload)
-        self.assertIn("ports['wan-1']",payload)
-        self.assertIn('probe ap 4 bridge-test 10.20.30.40',payload)
-        self.assertIn('mmcblk0p2/dev',payload)
-        self.assertNotIn('eth6',payload)
-        subprocess.run(['sh','-n'],input=payload,text=True,check=True)
+        files = bundle_files(config)
+        self.assertIn("ports['wan-1']", files["compute.uc"])
+        self.assertIn("probe ap 4 bridge-test 10.20.30.40", files["collect.sh"])
+        self.assertIn("mmcblk0p2/dev", files["verify.sh"])
+        self.assertEqual(json.loads(files["dashboard.json"])["wan_interface"], "wan-1")
+        for name, text in files.items():
+            with self.subTest(name=name):
+                self.assertNotIn("@ND_", text)
 
     def test_reject_unsafe_profiles(self):
         for changes in (
-            {'hostname':'router;evil'}, {'root_device':'../../etc/passwd'},
-            {'target':'-oProxyCommand=evil'}, {'wan_interface':'eth0;evil'},
-            {'monitored_interfaces':['eth0','eth0']}, {'access_point_ipv4':'bad'},
-            {'wan_expected_mbps':True}, {'speedtest_enabled':'false'},
-            {'min_free_mib':0}, {'root_filesystem':'overlay'},
+            {"hostname": "router;evil"}, {"root_device": "../../etc/passwd"},
+            {"target": "-oProxyCommand=evil"}, {"wan_interface": "eth0;evil"},
+            {"monitored_interfaces": ["eth0", "eth0"]}, {"access_point_ipv4": "bad"},
+            {"wan_expected_mbps": True}, {"speedtest_enabled": "false"},
+            {"min_free_mib": 0}, {"root_filesystem": "overlay"},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.validate(changes)
 
-    def test_payloads_and_asset_hashes(self):
-        for mode in ('check','install','remove'):
+    def test_archive_and_checksums(self):
+        expected = bundle_files(self.config)
+        with tarfile.open(fileobj=io.BytesIO(bundle(self.config)), mode="r:") as archive:
+            self.assertEqual(set(archive.getnames()), set(expected))
+            for name, text in expected.items():
+                data = archive.extractfile(name).read()
+                self.assertEqual(data, text.encode("utf-8"))
+                if name != "checksums.sha256":
+                    digest = hashlib.sha256(data).hexdigest()
+                    self.assertIn(f"{digest}  {name}\n", expected["checksums.sha256"])
+                if name.endswith(".sh"):
+                    subprocess.run(["sh", "-n"], input=text, text=True, check=True)
+                    self.assertNotIn("ucode -e", text)
+
+    def test_remote_command_modes(self):
+        for mode in ("check", "install", "remove"):
             with self.subTest(mode=mode):
-                payload = INSTALLER.payload(mode, self.config)
-                self.assertNotIn('@ND_',payload)
-                subprocess.run(['sh','-n'],input=payload,text=True,check=True)
-                for key in INSTALLER.ASSETS:
-                    match = re.search(r'cat >"\$t/'+key+r'" <<\'__FILE_END__\'\n(.*?)^__FILE_END__$',payload,re.M|re.S)
-                    self.assertIsNotNone(match,key)
-                    digest = hashlib.sha256(match[1].encode()).hexdigest()
-                    self.assertIn(digest+'  $t/'+key,payload)
-        # The payload embeds the generated shell collector as a heredoc: parse that too.
-        collector = re.search(r'^cat >"\$t/collect.sh" <<\'END_COLLECT\'\n(.*?)^END_COLLECT$',payload if mode!='remove' else INSTALLER.payload('check',self.config),re.M|re.S)
-        subprocess.run(['sh','-n'],input=collector[1],text=True,check=True)
+                cmd = remote_command(mode)
+                subprocess.run(["sh", "-n", "-c", cmd], check=True)
+                self.assertTrue(cmd.endswith(mode))
+        with self.assertRaises(ValueError):
+            remote_command("rm -rf /")
 
-    @unittest.skipUnless(shutil.which('node'),'Node is optional')
-    def test_luci_javascript(self):
-        config = self.validate({'wan_interface':'wan-1','lan_uplink':'lan-1','monitored_interfaces':['wan-1','lan-1']})
-        js=INSTALLER.renderer(config)(INSTALLER.ASSETS['view'][2])
-        with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'view.cjs'
-            p.write_text(js)
-            subprocess.run(['node','--check',str(p)],check=True)
+    def test_bootstrap_checks_archive_before_running_setup(self):
+        setup = (ROOT / "tests/fixtures/bootstrap-setup.sh").read_bytes()
+        files = {"setup.sh": setup, "probe.txt": b"verified\n"}
+        checksums = "".join(
+            f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+            for name, data in files.items()
+        ).encode()
+
+        for corrupt in (False, True):
+            with self.subTest(corrupt=corrupt):
+                stream = io.BytesIO()
+                payload = dict(files, **{"checksums.sha256": checksums})
+                if corrupt:
+                    payload["probe.txt"] = b"modified\n"
+                with tarfile.open(fileobj=stream, mode="w") as archive:
+                    for name, data in payload.items():
+                        member = tarfile.TarInfo(name)
+                        member.size = len(data)
+                        archive.addfile(member, io.BytesIO(data))
+                result = subprocess.run(
+                    ["sh", "-c", remote_command("check")],
+                    input=stream.getvalue(), capture_output=True,
+                )
+                if corrupt:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, b"verified\n")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is optional")
+    def test_shared_dashboard(self):
+        self.assertIn("#nd", dashboard_styles())
+        for native in (False, True):
+            js = dashboard_source(native=native)
+            self.assertNotIn("const CSS", js)
+            self.assertNotIn("@ND_", js)
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "view.cjs"
+                path.write_text(js, encoding="utf-8")
+                subprocess.run(["node", "--check", str(path)], check=True)
 
 
-if __name__=='__main__':
+if __name__ == "__main__":
     unittest.main()

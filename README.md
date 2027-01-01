@@ -30,7 +30,7 @@ The native package and legacy SSH installer use separate paths: remove the legac
 
 ## Building an APK locally
 
-GitHub Actions builds a versioned APKv3 release from `VERSION`, runs the tests, and publishes a SHA-256 checksum. A release is not overwritten; increment the version for a new release. On a Linux build host with Python 3 and apk-tools v3 including `mkpkg`:
+GitHub Actions runs two independent CI checks, **Tests** and **Build APK**, on pull requests and relevant pushes. Both must succeed before a versioned release is published on main. The build inspects the APKv3 metadata and verifies a SHA-256 checksum. A release is not overwritten; increment `VERSION` for a new release. On a Linux build host with Python 3 and apk-tools v3 including `mkpkg`:
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -46,7 +46,7 @@ The instructions below apply only to the optional SSH installer, not the native 
 - Targeted at OpenWrt 25.12 with standard LuCI status module, rpcd file plugin, ucode (including fs), working root SSH access, and running/enabled cron.
 - Designed for a router with a sufficiently large writable **block-device root filesystem** (originally x86-64/ext4 on an SSD). Do not install on a small internal flash/overlay squashfs device: the minute-by-minute persistent samples may cause wear. Custom hardware, filesystems, and configurations need validation with the preflight. The installer deliberately rejects unexpected mounts.
 - WAN must be a physical Ethernet interface configured directly as the UCI WAN device; LAN uplink must be a member of the selected LAN bridge. PPPoE/tunnel, VLAN/switch-only, wireless WAN, and other layouts are not yet supported as separate route/probe interfaces.
-- Workstation: Python 3.9+ and OpenSSH. Router: BusyBox shell, ip, nslookup, ping, ucode, flock, crontab, mktemp, grep, tail, cmp, sha256sum, ubus, and standard LuCI components.
+- Workstation: Python 3.9+ and OpenSSH. Router: BusyBox shell and tar, ip, nslookup, ping, ucode, flock, crontab, mktemp, grep, tail, cmp, sha256sum, ubus, and standard LuCI components.
 - No real router has been tested with this generalized version yet. Run the preflight first; report hardware-specific failures through GitHub issues without posting private network data.
 
 ## Configure
@@ -107,6 +107,26 @@ The collector, its per-minute job, and history remain in `/root/netdiag`. To sto
 
 The router initiates periodic small pings to Cloudflare and Google, sends local resolver queries for example.com and openwrt.org, and may try an HTTPS fallback to example.com if both IPv4 probes fail. Optional AP probes stay on the LAN. No traffic payloads, raw DNS responses or client identities are retained; diagnostic history contains timestamps, aggregated counters, and host/interface labels. History is stored locally and the authenticated LuCI status view receives read-only access to the report and chart summaries. Do not expose LuCI directly to the internet. Keep SSH host-key verification enabled.
 
+## Source layout
+
+The entry point is a small Python CLI. Python validates profile data and transmits an archive of independently checksummed files over SSH; no shell, ucode, CSS or JavaScript is embedded in Python.
+
+| Path | Responsibility |
+| --- | --- |
+| `openwrt-netdiag-luci.py` | Legacy installer CLI |
+| `netdiag/config.py` | Profile validation and template data |
+| `netdiag/installer.py` | Tar archive transport and CLI logic |
+| `netdiag/assets.py` | Shared resource loader |
+| `netdiag/resources/collector/` | Separate shell sampler and ucode report computation |
+| `netdiag/resources/charts/` | ucode chart processing and shell refresh wrapper |
+| `netdiag/resources/luci/` | JavaScript dashboard, CSS and JSON menu/ACL |
+| `netdiag/resources/installer/` | Standalone shell steps, ucode validation and JSON manifest |
+| `package/` | Native APK staging, LuCI settings and procd service |
+| `scripts/preview/` | Separate HTML, CSS and JavaScript offline preview harness |
+| `tests/` | Python tests and source syntax checks |
+
+The native package uses the same collector and dashboard sources. The legacy installer still refuses to overwrite existing differing assets: if upgrading a legacy deployment from v0.1.0 or earlier, remove the old dashboard with that exact older installer/profile before installing this version. The legacy collector and history are kept. Upgrade the native APK normally.
+
 ## Development
 
 Run local tests without connecting to a router:
@@ -115,7 +135,7 @@ Run local tests without connecting to a router:
 python3 -m unittest discover -s tests -v
 ```
 
-The tests validate profile rejection, generated shell syntax, template substitutions, and (if Node is installed) LuCI JavaScript syntax. They do not replace a real-device installation test.
+The tests validate profile rejection, archive checksums, standalone shell syntax, template substitutions, and (if Node is installed) LuCI JavaScript syntax. They do not replace a real-device installation test.
 
 ## License
 
