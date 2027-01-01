@@ -1,0 +1,340 @@
+"""Exercise rendered collector and chart sources with a real ucode runtime."""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+from netdiag.assets import collector_sources
+
+
+ROOT = Path(__file__).resolve().parents[1]
+UCODE = shutil.which("ucode")
+NOW = 1798876800  # 2027-01-01 16:00:00 UTC
+RAM_LIMIT = 8 * 1024 * 1024
+
+
+def dated_file(timestamp):
+    return datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat() + ".jsonl"
+
+
+def replace_once(source, old, new):
+    if source.count(old) != 1:
+        raise AssertionError(f"Expected one fixture hook for {old!r}")
+    return source.replace(old, new, 1)
+
+
+@unittest.skipUnless(UCODE, "ucode is required for collector and chart tests")
+class DataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.command = [UCODE]
+        module_dir = os.environ.get("UCODE_TEST_MODULE_DIR")
+        if module_dir:
+            cls.command += ["-L", module_dir]
+        cls.chart_uid = os.geteuid()
+        if cls.chart_uid and shutil.which("unshare"):
+            test = subprocess.run(["unshare", "-Ur", "true"], capture_output=True)
+            if test.returncode == 0:
+                cls.command = ["unshare", "-Ur", *cls.command]
+                cls.chart_uid = 0
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.data = self.root / "live"
+        self.history = self.root / "history"
+        self.probes = self.root / "probes"
+        self.charts = self.root / "charts"
+        for path in (self.data, self.history, self.probes, self.charts):
+            path.mkdir(mode=0o700)
+        self.day = self.history / dated_file(NOW)
+        self.state_path = self.data / "state.json"
+        self.config = json.loads((ROOT / "config.example.json").read_text())
+        self.config["min_free_mib"] = 512
+        self.config["speedtest_enabled"] = True
+        self.now = NOW
+
+    def execute(self, script, source, args, **env):
+        path = self.root / script
+        path.write_text(source)
+        result = subprocess.run(
+            [*self.command, str(path), *map(str, args)], cwd=self.data,
+            env={**os.environ, "TZ": "EST5", **env}, capture_output=True,
+            text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def collect(self, *, disk=False, stats=None, mem=(128, 112), history=None, **env):
+        source = collector_sources(self.config, disk_alert=disk, history_days=30 if disk else 2)["compute.uc"]
+        source = replace_once(source, "let now = time(),", f"let now = {self.now},")
+        source = replace_once(source, "fs.statvfs(persistent ? history : '/root')", json.dumps(stats))
+        meminfo = f"MemTotal: {mem[0] * 1024} kB\nMemAvailable: {mem[1] * 1024} kB"
+        source = replace_once(source, "let meminfo=text('/proc/meminfo');",
+                              f"let meminfo={json.dumps(meminfo)};")
+        self.execute("compute.uc", source, [self.probes, history or self.history], **env)
+        report = json.loads((self.data / "status.json").read_text())
+        self.assertEqual(report["ts"], self.now)
+        self.now += 60
+        return report
+
+    def rollup(self, history=None):
+        source = collector_sources(self.config)["rollup.uc"]
+        source = replace_once(source, "const now=time();", f"const now={self.now};")
+        if self.chart_uid:
+            # Test private fixture directories when the host disables user namespaces.
+            source = replace_once(source, "root.uid==0", f"root.uid=={self.chart_uid}")
+        self.execute("rollup.uc", source, [history or self.history, self.charts])
+        return {name: json.loads((self.charts / f"{name}.json").read_text())
+                for name in ("day", "week", "month")}
+
+    def row(self, timestamp, latency=1):
+        return {"ts": timestamp, "probes": {"cf": {"received": 5, "avg_ms": latency},
+                                             "google": {"received": 5}}, "system": {}}
+
+    def history_row(self, timestamp, *, history=None, latency=1, newline=True):
+        path = (history or self.history) / dated_file(timestamp)
+        with path.open("a") as file:
+            file.write(json.dumps(self.row(timestamp, latency)))
+            if newline:
+                file.write("\n")
+        return path
+
+    def sample_count(self, charts, span="week"):
+        return sum(row[1] for row in charts[span]["rows"])
+
+    def test_state_recovers_and_keeps_valid_journal(self):
+        first = self.collect()
+        self.assertIsNone(first["state_recovered_at"])
+        event = dict(seq=8, ts=NOW, key="loss", action="open", message="Loss", since=NOW)
+        self.state_path.write_text(json.dumps({"events": [event], "seq": 8}))
+        reset = self.collect()
+        self.assertEqual(reset["events"], [event])
+        self.assertIsNone(reset["state_recovered_at"])
+
+        bad = '{ "events":'
+        self.state_path.write_text(bad)
+        recovered = self.collect()
+        self.assertEqual(recovered["events"], [event])
+        self.assertEqual(recovered["state_recovered_at"], NOW + 120)
+        self.assertEqual((self.data / "state.json.invalid").read_text(), bad)
+        self.assertEqual(self.collect()["state_recovered_at"], NOW + 120)
+
+        broken = json.loads(self.state_path.read_text())
+        broken["streaks"] = {"loss": "invalid"}
+        self.state_path.write_text(json.dumps(broken))
+        self.assertEqual(self.collect()["events"], broken["events"])
+        self.assertEqual(json.loads((self.data / "state.json.invalid").read_text())["streaks"], {"loss": "invalid"})
+
+    def test_state_symlink_is_quarantined_without_following_it(self):
+        target = self.root / "outside-state"
+        target.write_text("untouched")
+        self.state_path.symlink_to(target)
+        self.assertEqual(self.collect()["state_recovered_at"], NOW)
+        self.assertFalse(self.state_path.is_symlink())
+        self.assertTrue((self.data / "state.json.invalid").is_symlink())
+        self.assertEqual(target.read_text(), "untouched")
+
+    def test_index_validation_and_rebuild(self):
+        self.history_row(NOW)
+        index = self.charts / "index.json"
+        initial = self.rollup()
+        self.assertEqual(self.sample_count(initial), 1)
+        self.assertIsNone(initial["week"]["index_recovered_at"])
+        old = dict(json.loads(index.read_text()), version=2, files={}, skipped=0)
+        index.write_text(json.dumps(old))
+        migrated = self.rollup()
+        self.assertEqual(self.sample_count(migrated), 1)
+        self.assertIsNone(migrated["week"]["index_recovered_at"])
+        self.assertEqual(json.loads(index.read_text())["version"], 3)
+        for corrupt in ("{", json.dumps({"version": 1, "at": NOW})):
+            with self.subTest(corrupt=corrupt):
+                index.write_text(corrupt)
+                charts = self.rollup()
+                self.assertEqual(self.sample_count(charts), 1)
+                self.assertEqual(charts["week"]["index_recovered_at"], NOW)
+                self.assertEqual((self.charts / "index.json.invalid").read_text(), corrupt)
+        bad = json.loads(index.read_text())
+        next(iter(bad["series"]["week"].values()))["counts"] = {"0": 1}
+        index.write_text(json.dumps(bad))
+        self.assertEqual(self.sample_count(self.rollup()), 1)
+
+    def test_cache_tracks_deleted_restored_replaced_and_switched_data(self):
+        yesterday = self.history_row(NOW - 86400)
+        self.history_row(NOW)
+        self.assertEqual(self.sample_count(self.rollup()), 2)
+        yesterday_data = yesterday.read_text()
+        yesterday.unlink()
+        self.assertEqual(self.sample_count(self.rollup()), 1)
+        yesterday.write_text(yesterday_data)
+        self.assertEqual(self.sample_count(self.rollup()), 2)
+        yesterday.write_text(yesterday_data.replace('"avg_ms": 1', '"avg_ms": 9'))
+        st = yesterday.stat()
+        os.utime(yesterday, (st.st_atime, st.st_mtime + 2))
+        rows = self.rollup()["week"]["rows"]
+        self.assertEqual([row[4] for row in rows], [9, 1])
+        replacement = self.root / "replacement"
+        replacement.write_text(yesterday_data.replace('"avg_ms": 1', '"avg_ms": 7'))
+        replacement.replace(yesterday)
+        self.assertEqual([row[4] for row in self.rollup()["week"]["rows"]], [7, 1])
+        self.history_row(NOW)
+        self.assertEqual(self.sample_count(self.rollup()), 3)
+
+        fresh_source = self.root / "other-history"
+        fresh_source.mkdir()
+        self.history_row(NOW, history=fresh_source, latency=42)
+        other = self.rollup(fresh_source)
+        self.assertEqual(self.sample_count(other), 1)
+        self.assertEqual(other["week"]["rows"][0][4], 42)
+        self.config["wan_expected_mbps"] = 100
+        self.assertEqual(self.sample_count(self.rollup(fresh_source)), 1)
+        index = json.loads((self.charts / "index.json").read_text())
+        self.assertEqual(index["source"]["path"], str(fresh_source))
+        unavailable = self.rollup(self.root / "missing")
+        self.assertEqual(self.sample_count(unavailable), 0)
+        self.assertFalse(unavailable["week"]["history_available"])
+
+    def test_in_place_rewrite_and_append_rebuilds_only_that_dates_buckets(self):
+        self.history_row(NOW - 86400, latency=42)
+        line = json.dumps(self.row(NOW)) + "\n"
+        self.day.write_text(line * 100)
+        initial = self.rollup()
+        inode = self.day.stat().st_ino
+        with self.day.open("r+") as file:
+            offset = 20 * len(line) + line.index('"avg_ms": 1') + len('"avg_ms": ')
+            file.seek(offset)
+            file.write("9")
+        self.history_row(NOW)
+        self.assertEqual(self.day.stat().st_ino, inode)
+
+        charts = self.rollup()
+        for span in ("day", "week", "month"):
+            with self.subTest(span=span):
+                self.assertEqual(charts[span]["rows"][:-1], initial[span]["rows"][:-1])
+                latest = charts[span]["rows"][-1]
+                self.assertEqual(latest[1], 101)
+                self.assertAlmostEqual(latest[4], 1.08)
+
+    def test_clock_rollback_defers_and_recovers_future_rows_in_unchanged_history(self):
+        # Keep the fixture date ahead of real filesystem timestamp granularity so
+        # a cache with no pending revisit would reuse this unchanged file.
+        now = (max(NOW, int(time.time())) // 86400 + 1) * 86400
+        first, second = now + 300, now + 600
+        self.history_row(second)
+        self.history_row(first)
+        self.history_row(now)
+        self.now = second
+        self.assertEqual(self.sample_count(self.rollup()), 3)
+
+        self.now = now
+        charts = self.rollup()
+        self.assertEqual(self.sample_count(charts), 1)
+        self.assertEqual(charts["week"]["skipped"], 0)
+        self.now = first - 1
+        self.assertEqual(self.sample_count(self.rollup()), 1)
+        self.now = first
+        self.assertEqual(self.sample_count(self.rollup()), 2)
+        self.now = second
+        self.assertEqual(self.sample_count(self.rollup()), 3)
+        self.assertEqual(self.sample_count(self.rollup()), 3)
+
+    def test_partial_history_does_not_consume_valid_rows(self):
+        self.history_row(NOW, newline=True)
+        with self.day.open("a") as file:
+            file.write('{"ts":')
+        self.assertEqual(self.sample_count(self.rollup()), 1)
+        self.assertEqual(self.collect()["history"]["status"], "recording")
+        charts = self.rollup()
+        self.assertEqual(self.sample_count(charts), 2)
+        self.assertEqual(charts["week"]["skipped"], 1)
+        self.history_row(NOW, newline=False)
+        self.assertEqual(self.sample_count(self.rollup()), 2)
+        self.collect()
+        charts = self.rollup()
+        self.assertEqual(self.sample_count(charts), 4)
+        self.assertEqual(charts["week"]["skipped"], 1)
+
+    def test_disk_floor_suspend_resume_and_live_report(self):
+        block = 4096
+        floor = 512 * 1024 * 1024 // block
+        stats = {"bavail": floor, "frsize": block, "freesize": (floor + 10000) * block}
+        first = self.collect(disk=True, stats=stats)
+        self.assertEqual(first["history"], {"mode": "disk", "status": "disk_floor"})
+        self.assertFalse(self.day.exists())
+        self.assertEqual(first["sample"]["system"]["disk_free_mib"], 512)
+        stats["bavail"] += 1000
+        self.assertEqual(self.collect(disk=True, stats=stats)["history"]["status"], "recording")
+        before = self.day.read_bytes()
+        stats["bavail"] = floor - 1
+        self.assertEqual(self.collect(disk=True, stats=stats)["history"]["status"], "disk_floor")
+        self.assertEqual(self.day.read_bytes(), before)
+        self.assertEqual(self.collect(disk=True)["history"]["status"], "capacity_unknown")
+        self.assertEqual(self.collect(history=self.root / "missing")["history"]["status"], "write_failed")
+
+    def test_ram_history_keeps_recent_rows_and_respects_cap(self):
+        yesterday = self.history_row(NOW - 86400)
+        expired = self.history_row(NOW - 2 * 86400)
+        row = dict(self.row(NOW), padding="x" * 8100)
+        data = json.dumps(row) + "\n"
+        self.day.write_text(data * (RAM_LIMIT // len(data) + 1))
+        self.assertEqual(self.collect()["history"]["status"], "recording")
+        self.assertFalse(expired.exists())
+        self.assertFalse(yesterday.exists())
+        self.assertLessEqual(self.day.stat().st_size, RAM_LIMIT)
+        lines = self.day.read_text().splitlines()
+        self.assertEqual(json.loads(lines[0]), row)
+        self.assertEqual(json.loads(lines[-1])["ts"], NOW)
+        self.assertEqual(self.sample_count(self.rollup()), len(lines))
+
+    def test_relative_memory_threshold_and_override(self):
+        for _ in range(5):
+            healthy = self.collect(mem=(128, 112))
+        self.assertNotIn("memory", healthy["active"])
+        self.assertEqual(healthy["sample"]["system"]["ram_warning_mib"], 13)
+        for _ in range(5):
+            pressured = self.collect(mem=(128, 12))
+        self.assertIn("memory", pressured["active"])
+        for _ in range(2):
+            healthy = self.collect(mem=(256, 28))
+        self.assertNotIn("memory", healthy["active"])
+        self.assertEqual(healthy["sample"]["system"]["ram_warning_mib"], 26)
+        large = self.collect(mem=(8192, 239))
+        self.assertEqual(large["sample"]["system"]["ram_warning_mib"], 256)
+        override = self.collect(mem=(128, 31), NETDIAG_MIN_RAM_MIB="32")
+        self.assertEqual(override["sample"]["system"]["ram_warning_mib"], 32)
+
+    def test_speedtest_uses_local_measurement_time_and_rejects_future_rows(self):
+        def result(epoch, down=120):
+            local = datetime.fromtimestamp(epoch, timezone(timedelta(hours=-5)))
+            return local.strftime("%Y-%m-%d %H:%M:%S") + f",ignored,5,2,0,{down},30,ignored\n"
+
+        csv_path = self.probes / "csv"
+        old = NOW - 365 * 86400
+        csv_path.write_text(result(old))
+        first = self.collect()
+        self.assertIn("speedtest", first["sample"])
+        self.assertEqual(json.loads(self.state_path.read_text())["lastSuccess"], old)
+        duplicate = self.collect()
+        self.assertIn("speedtest", duplicate["active"])
+        self.assertNotIn("speedtest", duplicate["sample"])
+        self.state_path.write_text(json.dumps({"events": duplicate["events"], "seq": duplicate["seq"]}))
+        self.collect()
+        self.assertIn("speedtest", self.collect()["active"])
+
+        fresh = self.now - 30
+        csv_path.write_text(result(old) + result(fresh) + result(self.now + 3600, 250)
+                            + "2027-02-30 12:00:00,ignored,5,2,0,250,30,ignored\n")
+        record = self.collect()["latest_speedtest"]
+        self.assertEqual(record["download_mbps"], 120)
+        self.assertEqual(json.loads(self.state_path.read_text())["lastSuccess"], fresh)
+        self.assertNotIn("speedtest", self.collect()["active"])
+
+
+if __name__ == "__main__":
+    unittest.main()

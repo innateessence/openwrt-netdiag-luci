@@ -16,9 +16,11 @@ else
     mkdir "$t/history"
     chmod 700 "$t/collect.sh"
     sh -n "$t/collect.sh"
-    sh "$t/collect.sh" >/dev/null || fail "RAM sample failed"
+    sh "$t/collect.sh" "$t" "$t/preview-compute.uc" >/dev/null || fail "RAM sample failed"
     [ -s "$t/status.json" ] || fail "No data from sample"
     ucode "$t/check-sample.uc" "$t/status.json"
+    set -- "$t/history/"*.jsonl
+    [ -s "$1" ] || fail "Preview did not create a history sample"
     newcollector=1
     src=$t
     printf '%s\n' "$job" >> "$t/next"

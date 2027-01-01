@@ -22,29 +22,48 @@ jobs:
   tests:
     name: Tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Run unit and syntax tests
-        run: python3 -m unittest discover -s tests -v
+        with:
+          persist-credentials: false
+      - name: Install OpenWrt's ucode revision and filesystem module
+        run: |
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends cmake pkg-config libjson-c-dev
+          bash scripts/ci/install-ucode.sh
+      - name: Run tests in an isolated mount namespace
+        run: |
+          node_dir=$(dirname "$(command -v node)")
+          sudo -n unshare --mount --propagation private env -i \
+            "PATH=/usr/local/bin:$node_dir:/usr/bin:/bin" NETDIAG_CI=1 \
+            python3 -m unittest discover -s tests -v
 
   build:
     name: Build APK
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Build and inspect APKv3 (noarch)
         run: |
-          docker run --rm -v "$PWD:/work" -w /work alpine:3.23 sh -ec '
-            apk add --no-cache python3 apk-tools-static
-            APK=/sbin/apk.static python3 package/build.py
+          mkdir -p dist
+          docker run --rm -v "$PWD:/work:ro" -v "$PWD/dist:/dist" -w /work alpine:3.23 sh -ec '
+            apk add --no-cache python3 py3-yaml apk-tools-static
+            export APK=/sbin/apk.static
+            python3 package/build.py --build-dir /tmp/netdiag-build --output /dist
+            python3 scripts/ci/verify-apk.py /dist/*.apk
           '
           sudo chown -R "$(id -u):$(id -g)" dist
           (cd dist && sha256sum *.apk > SHA256SUMS)
           (cd dist && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenWrt-APK
+          name: OpenWrt-APK-unsigned
           path: dist/
+          if-no-files-found: error
 
   release:
     name: Publish release
@@ -55,22 +74,69 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
         with:
-          name: OpenWrt-APK
-          path: dist
-      - name: Publish versioned prerelease
+          persist-credentials: false
+      - name: Check for an existing release
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && sha256sum -c SHA256SUMS)
-          version="$(cat VERSION)"
-          tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists; bump VERSION for a new release."
+          version=$(cat VERSION)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Release v$version already exists. Bump VERSION for a new release."
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
           else
-            gh release create "$tag" dist/*.apk dist/SHA256SUMS --target "$GITHUB_SHA" --title "OpenWrt Network Diagnostics $version" --prerelease --notes "Native APK for OpenWrt 25.12+. Configure under Status → Network Diagnostics Settings. Monitoring is disabled by default on a new install. No physical-router validation yet; verify SHA256SUMS before installing."
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/download-artifact@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          name: OpenWrt-APK-unsigned
+          path: dist
+      - name: Prepare APKv3 signing tools
+        if: steps.version.outputs.publish == 'true'
+        run: |
+          apk_tool="$RUNNER_TEMP/netdiag-apk"
+          docker run --rm alpine:3.23 sh -ec '
+            apk add --no-cache apk-tools-static >&2
+            cat /sbin/apk.static
+          ' > "$apk_tool"
+          chmod 0755 "$apk_tool"
+          "$apk_tool" --version
+          echo "APK=$apk_tool" >> "$GITHUB_ENV"
+      - name: Sign and independently verify the release APK
+        if: steps.version.outputs.publish == 'true'
+        id: signing
+        env:
+          APK_SIGNING_KEY_PEM: ${{ secrets.APK_SIGNING_KEY_PEM }}
+        run: bash scripts/ci/sign-release.sh
+      - name: Publish versioned prerelease
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.number }}
+          KEY_FINGERPRINT: ${{ steps.signing.outputs.fingerprint }}
+          KEY_KIND: ${{ steps.signing.outputs.key_kind }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          notes="$RUNNER_TEMP/netdiag-release.md"
+          cat > "$notes" <<EOF
+          Signed native APK for OpenWrt 25.12+. This release uses a $KEY_KIND.
+
+          The SHA-256 fingerprint of the public key (DER SubjectPublicKeyInfo) is
+          **$KEY_FINGERPRINT**.
+
+          Verify the APK and public PEM with SHA256SUMS. See the README for adding the
+          verified key to OpenWrt's trust store and installing through LuCI.
+          Configure under **Status → Network Diagnostics Settings**. Monitoring is
+          disabled by default on a new install.
+          EOF
+          gh release create "v$VERSION" \
+            "dist/luci-app-netdiag-$VERSION-r1.apk" "dist/netdiag-$VERSION.pem" dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "OpenWrt Network Diagnostics $VERSION" \
+            --prerelease --notes-file "$notes"
 
   screenshots:
     name: Dark screenshots
@@ -83,15 +149,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install screenshot renderer
         run: |
-          python3 -m pip install playwright==1.57.0
-          python3 -m playwright install --with-deps chromium
+          python3 -m venv "$RUNNER_TEMP/screenshots"
+          "$RUNNER_TEMP/screenshots/bin/python" -m pip install playwright==1.57.0
+          "$RUNNER_TEMP/screenshots/bin/python" -m playwright install --with-deps chromium
       - name: Render actual views in dark mode
-        run: python3 scripts/screenshots.py
+        run: |
+          "$RUNNER_TEMP/screenshots/bin/python" scripts/screenshots.py
       - uses: actions/upload-artifact@v4
         with:
           name: dark-screenshots
           path: docs/screenshots/
       - name: Update screenshots
+        continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

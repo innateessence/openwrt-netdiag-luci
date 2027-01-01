@@ -1,27 +1,10 @@
-#!/bin/sh
-set -eu
-umask 077
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-base=/tmp/netdiag-app
-data=$(cat "$base/data-path")
-case "$data" in /tmp/netdiag-app/data|/root/netdiag-app) ;; *) exit 1 ;; esac
-cd "$data"
-# procd supervises a single worker, and the collector keeps its own lock.
-n=0
-while :; do
-    start=$(date +%s)
-    if "$base/collect.sh" "$data" "$base/compute.uc"; then
-        if [ -s "$data/status.json" ]; then
-            cp "$data/status.json" "$base/status.new"
-            mv "$base/status.new" "$base/status.json"
-        fi
-        if [ "$((n % 2))" = 0 ]; then
-            ucode "$base/rollup.uc" || logger -t netdiag "Chart refresh failed"
-        fi
-    else
-        logger -t netdiag "Collection failed"
-    fi
-    n=$((n+1))
-    elapsed=$(($(date +%s)-start))
-    [ "$elapsed" -ge 0 ] && [ "$elapsed" -lt 60 ] && sleep "$((60-elapsed))" || sleep 1
-done
+#!/usr/bin/python3
+"""Entry point for the procd-supervised sampling worker."""
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, "/usr/share/netdiag")
+from netdiag.worker import main
+
+if __name__ == "__main__":
+    sys.exit(main())

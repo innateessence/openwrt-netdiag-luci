@@ -18,6 +18,9 @@ def bundle_files(config):
     """Build a flat archive manifest with distinct shell, ucode, JS, CSS and JSON files."""
     render = renderer(config)
     files = collector_sources(config)
+    # Preview runs under /tmp. Its seed sample must not be subject to
+    # the persistent root's minimum-free-space requirement.
+    files["preview-compute.uc"] = collector_sources(config, disk_alert=False)["compute.uc"]
     for source in sorted((RESOURCES / "installer").iterdir()):
         if source.suffix in (".sh", ".uc") and source.name != "bootstrap.sh":
             files[source.name] = render(source.read_text(encoding="utf-8"))

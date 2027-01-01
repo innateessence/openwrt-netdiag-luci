@@ -1,0 +1,246 @@
+"""Apply settings transactionally and confirm the new procd instance is ready."""
+
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from . import native as router
+
+SERVICE = "/etc/init.d/netdiag"
+EXPECTED_ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
+REQUEST_TIMEOUT = 18  # Leave time for the LuCI response before its default 20-second timeout.
+RECOVERY_RESERVE = 7
+COMMAND_TIMEOUT = 3
+
+
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("Timed out while updating the monitor.")
+    return seconds
+
+
+def service(action, deadline):
+    argv = [SERVICE, action]
+    timeout = min(COMMAND_TIMEOUT, remaining(deadline))
+    with subprocess.Popen(argv, start_new_session=True) as child:
+        try:
+            code = child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # A timed-out init script can leave flock or ubus holding the procd lock.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+        if code:
+            raise subprocess.CalledProcessError(code, argv)
+
+
+def running_pids(deadline):
+    result = subprocess.run(
+        ["ubus", "call", "service", "list", json.dumps({"name": "netdiag"})],
+        capture_output=True, check=True, text=True, timeout=min(2, remaining(deadline)),
+    )
+    services = json.loads(result.stdout)
+    instances = services.get("netdiag", {}).get("instances", {})
+    return {item["pid"] for item in instances.values() if item.get("running") and item.get("pid")}
+
+
+def wait_for_service(deadline, profile=None):
+    """An init exit code alone cannot establish procd registration or readiness."""
+    fingerprint = router.fingerprint(profile) if profile is not None else None
+    action = "stop" if profile is None else "start"
+    while True:
+        pids = running_pids(deadline)
+        if profile is None and not pids:
+            return
+        if profile is not None and pids:
+            try:
+                ready = json.loads((router.RUNTIME / "ready.json").read_bytes())
+                if (isinstance(ready, dict) and type(ready.get("pid")) is int and ready["pid"] in pids
+                        and ready.get("profile") == fingerprint):
+                    return
+            except (FileNotFoundError, ValueError, RecursionError):
+                pass
+        delay = deadline - time.monotonic()
+        if delay <= 0:
+            raise TimeoutError(f"Could not confirm monitor {action} with procd.")
+        time.sleep(min(0.1, delay))
+
+
+def stop(deadline):
+    service("stop", deadline)
+    wait_for_service(deadline)
+    (router.RUNTIME / "ready.json").unlink(missing_ok=True)
+
+
+def start(profile, deadline):
+    service("start", deadline)
+    wait_for_service(deadline, profile)
+
+
+def retire_reports():
+    """Hide previous readings only after successful activation. Roll back on error."""
+    root = router.RUNTIME
+    paths = [root / "status.json"]
+    paths.extend(root / "charts" / f"{name}.json" for name in ("day", "week", "month", "index"))
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        moved = []
+        try:
+            for path in paths:
+                if path.is_file():
+                    previous = Path(directory) / path.name
+                    os.replace(path, previous)
+                    moved.append((previous, path))
+        except OSError:
+            for previous, path in moved:
+                os.replace(previous, path)
+            raise
+
+
+def previous_config(repair):
+    """Keep exact old bytes for rollback. Never silently discard an unreadable profile."""
+    if router.CONFIG.is_symlink():
+        raise ValueError("Unexpected configuration symlink.")
+    try:
+        original = router.CONFIG.read_bytes()
+    except FileNotFoundError:
+        if repair:
+            return None, None
+        raise ValueError("Profile missing. Reload settings to restore it.") from None
+    try:
+        profile = router.validate(json.loads(original))
+    except (ValueError, RecursionError):
+        if not repair:
+            raise ValueError("Invalid saved profile. Reload settings to repair it.") from None
+        with tempfile.NamedTemporaryFile(dir=router.CONFIG.parent, prefix="config.broken-",
+                                         delete=False) as backup:
+            backup.write(original)
+            backup.flush()
+            os.fsync(backup.fileno())
+        return original, None
+    if repair:
+        raise ValueError("Saved profile is now valid. Reload settings before editing.")
+    return original, profile
+
+
+def apply(profile, repair=False):
+    deadline = time.monotonic() + REQUEST_TIMEOUT
+    activate_by = deadline - RECOVERY_RESERVE
+    router.validate(profile)
+    if profile["enabled"]:
+        router.check_device(profile)
+        router.templates(profile)  # Fail before stopping a working instance.
+    router.private_dir(router.RUNTIME)
+    router.secure_config_dir()
+    with router.locked("config.lock", timeout=remaining(activate_by)), ExitStack() as locks:
+        original, old = previous_config(repair)
+        replacement = json.dumps(profile, indent=2) + "\n"
+        restore_enabled = bool(old and old["enabled"])
+        running_pids(activate_by)  # Verify ubus is available before stopping anything.
+        written = False
+        try:
+            stop(activate_by)
+            locks.enter_context(router.locked("cycle.lock", timeout=remaining(activate_by)))
+            remaining(activate_by)
+            router.atomic(router.CONFIG, replacement)
+            written = True
+            if profile["enabled"]:
+                start(profile, activate_by)
+                router.service_status("starting", "Worker registered. Waiting for the first sample.")
+            else:
+                router.service_status("disabled", "Monitoring disabled.")
+            if old != profile:
+                retire_reports()
+        except EXPECTED_ERRORS as exc:
+            # Keep an acquired cycle lock until recovery is complete. A worker for
+            # the rejected profile must never get a turn to sample it.
+            try:
+                if written:
+                    if original is None:
+                        router.CONFIG.unlink(missing_ok=True)
+                    else:
+                        router.atomic(router.CONFIG, original)
+                    if profile["enabled"]:
+                        stop_by = deadline - COMMAND_TIMEOUT if restore_enabled else deadline
+                        try:
+                            stop(stop_by)
+                        except EXPECTED_ERRORS:
+                            if not restore_enabled:
+                                raise
+                if restore_enabled:
+                    start(old, deadline)
+                    if written:
+                        router.service_status("starting", "Restored previous settings. Waiting for a sample.")
+                else:
+                    router.service_status("disabled", "Monitoring disabled.")
+            except EXPECTED_ERRORS as rollback:
+                try:
+                    router.service_status("error", f"Apply failed. Check service recovery: {rollback}")
+                except EXPECTED_ERRORS as report_error:
+                    print(f"Could not publish recovery status: {report_error}", file=sys.stderr)
+                raise ValueError(f"Apply failed ({exc}). Recovery failed ({rollback}).") from exc
+            raise
+
+
+def restart():
+    """Re-register the service after an APK upgrade. Keep LuCI recovery available."""
+    deadline = time.monotonic() + REQUEST_TIMEOUT
+    router.private_dir(router.RUNTIME)
+    with router.locked("config.lock", timeout=remaining(deadline)):
+        try:
+            stop(deadline)
+            profile = router.read_config()
+            if profile["enabled"]:
+                with router.locked("cycle.lock", timeout=remaining(deadline)):
+                    start(profile, deadline)
+                    router.service_status("starting", "Worker registered. Waiting for the first sample.")
+            else:
+                router.service_status("disabled", "Monitoring disabled.")
+        except EXPECTED_ERRORS as exc:
+            message = f"Monitor unavailable after install: {exc}. Review LuCI settings."
+            router.service_status("error", message)
+            print(message, file=sys.stderr)
+
+
+def dispatch(args):
+    if args == ["init"]:
+        router.secure_config_dir()
+        if not router.CONFIG.exists():
+            profile = router.suggested(router.interfaces())
+            router.atomic(router.CONFIG, json.dumps(profile, indent=2) + "\n")
+    elif args == ["restart"]:
+        restart()
+    elif args == ["suggest"]:
+        links = router.interfaces()
+        print(json.dumps({"profile": router.suggested(links), "interfaces": links}))
+    elif len(args) == 2 and args[0] in ("apply", "repair"):
+        if len(args[1]) > 16384:
+            raise ValueError("Profile too large.")
+        profile = json.loads(args[1])
+        apply(profile, repair=args[0] == "repair")
+        if profile["enabled"]:
+            print("Configuration saved. Worker registered. Waiting for the first sample.")
+        else:
+            print("Configuration saved. Monitoring disabled.")
+    else:
+        raise ValueError("Usage: netdiagctl init | restart | suggest | apply JSON | repair JSON")
+
+
+def main(args):
+    os.umask(0o077)
+    try:
+        if os.geteuid() != 0:
+            raise ValueError("Run as root.")
+        dispatch(args)
+    except EXPECTED_ERRORS as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0

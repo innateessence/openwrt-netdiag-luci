@@ -17,25 +17,46 @@ The screenshots show the actual application views with simulated data.
 
 ![Network Diagnostics settings in dark mode](docs/screenshots/settings-dark.png)
 
-## Quick start — native APK (recommended)
+## Install through LuCI
 
-1. Download the `luci-app-netdiag-*.apk` and `SHA256SUMS` from [GitHub Releases](https://github.com/innateessence/openwrt-netdiag-luci/releases). The package is architecture-independent (`noarch`), but its dependencies must be available for your OpenWrt 25.12 device.
-2. In LuCI, open **System → Software**, update package lists, and try **Upload Package…**. Verify the downloaded package checksum first. Some stock OpenWrt 25.12 builds reject third-party unsigned APK uploads ([upstream issue](https://github.com/openwrt/luci/issues/8482)); if so, install the verified local file once using `apk add --allow-untrusted /tmp/upload.apk` from a trusted administrative session. Do not disable signature verification globally. The first release is a prerelease and has not been tested on physical hardware.
-3. Refresh LuCI or sign in again. Open **Status → Network Diagnostics Settings**. Review the detected WAN and LAN interfaces, expected speeds, and history location. Enable monitoring and click **Save & Apply**.
-4. Visit **Status → Network Diagnostics**. The first sample should appear within a minute. The collector runs under procd and starts automatically on reboot when enabled.
+Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag-luci/releases) on OpenWrt 25.12 with LuCI and APK. The package is architecture-independent. Allow room for Python 3 and the other dependencies from your OpenWrt feeds. Use a directly connected Ethernet WAN and a bridged LAN. The project has not yet been tested on a physical router.
 
-The native package initializes a private `/etc/netdiag/config.json` (editable through the web UI). It defaults to disabled monitoring and RAM history (up to two UTC dates). For persistent 30-date history, select disk mode only on a sufficiently large writable native block-device root. The collector writes JSONL history to `/root/netdiag-app` in disk mode and to RAM otherwise. Removing the package stops the service and retains saved configuration and disk history. The native package uses Python 3 for its local profile-validation/templating controller and shell/ucode for collection. It does not require a separate computer or SSH after installation.
+1. Download the APK, its matching `netdiag-<version>.pem` **public** key and `SHA256SUMS`. Choose the release assets. The build artifact in GitHub Actions is unsigned.
+2. Verify both files on a trusted computer. Check the public key fingerprint against an independently trusted copy before granting package trust. The release notes give the SHA-256 fingerprint of the DER-encoded public key. Checksums downloaded from the same location alone do not authenticate a publisher.
+3. In **System → Software**, update the package lists. If the key is not already trusted, install `luci-app-filemanager` from the official feeds and refresh LuCI. As an administrator, open **System → File Manager**, browse to `/etc/apk/keys/` and upload the verified PEM using its unique filename. Never overwrite OpenWrt's keys. Skip this step if your router already trusts this key.
+4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
+5. Go to **Status → Network Diagnostics Settings**. Confirm WAN, LAN bridge, the actual LAN uplink and monitored ports. The form shows bridge members and carrier readings. Choose **Enable monitoring → Save & Apply**. A registered worker may still be waiting for network readiness. Check for a fresh sample under **Status → Network Diagnostics**.
 
-The native package and legacy SSH installer use separate paths: remove the legacy dashboard and stop its collection before enabling native collection to avoid duplicate probes and duplicate Status entries. Existing legacy history is not automatically migrated.
+To check the v0.1.2 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+
+```sh
+sha256sum -c SHA256SUMS
+openssl pkey -pubin -in netdiag-0.1.2.pem -outform DER | openssl dgst -sha256
+```
+
+The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
+
+### Storage, recovery and upgrades
+
+- The app starts disabled. The private profile at `/etc/netdiag/config.json` is editable in LuCI. A damaged or missing profile can be explicitly repaired from suggested settings. The controller backs up invalid bytes under `/etc/netdiag/config.broken-*` before replacing them.
+- Live readings and chart summaries use RAM. RAM history is limited to two UTC dates and 8 MiB of JSONL, whichever is reached first. Old rows may be discarded earlier on routers with many ports. The default memory alert threshold is 10% of detected RAM, rounded up and capped at 256 MiB.
+- Disk history uses `/root/netdiag-app/history` on a writable, native ext4, f2fs or btrfs block-device root. It keeps up to 30 UTC dates. The free-space floor pauses history writes and disk checkpoints while current readings continue. History resumes when capacity recovers. The optional speed-test CSV timestamps use the router's local time.
+- Changing settings resets counters as needed and preserves recent incident transitions. Each storage location has its own history. Invalid collector state or chart indexes are isolated where possible and rebuilt automatically.
+- Install a newer signed APK through the same LuCI flow. Package removal retains the profile and disk history. The package registers the profile in the standard sysupgrade backup list. Back up any history you want separately. Reinstall the package and its dependencies after a firmware upgrade if they are missing.
+- Stop legacy collection and remove its dashboard before enabling the native service to avoid duplicate probes and menu entries. Legacy history is not migrated automatically.
 
 ## Building an APK locally
 
-GitHub Actions runs two independent CI checks, **Tests** and **Build APK**, on pull requests and relevant pushes. Both must succeed before a versioned release is published on main. The build inspects the APKv3 metadata and verifies a SHA-256 checksum. A release is not overwritten; increment `VERSION` for a new release. On a Linux build host with Python 3 and apk-tools v3 including `mkpkg`:
+GitHub Actions runs **Tests** and **Build APK** on pull requests and relevant pushes. The tests use the ucode revision from OpenWrt 25.12.7. The build inspects APKv3 metadata, dependencies, hooks, permissions and extracted files. On main, a new version is signed and published as a prerelease after the checks pass. Existing releases are never overwritten.
+
+On Linux with Python 3 and apk-tools v3 including `mkpkg`, use the following commands to create a local unsigned build.
 
 ```sh
 python3 -m unittest discover -s tests -v
 python3 package/build.py
 ```
+
+The release job accepts an optional GitHub Actions secret named `APK_SIGNING_KEY_PEM` with an unencrypted RSA private key in PEM format. Otherwise it generates a one-time RSA-3072 key on the runner. It verifies the signature with the public key, checks rejection with an empty trust directory and publishes only the signed APK, public PEM and checksums. Keep signing keys out of the repository and issue reports.
 
 ## Legacy workstation installer
 
@@ -115,6 +136,9 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | --- | --- |
 | `openwrt-netdiag-luci.py` | Legacy installer CLI |
 | `netdiag/config.py` | Profile validation and template data |
+| `netdiag/native.py` | Router profile checks, interface discovery and filesystem operations |
+| `netdiag/controller.py` | LuCI apply, repair and service registration |
+| `netdiag/worker.py` | Supervised collection, retries, cancellation and checkpoints |
 | `netdiag/installer.py` | Tar archive transport and CLI logic |
 | `netdiag/assets.py` | Shared resource loader |
 | `netdiag/resources/collector/` | Separate shell sampler and ucode report computation |
@@ -125,7 +149,7 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `scripts/preview/` | Separate HTML, CSS and JavaScript offline preview harness |
 | `tests/` | Python tests and source syntax checks |
 
-The native package uses the same collector and dashboard sources. The legacy installer still refuses to overwrite existing differing assets: if upgrading a legacy deployment from v0.1.0 or earlier, remove the old dashboard with that exact older installer/profile before installing this version. The legacy collector and history are kept. Upgrade the native APK normally.
+The native package uses the same collector and dashboard sources. The legacy installer still refuses to overwrite existing differing assets: if upgrading a legacy deployment from v0.1.1 or earlier, remove the old dashboard with that exact older installer/profile before installing this version. This updates only the dashboard and chart code. The old legacy collector and history are retained, so the updated sampling and storage safeguards require a fresh collector installation. To migrate, stop its cron job, back up and move the old collector directory out of the way, then run preview before a fresh install or switch to the native APK. Upgrade an existing native APK normally.
 
 ## Development
 
@@ -135,7 +159,7 @@ Run local tests without connecting to a router:
 python3 -m unittest discover -s tests -v
 ```
 
-The tests validate profile rejection, archive checksums, standalone shell syntax, template substitutions, and (if Node is installed) LuCI JavaScript syntax. They do not replace a real-device installation test.
+Install Node.js and ucode with the fs module to include view and collector tests. The suite also covers configuration rollback, worker cancellation, history recovery and repeated staging. Local test doubles simulate LuCI and procd. A clean-device installation and firmware restore still need verification on real hardware.
 
 ## License
 

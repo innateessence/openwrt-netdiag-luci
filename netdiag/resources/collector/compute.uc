@@ -1,25 +1,92 @@
 // OpenWrt 25.12. Traffic probes are made by collect.sh. No raw replies are retained.
 import * as fs from 'fs';
 const tmp = ARGV[0] + '/';
+const history = (ARGV[1] ?? 'history') + '/';
+const persistent = @ND_DISK_ALERT@;
+const mib = 1048576;
+const ramLimit = 8 * mib;
+const historyName = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
 function text(p) { return trim(fs.readfile(p) ?? ''); }
 function num(s) {
     return match(s ?? '', /^-?[0-9]+([.][0-9]+)?$/) ? +s : null;
 }
 function value(p) { return num(text(p)); }
 function round(n) { return +sprintf('%.2f', n); }
-function write(path, data, append) {
-    let f = fs.open(append ? path : path + '.tmp', append ? 'a' : 'w');
-    assert(f, 'Cannot open ' + path);
-    let n = f.write(data);
-    assert(f.close() && n == length(data), 'Cannot write ' + path);
-    if (!append) assert(fs.rename(path + '.tmp', path), 'Cannot replace ' + path);
+function write(path, obj) {
+    let data = sprintf('%J\n', obj);
+    let f=fs.open(path+'.tmp','w');
+    assert(f,'Cannot open '+path);
+    let count=f.write(data);
+    assert(f.close() && count==length(data) && fs.rename(path+'.tmp',path),'Cannot replace '+path);
 }
 function date(t) {
     let d = gmtime(t);
     return sprintf('%04d-%02d-%02d', d.year, d.mon, d.mday);
 }
 let now = time(), day = date(now);
-let prev = fs.access('state.json') ? json(text('state.json')) : {};
+function counter(n) { return type(n)=='int' && n>=0; }
+function numeric(n) { return type(n)=='int' || type(n)=='double'; }
+function validJournal(s) {
+    if (type(s)!='object' || !counter(s.seq) || type(s.events)!='array' || length(s.events)>40)
+        return false;
+    let last=0;
+    for (let e in s.events) {
+        if (type(e)!='object' || !counter(e.seq) || e.seq<=last || e.seq>s.seq ||
+            !counter(e.ts) || !counter(e.since) || type(e.key)!='string' || type(e.message)!='string' ||
+            (e.action!='open' && e.action!='recovered'))
+            return false;
+        last=e.seq;
+    }
+    return true;
+}
+function validState(s) {
+    if (!validJournal(s)) return false;
+    if (length(keys(s))==2) return true; // Baselines reset after a profile change.
+    if (!counter(s.ts) || type(s.boot)!='string' || type(s.ports)!='object' ||
+        type(s.totals)!='object' || type(s.active)!='object' || type(s.streaks)!='object' ||
+        type(s.v6seen)!='bool' || (s.lastSuccess!=null && !counter(s.lastSuccess)) ||
+        (s.speedObservedSince!=null && !counter(s.speedObservedSince)) ||
+        (s.recoveredAt!=null && !counter(s.recoveredAt)))
+        return false;
+    if (s.running!=null && (type(s.running)!='object' || !counter(s.running.total) ||
+        !counter(s.running.idle) || s.running.idle>s.running.total))
+        return false;
+    if (s.speed!=null && (type(s.speed)!='object' || type(s.speed.local_time)!='string' ||
+        type(s.speed.ok)!='bool' || !numeric(s.speed.download_mbps) || !numeric(s.speed.upload_mbps)))
+        return false;
+    for (let link in values(s.ports))
+        if (type(link)!='object' || type(link.up)!='bool' ||
+            (link.mbps!=null && !numeric(link.mbps)) || (link.duplex!=null && type(link.duplex)!='string'))
+            return false;
+    for (let totals in values(s.totals)) {
+        if (type(totals)!='object') return false;
+        for (let n in values(totals))
+            if (n!=null && !counter(n)) return false;
+    }
+    for (let n in values(s.streaks))
+        if (type(n)!='int' || n< -1000 || n>1000) return false;
+    for (let incident in values(s.active))
+        if (type(incident)!='object' || !counter(incident.since) || type(incident.message)!='string')
+            return false;
+    return true;
+}
+function readObject(path, st) {
+    if (st?.type!='file' || st.size>262144) return null;
+    try { return json(fs.readfile(path, 262144)); } catch (err) { return null; }
+}
+let stateStat=fs.lstat('state.json');
+let prev=readObject('state.json', stateStat), recoveredAt=prev?.recoveredAt;
+if (!validState(prev)) {
+    if (stateStat) {
+        recoveredAt=now;
+        if (!fs.rename('state.json', 'state.json.invalid'))
+            warn('netdiag could not quarantine state.json: '+fs.error());
+        else
+            warn('netdiag quarantined invalid or unreadable state.json');
+    }
+    if (!validJournal(prev)) prev=readObject('status.json', fs.lstat('status.json'));
+    prev=validJournal(prev) ? {seq:prev.seq, events:prev.events} : {};
+}
 let boot = text('/proc/sys/kernel/random/boot_id');
 let fresh = boot && prev.boot == boot && now - prev.ts >= 30 && now - prev.ts <= 150;
 let events = prev.events ?? [], seq = prev.seq ?? 0, active = prev.active ?? {};
@@ -152,10 +219,18 @@ if (cpu==null)
 let ct=value('/proc/sys/net/netfilter/nf_conntrack_count');
 let cap=value('/proc/sys/net/netfilter/nf_conntrack_max');
 let ct_pct=cap && ct!=null ? round(100.0*ct/cap) : null;
-let disk=fs.statvfs('/root');
-let free=disk ? int(disk.freesize/1048576) : null;
-let mem=match(text('/proc/meminfo'),/MemAvailable:[ \t]*([0-9]+)/);
-let available=mem ? int(+mem[1]/1024) : null;
+let suspended=ARGV[1]=='-';
+let disk=suspended ? null : fs.statvfs(persistent ? history : '/root');
+let freeBytes=disk ? disk.bavail*disk.frsize : null;
+let free=freeBytes==null ? null : int(freeBytes/mib);
+let meminfo=text('/proc/meminfo');
+let mem=match(meminfo,/(^|\n)MemAvailable:[ \t]*([0-9]+)/);
+let memTotal=match(meminfo,/(^|\n)MemTotal:[ \t]*([0-9]+)/);
+let available=mem ? int(+mem[2]/1024) : null;
+let totalMemory=memTotal ? int(+memTotal[2]/1024) : null;
+let memoryOverride=num(getenv('NETDIAG_MIN_RAM_MIB'));
+let memoryFloor=memoryOverride>0 ? memoryOverride :
+    (totalMemory>0 ? min(256, int((totalMemory+9)/10)) : null);
 let ticks=split(split(text('/proc/stat'),'\n')[0],/[ \t]+/);
 let running=null, cpu_pct=null;
 if (ticks[0]=='cpu' && length(ticks)>=9) {
@@ -165,64 +240,150 @@ if (ticks[0]=='cpu' && length(ticks)>=9) {
     if (fresh && prev.running && total>prev.running.total && running.idle>=prev.running.idle)
         cpu_pct=round(max(0,100.0-100.0*(running.idle-prev.running.idle)/(total-prev.running.total)));
 }
-let sys={cpu_busy_pct:cpu_pct,cpu_c:cpu,nvme_c:nvme,ram_available_mib:available,disk_free_mib:free,conntrack:ct,conntrack_max:cap,conntrack_pct:ct_pct};
+let sys={cpu_busy_pct:cpu_pct,cpu_c:cpu,nvme_c:nvme,ram_available_mib:available,ram_total_mib:totalMemory,
+         ram_warning_mib:memoryFloor,disk_free_mib:free,conntrack:ct,conntrack_max:cap,conntrack_pct:ct_pct};
 watch('cpu_load',cpu_pct==null ? null : cpu_pct>=90,'CPU busy at least 90% across all cores',5);
 watch('cpu',cpu==null ? null : cpu>=90,'CPU package at or above 90 C',5);
 watch('nvme',nvme==null ? null : nvme>=75,'NVMe at or above 75 C',5);
 watch('conntrack',ct_pct==null ? null : ct_pct>=80,'Connection tracking at or above 80%',3);
-watch('memory',available==null ? null : available<256,'Under 256 MiB RAM available',5);
-watch('disk',@ND_DISK_ALERT@ && free!=null ? free<@ND_MIN_DISK_MIB@ : null,'Low free space on root storage',3);
+watch('memory',available==null || memoryFloor==null ? null : available<memoryFloor,
+      'Under '+memoryFloor+' MiB RAM available',5);
+watch('disk',persistent && free!=null ? free<@ND_MIN_DISK_MIB@ : null,'Low free space on history storage',3);
 // Correlate a CSV row only with a raw result matching both time and speeds.
 // Never store server names, addresses, device identifiers, result URLs or raw JSON.
 function stamp(s) {
     let m=match(s,/^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})$/);
-    return m ? timegm({year:+m[1],mon:+m[2],mday:+m[3],hour:+m[4],min:+m[5],sec:+m[6]}) : null;
+    if (!m || +m[1]<1970) return null;
+    // The external CSV and log use the router's local wall clock.
+    let t=timelocal({year:+m[1],mon:+m[2],mday:+m[3],hour:+m[4],min:+m[5],sec:+m[6],isdst:-1});
+    if (t==null || t>now+120) return null;
+    let d=localtime(t);
+    let normalized=sprintf('%04d-%02d-%02d %02d:%02d:%02d',d.year,d.mon,d.mday,d.hour,d.min,d.sec);
+    return s==normalized ? t : null;
 }
-let speed=prev.speed, speedNew=false;
-let lastSuccess=prev.lastSuccess ?? now;
-for (let line in reverse(split(text(tmp+'csv'),'\n'))) {
-    let row=split(line,',');
-    if (length(row)!=8 || !stamp(row[0])) continue;
-    if (speed?.local_time == row[0] && speed?.download_mbps==num(row[5]) && speed?.upload_mbps==num(row[6])) break;
-    if (busy) break;
-    if (num(row[5])==null || num(row[6])==null) continue;
-    speed={local_time:row[0], ok:+row[5]>0 && +row[6]>0, idle_ms:num(row[2]), jitter_ms:num(row[3]),
-           loss_pct:num(row[4]), download_mbps:+row[5], upload_mbps:+row[6], down_added_ms:null, up_added_ms:null};
-    speedNew=true;
-    if (speed.ok) {
-        lastSuccess=now;
-        for (let log in reverse(split(text(tmp+'tests'),'\n'))) {
-            let i=index(log,' raw={');
-            if (i<0) continue;
-            let at=stamp(substr(log,0,19)), lag=stamp(row[0])-at;
-            if (!at || lag< -1 || lag>3) continue;
-            let j;
-            try { j=json(substr(log,i+5)); } catch (err) { continue; }
-            if (j?.type!='result' || j?.ping?.latency==null || !j?.download?.bandwidth || !j?.upload?.bandwidth) continue;
-            let dd=j.download.bandwidth/125000.0-speed.download_mbps;
-            let du=j.upload.bandwidth/125000.0-speed.upload_mbps;
-            if (max(dd,-dd,du,-du)>0.02) continue;
-            if (j.download.latency?.iqm!=null) speed.down_added_ms=round(j.download.latency.iqm-j.ping.latency);
-            if (j.upload.latency?.iqm!=null) speed.up_added_ms=round(j.upload.latency.iqm-j.ping.latency);
-            break;
-        }
+let speed=prev.speed, speedNew=false, latest=stamp(speed?.local_time ?? '');
+if (latest==null) speed=null;
+// Older state stored the ingestion time as lastSuccess. Recover measurement time from the CSV or last result.
+let lastSuccess=prev.speedObservedSince!=null && prev.lastSuccess!=null && prev.lastSuccess<=now+120 ? prev.lastSuccess : null;
+if (speed?.ok) lastSuccess=max(lastSuccess ?? 0,latest);
+let speedObservedSince=min(prev.speedObservedSince ?? now,now);
+if (@ND_SPEEDTEST@ && !busy) {
+    for (let line in reverse(split(text(tmp+'csv'),'\n'))) {
+        let row=split(line,',');
+        if (length(row)!=8) continue;
+        let at=stamp(row[0]), down=num(row[5]), up=num(row[6]);
+        if (at==null || down==null || up==null || down<0 || up<0) continue;
+        let ok=down>0 && up>0;
+        if (ok) lastSuccess=max(lastSuccess ?? 0,at);
+        if (latest!=null && at<=latest) continue;
+        speed={local_time:row[0], ok, idle_ms:num(row[2]), jitter_ms:num(row[3]),
+               loss_pct:num(row[4]), download_mbps:down, upload_mbps:up, down_added_ms:null, up_added_ms:null};
+        latest=at;
+        speedNew=true;
     }
-    break;
 }
-if (lastSuccess>now) lastSuccess=now;
-watch('speedtest',@ND_SPEEDTEST@ ? now-lastSuccess>=27*3600 : null,'No new successful daily speed test recorded in 27 hours',2);
+if (speedNew && speed.ok) {
+    for (let log in reverse(split(text(tmp+'tests'),'\n'))) {
+        let i=index(log,' raw={'), at=stamp(substr(log,0,19));
+        if (i<0 || at==null || latest-at< -1 || latest-at>3) continue;
+        let j;
+        try { j=json(substr(log,i+5)); } catch (err) { continue; }
+        if (j?.type!='result' || j?.ping?.latency==null || !j?.download?.bandwidth || !j?.upload?.bandwidth) continue;
+        let dd=j.download.bandwidth/125000.0-speed.download_mbps;
+        let du=j.upload.bandwidth/125000.0-speed.upload_mbps;
+        if (max(dd,-dd,du,-du)>0.02) continue;
+        if (j.download.latency?.iqm!=null) speed.down_added_ms=round(j.download.latency.iqm-j.ping.latency);
+        if (j.upload.latency?.iqm!=null) speed.up_added_ms=round(j.upload.latency.iqm-j.ping.latency);
+        break;
+    }
+}
+watch('speedtest',@ND_SPEEDTEST@ ? now-(lastSuccess ?? speedObservedSince)>=27*3600 : null,
+      'No new successful daily speed test recorded in 27 hours',2);
 let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy, ports, changes, probes, dns:{example:dnsA,openwrt:dnsB}, system:sys};
 if (speedNew) sample.speedtest=speed;
 if (length(alerts)) sample.events=alerts;
-let report={schema:1,host:'@ND_HOST@',ts:now,seq,active,events,latest_speedtest:speed,sample};
-let state={ts:now,boot,running,totals,ports,seq,events,active,streaks,v6seen,speed,lastSuccess,day};
-if (prev.day!=day) {
-    for (let f in fs.lsdir('history')) {
-        if (match(f,/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/) && substr(f,0,10)<date(now-(@ND_HISTORY_DAYS@-1)*86400))
-            fs.unlink('history/'+f);
+// Replace an oversized current date with a suffix of complete records. Leave space
+// for a batch of later appends so compaction is infrequent.
+function compact(path, size, keep) {
+    let input=fs.open(path,'r');
+    if (!input) return false;
+    if (!input.seek(size-keep)) {
+        input.close();
+        return false;
     }
+    input.read('line');
+    let end=path+'.trim';
+    let output=fs.open(end,'w');
+    let ok=!!output;
+    if (output) {
+        let chunk;
+        while (ok && (chunk=input.read(32768))!=null && length(chunk))
+            ok=output.write(chunk)==length(chunk);
+        ok=output.close() && ok && input.tell()==size;
+    }
+    input.close();
+    if (ok && fs.rename(end,path)) return true;
+    fs.unlink(end);
+    return false;
 }
-write('history/'+day+'.jsonl', sprintf('%J\n',sample), true);
-write('state.json', sprintf('%J\n',state), false);
-write('status.json', sprintf('%J\n',report), false);
+function appendHistory(data) {
+    if (suspended) return 'unavailable';
+    let names=fs.lsdir(history);
+    if (!names) return 'write_failed';
+    let cutoff=date(now-(@ND_HISTORY_DAYS@-1)*86400);
+    let today=day+'.jsonl', path=history+today, total=0, sizes={};
+    for (let name in names) {
+        if (match(name,/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl[.]trim$/)) {
+            fs.unlink(history+name);
+            continue;
+        }
+        if (!match(name,historyName)) continue;
+        let st=fs.lstat(history+name);
+        if (st?.type!='file') continue;
+        if (substr(name,0,10)<cutoff && fs.unlink(history+name)) continue;
+        sizes[name]=st.size;
+        total+=st.size;
+    }
+    let needed=length(data)+1; // Include a possible newline for the preceding record.
+    if (persistent) {
+        if (freeBytes==null) return 'capacity_unknown';
+        let block=disk.frsize;
+        let reserve=(int((needed+block-1)/block)+2)*block;
+        if (freeBytes-reserve<@ND_MIN_DISK_MIB@*mib) return 'disk_floor';
+    } else {
+        if (needed>ramLimit) return 'ram_limit';
+        for (let name in sort(keys(sizes))) {
+            if (total+needed<=ramLimit) break;
+            if (name!=today && fs.unlink(history+name)) total-=sizes[name];
+        }
+        if (total+needed>ramLimit) {
+            let size=sizes[today] ?? 0;
+            let keep=min(int(ramLimit/2),ramLimit-needed-(total-size));
+            if (keep<0 || !size) return 'ram_limit';
+            if (!compact(path,size,keep)) return 'write_failed';
+        }
+    }
+    let st=fs.lstat(path), separator='';
+    if (st && st.type!='file') return 'write_failed';
+    if (st?.size>0) {
+        let f=fs.open(path,'r');
+        if (!f) return 'write_failed';
+        let last=f.seek(-1,2) ? f.read(1) : null;
+        f.close();
+        if (last==null) return 'write_failed';
+        // Isolate a partial object, or finish a complete object missing its newline.
+        if (last!='\n') separator='\n';
+    }
+    let f=fs.open(path,'a');
+    if (!f) return 'write_failed';
+    let count=f.write(separator+data);
+    return f.close() && count==length(separator)+length(data) ? 'recording' : 'write_failed';
+}
+let historyStatus=appendHistory(sprintf('%J\n',sample));
+let report={schema:1,host:'@ND_HOST@',ts:now,seq,active,events,latest_speedtest:speed,sample,
+            history:{mode:persistent ? 'disk' : 'ram',status:historyStatus},state_recovered_at:recoveredAt};
+let state={ts:now,boot,running,totals,ports,seq,events,active,streaks,v6seen,speed,lastSuccess,
+           speedObservedSince,day,recoveredAt};
+write('state.json',state);
+write('status.json',report);
 for (let e in alerts) printf('netdiag %s %s %s\n',e.action,e.key,e.message);

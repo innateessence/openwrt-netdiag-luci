@@ -1,25 +1,104 @@
 // Rolling, fixed-size history for LuCI. Only the collector writes the source.
 import * as fs from 'fs';
-const history = ARGV[0] ?? '@ND_HISTORY_DIR@';
-const dir = ARGV[1] ?? '@ND_CHART_DIR@';
+const history = replace(ARGV[0] ?? '@ND_HISTORY_DIR@', /\/+$/, '');
+const dir = replace(ARGV[1] ?? '@ND_CHART_DIR@', /\/+$/, '');
+const profile = '@ND_PROFILE@';
 const now=time();
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
+const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
+const indexes=19;
 function stamp(sec) {
     let d=gmtime(sec);
     return sprintf('%04d-%02d-%02d',d.year,d.mon,d.mday);
 }
+function dateStart(name) {
+    let day=substr(name,0,10), parts=split(day,'-');
+    let start=timegm({year:+parts[0],mon:+parts[1],mday:+parts[2]});
+    return start!=null && stamp(start)==day ? start : null;
+}
 function write(name, obj) {
     let s=sprintf('%J\n',obj);
     if (name!='index') assert(length(s)<248000, 'Chart response exceeds budget');
-    let p=dir+name+'.json';
-    assert(fs.writefile(p+'.tmp',s)==length(s) && fs.rename(p+'.tmp',p),'Could not write '+name);
+    let p=dir+'/'+name+'.json', f=fs.open(p+'.tmp','w');
+    assert(f,'Could not open '+name);
+    let count=f.write(s);
+    assert(f.close() && count==length(s) && fs.rename(p+'.tmp',p),'Could not write '+name);
 }
 let root=fs.lstat(dir);
 assert(root?.type=='directory' && root.uid==0 && root.mode==448,'Unsafe chart directory');
-let cache;
-try { cache=json(fs.readfile(dir+'index.json') ?? '{}'); } catch(e) { cache={}; }
-if (cache?.version!=1 || cache.at>now+120 || now-cache.at>31*86400)
-    cache={version:1,files:{},series:{day:{},week:{},month:{}},skipped:0};
+let historyRoot=fs.lstat(history);
+let historyList=historyRoot?.type=='directory' ? fs.lsdir(history) : null;
+function identity(st) { return sprintf('%d:%d:%d',st.dev.major,st.dev.minor,st.inode); }
+const source={path:history,profile,identity:historyList ? identity(historyRoot) : null};
+function counter(n) { return type(n)=='int' && n>=0; }
+function number(n) { return (type(n)=='int' || type(n)=='double') && n>=-1e30 && n<=1e30; }
+function validIndex(c) {
+    if (type(c)!='object' || type(c.version)!='int' || c.version<1 || c.version>3 ||
+        !counter(c.at) || (c.version<3 && !counter(c.skipped)) ||
+        (c.recoveredAt!=null && !counter(c.recoveredAt)) || type(c.series)!='object' ||
+        type(c.files)!='object' || length(keys(c.files))>32)
+        return false;
+    if (c.version>=2 && (type(c.source)!='object' || type(c.source.path)!='string' ||
+        type(c.source.profile)!='string' || (c.source.identity!=null && type(c.source.identity)!='string')))
+        return false;
+    for (let name, info in c.files) {
+        if (!match(name,historyName) || type(info)!='object') return false;
+        if (c.version==3) {
+            let start=dateStart(name);
+            if (start==null || type(info.identity)!='string' || !counter(info.size) ||
+                !counter(info.mtime) || !counter(info.ctime) || !counter(info.skipped) ||
+                (info.revisit!=null && (!counter(info.revisit) || info.revisit<start || info.revisit>=start+86400)))
+                return false;
+            continue;
+        }
+        if (!counter(info.pos)) return false;
+        if (c.version==1 && type(info.inode)!='int') return false;
+        if (c.version==2 && (type(info.identity)!='string' || !counter(info.size) || info.pos>info.size ||
+            !counter(info.mtime) || !counter(info.ctime) || type(info.checkpoint)!='array' ||
+            length(info.checkpoint)!=3 || length(filter(info.checkpoint,s=>type(s)=='string' && length(s)<=96))!=3))
+            return false;
+    }
+    for (let name, spec in spans) {
+        let series=c.series[name];
+        if (type(series)!='object' || length(keys(series))>spec[1]+1) return false;
+        for (let key, b in series) {
+            if (!match(key,/^[0-9]+$/) || +key%spec[0] || type(b)!='object' || !counter(b.n) || !b.n ||
+                !counter(b.failed) || b.failed>b.n || !counter(b.dns) || b.dns>b.n ||
+                type(b.sums)!='array' || type(b.counts)!='array' ||
+                length(b.sums)!=length(b.counts) || length(b.sums)>indexes)
+                return false;
+            for (let i=0; i<length(b.counts); i++)
+                if (b.counts[i]==null ? b.sums[i]!=null :
+                    (!counter(b.counts[i]) || !b.counts[i] || b.counts[i]>b.n || !number(b.sums[i])))
+                    return false;
+        }
+    }
+    return true;
+}
+let indexPath=dir+'/index.json', indexStat=fs.lstat(indexPath), cache, recoveredAt;
+if (indexStat?.type=='file' && indexStat.size<=1048576) {
+    try { cache=json(fs.readfile(indexPath,1048576)); } catch (err) {}
+}
+// Versions 1 and 2 used byte cursors and rebuild on upgrade.
+if (!validIndex(cache)) {
+    if (indexStat) {
+        recoveredAt=now;
+        if (fs.rename(indexPath,indexPath+'.invalid'))
+            warn('netdiag quarantined invalid or unreadable chart index');
+        else
+            warn('netdiag could not quarantine chart index: '+fs.error());
+    }
+    cache=null;
+}
+function rebuild() {
+    for (let name in keys(spans)) fs.unlink(dir+'/'+name+'.json');
+    return {version:3,source,files:{},series:{day:{},week:{},month:{}},
+            recoveredAt:cache?.recoveredAt ?? recoveredAt};
+}
+if (!cache || cache.version!=3 || cache.source.path!=source.path || cache.source.identity!=source.identity ||
+    cache.source.profile!=profile || cache.at>now || now-cache.at>31*86400)
+    cache=rebuild();
+
 let edges={};
 for (let name, spec in spans) {
     let t=int(now/spec[0])*spec[0];
@@ -27,9 +106,13 @@ for (let name, spec in spans) {
     for (let k in keys(cache.series[name]))
         if (+k<edges[name] || +k>t) delete cache.series[name][k];
 }
-function accumulate(row) {
+function accumulate(row, start) {
     let t=row.ts, p=row.probes, s=row.system, w=row.ports ? row.ports[row.wan_interface ?? '@ND_WAN@'] : null;
-    if (type(t)!='int' || t>now+120 || t<edges.month || !p?.cf || !p.google || !s) return;
+    if (!counter(t) || t<start || t>=start+86400 || type(p?.cf)!='object' ||
+        type(p.google)!='object' || type(s)!='object')
+        return false;
+    if (t>now) return t; // Revisit this date when the earliest pending row is due.
+    if (t<edges.month) return true;
     let v=[p.cf.avg_ms,p.google.avg_ms,p.ap?.avg_ms,
            p.cf.jitter_ms,p.google.jitter_ms,p.ap?.jitter_ms,
            p.cf.loss_pct,p.google.loss_pct,p.ap?.loss_pct,
@@ -46,50 +129,76 @@ function accumulate(row) {
         if (!p.cf.received && !p.google.received) b.failed++;
         if (!row.dns?.example?.ok && !row.dns?.openwrt?.ok) b.dns++;
         for (let i=0; i<length(v); i++) {
-            if (v[i]==null) continue;
+            if (!number(v[i]) || v[i]<-1e15 || v[i]>1e15) continue;
             b.sums[i]=(b.sums[i] ?? 0)+v[i];
             b.counts[i]=(b.counts[i] ?? 0)+1;
         }
     }
+    return true;
 }
-let files=sort(filter(fs.lsdir(history) ?? [], f=>match(f,/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/) && substr(f,0,10)>=stamp(edges.month) && substr(f,0,10)<=stamp(now)));
-for (let old in keys(cache.files))
-    if (index(files,old)<0) delete cache.files[old];
-// Detect replacement or truncation before applying incremental updates.
+const earliest=stamp(edges.month), latest=stamp(now);
+let files=sort(filter(historyList ?? [], f=>match(f,historyName) && substr(f,0,10)>=earliest &&
+                      substr(f,0,10)<=latest && dateStart(f)!=null));
+let stats={};
 for (let name in files) {
-    let st=fs.lstat(history+name), info=cache.files[name];
-    if (info && st && (info.inode!=st.inode || info.pos>st.size)) {
-        cache.files={}; cache.series={day:{},week:{},month:{}}; cache.skipped=0;
-        break;
+    let st=fs.lstat(history+'/'+name);
+    if (st?.type=='file') stats[name]=st;
+}
+function unchanged(st, info) {
+    // ucode exposes timestamps in whole seconds. Recheck if the file changed
+    // in or after the second when the last rollup began.
+    return info && info.identity==identity(st) && info.size==st.size &&
+        info.mtime==st.mtime && info.ctime==st.ctime && info.ctime<cache.at &&
+        (info.revisit==null || info.revisit>now);
+}
+function discardDate(name) {
+    let start=dateStart(name);
+    // Every bucket width divides 86400, so a bucket belongs to one UTC date.
+    for (let span in keys(spans)) {
+        let series=cache.series[span];
+        for (let k in keys(series))
+            if (+k>=start && +k<start+86400) delete series[k];
     }
+    delete cache.files[name];
+}
+for (let name in keys(cache.files)) {
+    if (substr(name,0,10)<earliest) delete cache.files[name];
+    else if (!stats[name]) discardDate(name);
 }
 for (let name in files) {
-    let st=fs.lstat(history+name), info=cache.files[name];
-    if (!st || st.type!='file' || info?.pos==st.size) continue;
-    let f=fs.open(history+name,'r');
+    let st=stats[name], info=cache.files[name];
+    if (!st || unchanged(st,info)) continue;
+    if (info) discardDate(name);
+    let f=fs.open(history+'/'+name,'r');
     if (!f) continue;
-    let pos=info?.pos ?? 0;
-    if (pos) assert(f.seek(pos),'Cannot seek '+name);
+    let start=dateStart(name), pos=0, skipped=0, revisit=null;
     while (pos<st.size) {
         let line=f.read('line');
-        if (!line || substr(line,-1)!='\n') break;
+        if (!line || substr(line,-1)!='\n' || f.tell()>st.size) break;
         pos=f.tell();
-        try { accumulate(json(line)); } catch (err) { cache.skipped++; }
+        try {
+            let result=accumulate(json(line),start);
+            if (type(result)=='int') revisit=min(revisit ?? result,result);
+            else if (!result) skipped++;
+        } catch (err) { skipped++; }
     }
     f.close();
-    cache.files[name]={inode:st.inode,pos};
+    cache.files[name]={identity:identity(st),size:st.size,mtime:st.mtime,ctime:st.ctime,skipped,revisit};
 }
+let skipped=0;
+for (let info in values(cache.files)) skipped+=info.skipped;
 for (let name, spec in spans) {
     let rows=[];
     for (let i=0; i<spec[1]; i++) {
         let t=edges[name]+i*spec[0], x=cache.series[name][''+t];
         if (!x) continue;
         let out=[t,x.n,x.failed,x.dns];
-        for (let j=0; j<19; j++)
+        for (let j=0; j<indexes; j++)
             push(out,x.counts[j] ? +sprintf('%.2f',x.sums[j]*1.0/x.counts[j]) : null);
         push(rows,out);
     }
-    write(name,{version:1,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped:cache.skipped});
+    write(name,{version:1,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,
+                index_recovered_at:cache.recoveredAt,history_available:!!historyList});
 }
 cache.at=now;
 write('index',cache);

@@ -5,7 +5,7 @@ data=${1:-${0%/*}}
 compute=${2:-"$data/compute.uc"}
 cd "$data"
 exec 9>.lock
-flock -n 9 || exit 0
+flock -n 9 || exit 75
 t=$(mktemp -d /tmp/netdiag.XXXXXX)
 trap 'rm -rf "$t"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -50,4 +50,4 @@ fi
 if [ @ND_SPEEDTEST_SH@ = yes ] && [ -r /tmp/speedtest-cgi.log ]; then
     tail -n 45 /tmp/speedtest-cgi.log > "$t/tests" || :
 fi
-ucode "$compute" "$t"
+ucode "$compute" "$t" "${3:-history}"

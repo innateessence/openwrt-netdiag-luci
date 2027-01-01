@@ -2,18 +2,49 @@
   "luci-app-netdiag-native": {
     "description": "Read diagnostics and configure the native diagnostics service",
     "read": {
-      "ubus": {"file":["read"]},
+      "ubus": {
+        "file": [
+          "read"
+        ]
+      },
       "file": {
-        "/etc/netdiag/config.json":["read"],
-        "/tmp/netdiag-app/status.json":["read"],
-        "/tmp/netdiag-app/charts/day.json":["read"],
-        "/tmp/netdiag-app/charts/week.json":["read"],
-        "/tmp/netdiag-app/charts/month.json":["read"]
+        "/etc/netdiag/config.json": [
+          "read"
+        ],
+        "/tmp/netdiag-app/status.json": [
+          "read"
+        ],
+        "/tmp/netdiag-app/charts/day.json": [
+          "read"
+        ],
+        "/tmp/netdiag-app/charts/week.json": [
+          "read"
+        ],
+        "/tmp/netdiag-app/charts/month.json": [
+          "read"
+        ],
+        "/tmp/netdiag-app/service.json": [
+          "read"
+        ]
       }
     },
     "write": {
-      "ubus": {"file":["exec"]},
-      "file": {"/usr/sbin/netdiagctl apply *":["exec"]}
+      "ubus": {
+        "file": [
+          "exec"
+        ]
+      },
+      "file": {
+        "/usr/sbin/netdiagctl apply *": [
+          "exec"
+        ],
+        "/usr/sbin/netdiagctl repair *": [
+          "exec"
+        ],
+        "/usr/sbin/netdiagctl suggest": [
+          "exec"
+        ]
+      }
     }
   }
 }

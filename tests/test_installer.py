@@ -71,6 +71,14 @@ class InstallerTests(unittest.TestCase):
                     subprocess.run(["sh", "-n"], input=text, text=True, check=True)
                     self.assertNotIn("ucode -e", text)
 
+    def test_legacy_preview_uses_ram_floor_and_installs_disk_collector(self):
+        files = bundle_files(self.config)
+        self.assertIn("const persistent = false;", files["preview-compute.uc"])
+        self.assertIn("const persistent = true;", files["compute.uc"])
+        self.assertIn('"$t/preview-compute.uc"', files["preview.sh"])
+        self.assertIn("Preview did not create a history sample", files["preview.sh"])
+        self.assertNotIn("preview-compute.uc", files["apply.sh"])
+
     def test_remote_command_modes(self):
         for mode in ("check", "install", "remove"):
             with self.subTest(mode=mode):

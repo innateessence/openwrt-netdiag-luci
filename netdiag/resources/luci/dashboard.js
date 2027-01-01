@@ -4,7 +4,10 @@
 'require poll';
 
 let cfg;
+const configFile='@ND_DASHBOARD_CONFIG@';
 const statusFile='@ND_STATUS_FILE@';
+const native=configFile==='/etc/netdiag/config.json';
+const serviceFile='/tmp/netdiag-app/service.json';
 const periods={day:'24h',week:'7d',month:'30d'};
 const files={day:'@ND_CHART_DIR@day.json',week:'@ND_CHART_DIR@week.json',month:'@ND_CHART_DIR@month.json'};
 const charts={
@@ -67,10 +70,18 @@ function metric(x,unit) {return div('metric',x,unit?sp('unitx',unit):null);}
 function tile(name,key,v,unit,sub,alt=false) {
  return div('panel tile',div('rowx',sp('tileicon'+(alt?' alt':''),ico(key)),sp('labelx',name)),metric(v,unit),cap(sub));
 }
+function linkCondition(port,expected) {
+ if(!port) return {problem:true,text:'No link reading'};
+ if(!port.up) return {problem:true,text:'No carrier'};
+ if(!Number.isFinite(port.mbps)) return {problem:true,text:'Speed unavailable'};
+ if((expected>0&&port.mbps!==expected)||port.duplex!=='full')
+  return {problem:true,text:'Check speed / duplex'};
+ return {problem:false,text:'Full duplex'};
+}
 function portTile(p,name,key,expected,port) {
- const rate=p.up?p.mbps:null, good=p.up && (expected===0||rate===expected) && p.duplex==='full';
- return tile(name,key,!p.up?'Down':rate==null?'Unknown':val(rate>=1000?rate/1000:rate,2),rate?(rate>=1000?'Gbps':'Mbps'):'',
-  sp(good?'good':'bad',port+' · '+(good?'Full duplex':p.up?'Check speed / duplex':'No carrier')),key==='wifi');
+ const rate=p?.up?p.mbps:null, condition=linkCondition(p,expected);
+ return tile(name,key,p&&!p.up?'Down':rate==null?'Unknown':val(rate>=1000?rate/1000:rate,2),rate?(rate>=1000?'Gbps':'Mbps'):'',
+  sp(condition.problem?'bad':'good',port+' · '+condition.text),key==='wifi');
 }
 function table(labels,rows) {
  const head=el('thead','',el('tr','',labels.map(x=>el('th','',x))));
@@ -84,7 +95,7 @@ function portList(ports) {
  const rows=cfg.monitored_interfaces.filter(k=>ports[k]).map(k=>{
   const p=ports[k],d=p.delta||{},rate=p.mbps;
   const expected=k===cfg.wan_interface?cfg.wan_expected_mbps:k===cfg.lan_uplink?cfg.lan_expected_mbps:0;
-  const warn=(names[k]&&!p.up)||(p.up&&(p.duplex!=='full'||(expected>0&&rate!==expected)));
+  const warn=(names[k]||p.up)&&linkCondition(p,expected).problem;
   const count=n=>sp(n>0?'bad':'',val(n,0));
   return [sp('rowx',dot(warn?'var(--amber)':p.up?'var(--green)':'var(--line)'),el('strong','',k),sp('caption',names[k]||'')),
     sp(warn?'bad':!p.up?'faded':'',p.up?(rate>=1000?val(rate/1000,2,' Gbps'):val(rate,0,' Mbps')):'Down'),
@@ -94,13 +105,21 @@ function portList(ports) {
  return panel('Ethernet ports','Rates and counter changes since the previous sample',
  table(['Interface','Link','RX Mbps','TX Mbps','CRC','Errors RX / TX','Drops RX / TX','Carrier Δ'],rows));
 }
+function measuredProbe(probe) {
+ return Number.isInteger(probe?.sent)&&probe.sent>0&&
+  Number.isInteger(probe.received)&&probe.received>=0&&probe.received<=probe.sent;
+}
 function probes(s) {
  const names={cf:'Cloudflare · IPv4',google:'Google · IPv4',ap:'AP · LAN',cf6:'Cloudflare · IPv6',google6:'Google · IPv6'};
- let rows=Object.entries(names).filter(([k])=>s.probes[k]&&(k!=='ap'||Boolean(cfg.access_point_ipv4))).map(([k,name])=>{
-  const p=s.probes[k];
+ const rows=Object.entries(names).filter(([k])=>k==='ap'?Boolean(cfg.access_point_ipv4):!k.endsWith('6')||s.route6).map(([k,name])=>{
+  const p=s.probes?.[k];
+  if(!measuredProbe(p)) return [sp('rowx',dot('var(--amber)'),name),'Unavailable','—','—','—'];
   return [sp('rowx',dot(!p.received?'var(--red)':p.loss_pct?'var(--amber)':'var(--green)'),name),p.received+' / '+p.sent,ms(p.avg_ms),ms(p.jitter_ms),pct(p.loss_pct)];
  });
- const dns=Object.entries(s.dns).map(([k,v])=>sp(v.ok?'':'bad',(k==='example'?'example.com':'openwrt.org')+' · '+(v.ok?ms(v.elapsed_ms):'Failed')));
+ const dns=Object.entries({example:'example.com',openwrt:'openwrt.org'}).map(([key,name])=>{
+  const result=s.dns?.[key];
+  return sp(result?.ok?'':'bad',name+' · '+(result?.ok?ms(result.elapsed_ms):result?'Failed':'Unavailable'));
+ });
  let note=s.https_fallback==null?null:cap('IPv4 HTTPS fallback '+(s.https_fallback?'succeeded':'failed'));
  return panel('Reachability','IPv4 route '+(s.route4?'present':'missing')+'  /  IPv6 route '+(s.route6?'present':'missing'),
    table(['Target','Replies','Mean latency','Jitter','Loss'],rows),div('inset',div('rowx',sp('labelx','Local DNS'),...dns),note));
@@ -207,16 +226,81 @@ function draw(node,h,metricName,hidden) {
    }
  };
 }
+function validProfile(profile) {
+ const validName=name=>typeof name==='string'&&name===name.trim()&&/^[A-Za-z0-9_][A-Za-z0-9_-]{0,14}$/.test(name);
+ const speed=n=>Number.isInteger(n)&&n>=0&&n<=400000;
+ const ports=profile?.monitored_interfaces, ap=profile?.access_point_ipv4;
+ const common=typeof profile?.enabled==='boolean'&&typeof profile.speedtest_enabled==='boolean'&&
+  validName(profile.wan_interface)&&validName(profile.lan_uplink)&&profile.wan_interface!==profile.lan_uplink&&
+  Array.isArray(ports)&&ports.length>=2&&ports.length<=32&&ports.every(validName)&&
+  new Set(ports).size===ports.length&&ports.includes(profile.wan_interface)&&ports.includes(profile.lan_uplink)&&
+  speed(profile.wan_expected_mbps)&&speed(profile.lan_expected_mbps)&&
+  (ap===null||(typeof ap==='string'&&ap===ap.trim()&&/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(ap)&&
+    ap.split('.').every(part=>Number(part)<=255)));
+ if(!common||!native) return common;
+ return Object.keys(profile).length===12&&validName(profile.lan_bridge)&&['ram','disk'].includes(profile.storage)&&
+  Number.isInteger(profile.min_free_mib)&&profile.min_free_mib>=512&&profile.min_free_mib<=1048576&&
+  typeof profile.nvme_controller==='string'&&profile.nvme_controller===profile.nvme_controller.trim()&&
+  /^(nvme\d+)?$/.test(profile.nvme_controller);
+}
+function sameProfile(profile,reported) {
+ return reported&&profile&&Object.keys(reported).length===Object.keys(profile).length&&
+  Object.entries(profile).every(([key,value])=>JSON.stringify(value)===JSON.stringify(reported[key]));
+}
+async function readConfiguration() {
+ let raw;
+ try {
+  raw=await fs.read(configFile);
+ }catch(err){
+  const states={NotFoundError:'missing',NoDataError:'invalid',PermissionError:'denied'};
+  return {state:states[err.name]||'unreadable'};
+ }
+ try {
+  const profile=JSON.parse(raw);
+  if(validProfile(profile))return {state:'valid',profile};
+ }catch(err){
+  return {state:'invalid'};
+ }
+ return {state:'invalid'};
+}
+const serviceLabels={
+ starting:'Collector starting',waiting:'Collector waiting',running:'Collector running',
+ error:'Collector failed',disabled:'Collector stopped'
+};
+async function readService() {
+ try {
+  const service=JSON.parse(await fs.read(serviceFile));
+  if(!Object.hasOwn(serviceLabels,service?.state)||!Number.isFinite(service.ts)||typeof service.message!=='string')throw Error();
+  if(!cfg)return service.state==='error'&&service.profile===null?service:null;
+  if(!sameProfile(cfg,service.profile))return {state:'pending'};
+  const age=Date.now()/1000-service.ts;
+  const stopped=service.state==='disabled'&&cfg?.enabled===false;
+  return age< -120||(age>180&&!stopped) ? {state:'stale',message:'The last collector update was '+stamp(service.ts,true)+'.'} : service;
+ }catch(err){
+  if(err.name==='NotFoundError')return {state:'missing'};
+  return {state:'unreadable',message:err.name==='PermissionError'?
+   'LuCI permission to read collector status was denied.':'Collector status could not be read.'};
+ }
+}
+function readingWarnings(sample,wan,lan) {
+ const warnings=[];
+ const wanCondition=linkCondition(wan,cfg.wan_expected_mbps),lanCondition=linkCondition(lan,cfg.lan_expected_mbps);
+ if(wanCondition.problem)warnings.push('WAN link · '+wanCondition.text);
+ if(lanCondition.problem)warnings.push('LAN uplink · '+lanCondition.text);
+ if(!sample.route4)warnings.push('IPv4 route missing');
+ const keys=['cf','google'];
+ if(cfg.access_point_ipv4)keys.push('ap');
+ if(sample.route6)keys.push('cf6','google6');
+ const results=keys.map(key=>sample.probes?.[key]);
+ if(results.some(result=>!measuredProbe(result)))warnings.push('Probe results incomplete');
+ if(results.some(result=>measuredProbe(result)&&result.received<result.sent))warnings.push('Packet loss measured');
+ if(!sample.dns?.example?.ok||!sample.dns?.openwrt?.ok)warnings.push('DNS check failed or unavailable');
+ return warnings;
+}
 return view.extend({
  handleSave:null, handleSaveApply:null, handleReset:null,
- load() { return fs.read('@ND_DASHBOARD_CONFIG@').then(JSON.parse).catch(()=>({enabled:false})); },
- render(profile) {
-  cfg=profile;
-  if(!cfg.enabled) {
-    const box=div('',title('Network Diagnostics'),cap('Monitoring is disabled. Configure the router profile to begin collecting samples.'));
-    const link=el('a','','Open Network Diagnostics Settings');
-    link.href=L.url('@ND_SETTINGS_ROUTE@');box.append(link);return box;
-  }
+ load:readConfiguration,
+ render(initialConfig) {
   const root=div('');root.id='nd';
   const bg=getComputedStyle(document.body).backgroundColor.match(/[0-9]+/g);
   if(bg&&+bg[0]+ +bg[1]+ +bg[2]<340&&bg[3]!=='0')root.classList.add('nd-dark');
@@ -224,19 +308,27 @@ return view.extend({
   styles.rel='stylesheet';
   styles.href=L.resource('view/status/@ND_STYLESHEET@');
   let current=null,history=null,period='day',mode='Latency',busy=false,missed=false,requestID=0;
+  let configuration=initialConfig,profileKey='',service=null;
   let hidden=new Set(), lastKey='', chartError=false;
   const refresh=button('refresh',[ico('refresh'),sp('btntext','Refresh')],()=>update(true));
   refresh.setAttribute('aria-label','Refresh readings');
   const state=sp(''), meta=div('meta'), alertbox=div(''),tiles=div('tiles'), detail=div('');
   const top=div('headrow',div('',div('rowx',div('head','Network Diagnostics'),state),meta),refresh);
   state.setAttribute('role','status');
+  const settings=native?el('a','','Open Network Diagnostics Settings'):null;
+  if(settings)settings.href=L.url('@ND_SETTINGS_ROUTE@');
   const tabs=div('tabsx'),ranges=div('segments'),legend=div('legend'),plot=div('plot'),note=div(''),units=sp('caption');
   plot.tabIndex=0;
   plot.setAttribute('aria-label','Historical chart. Use the arrow keys to inspect readings.');
   const main=div('panel section inset',row(title('Performance'),ranges),tabs,row(legend,units),plot,note);
   root.append(styles,top,alertbox,tiles,main,detail);
   function paint() {
-    if(!history){plot.replaceChildren(div('empty',chartError?'Chart data unavailable. Check the history job and LuCI access.':'Reading history…'));return;}
+    if(!history){
+      const message=chartError==='profile'?'Waiting for a chart summary for the saved settings.':
+        chartError?'Chart data unavailable. Check the history job and LuCI access.':'Reading history…';
+      plot.replaceChildren(div('empty',message));
+      return;
+    }
     draw(plot,history,mode,hidden);
   }
   function controls() {
@@ -260,7 +352,9 @@ return view.extend({
       note.append(foot);
       if(history.rows.length<2)note.append(cap('Collecting history. The first measurements appear at the right edge.'));
       if(chartError || Date.now()/1000-history.at>360)note.append(div('notice','Chart updates delayed. Last summary '+stamp(history.at,true)+'.'));
+      if(history.history_available===false)note.append(div('notice','The history source is unavailable.'));
       if(history.skipped)note.append(cap(val(history.skipped,0)+' malformed history rows skipped.'));
+      if(history.index_recovered_at)note.append(cap('Chart index rebuilt from history on '+stamp(history.index_recovered_at,true)+'.'));
     }
     paint();
   }
@@ -270,7 +364,8 @@ return view.extend({
       const obj=JSON.parse(await fs.read(files[key]));
       if(id!==requestID)return;
       if(obj.version!==1||!Array.isArray(obj.rows)||!obj.slots||!obj.step)throw Error();
-      history=obj;chartError=false;
+      if(native&&!sameProfile(cfg,obj.profile))chartError='profile';
+      else{history=obj;chartError=false;}
     }catch(err){if(id!==requestID)return;chartError=true;}
     controls();
   }
@@ -283,47 +378,130 @@ return view.extend({
   for(const m in charts) tabs.append(button('',m,()=>{
     if(mode!==m){mode=m;hidden.clear();controls();}
   },mode===m));
-  const sync=()=>{
+  const historyWarnings={
+   disk_floor:'History writes are paused because free disk space is below the configured minimum.',
+   unavailable:'History writes are paused because the configured disk storage is unavailable.',
+   capacity_unknown:'History writes are paused because free storage could not be measured.',
+   write_failed:'The latest sample could not be written to history.',
+   ram_limit:'The latest sample could not fit within the RAM history limit.'
+  };
+  function sync() {
     const r=current;
+    const label=(text,kind='warn')=>state.replaceChildren(tag(text,kind));
+    const notice=text=>alertbox.append(div('notice',text));
     alertbox.replaceChildren();
-    if(!r){
-      state.replaceChildren(tag('Unavailable','warn'));meta.textContent='Network Diagnostics';
-      alertbox.append(div('notice','Cannot read the status report. Sign in again, then check the collector and the LuCI read permission.'));
+    meta.replaceChildren();
+    tiles.hidden=detail.hidden=!r;
+    main.hidden=!cfg?.enabled;
+    if(native&&cfg)meta.append(sp('',cfg.enabled?'Monitoring enabled in settings':'Monitoring disabled in settings'));
+    const serviceLabel=serviceLabels[service?.state]||{
+      missing:cfg?.enabled?'Collector status unavailable':'Collector status not recorded',
+      pending:'Waiting for collector status',
+      stale:'Collector status stale',unreadable:'Collector status unavailable'
+    }[service?.state];
+    if(serviceLabel)meta.append(sp('',serviceLabel));
+    if(r)meta.append(sp('',r.host+' · Updated '+stamp(r.ts)+' · 1 min samples'));
+    if(settings)meta.append(settings);
+    if(!cfg) {
+      const messages={
+        missing:['Configuration missing','The monitoring profile was not found.'],
+        invalid:['Invalid configuration','The saved monitoring profile is invalid.'],
+        denied:['Configuration access denied','LuCI permission to read the monitoring profile was denied.'],
+        unreadable:['Configuration unavailable','The monitoring profile could not be read.']
+      };
+      const [head,message]=messages[configuration.state];
+      label(head);
+      notice(message+(settings&&['missing','invalid'].includes(configuration.state)?' Open settings to repair the profile.':''));
       return;
     }
-    let age=Date.now()/1000-r.ts, stale=age>180||age< -120;
+    if(!cfg.enabled) {
+      label('Monitoring disabled','');
+      if(service?.state==='running')notice('The last collector heartbeat still reports a running instance.');
+      return;
+    }
+
+    const collectorReady=!native||service?.state==='running';
+    if(!collectorReady)label(serviceLabel);
+    if(native&&service?.state!=='running') {
+      notice(service.message||{
+        missing:'Waiting for the collector to publish its status.',
+        pending:'Waiting for the collector to report against the saved settings.',
+        starting:'The collector is starting.',
+        waiting:'The collector is waiting to begin sampling.',
+        disabled:'The saved profile requests monitoring, but the collector is stopped.',
+        error:'The collector reported a failure.',
+      }[service.state]);
+    }
+    if(!r) {
+      if(collectorReady)label('Waiting for readings');
+      if(missed==='ProfileMismatch')notice('Waiting for the first sample collected with the saved settings.');
+      else if(collectorReady||missed!=='NotFoundError')notice(missed==='PermissionError'?
+        'LuCI permission to read the sample report was denied.':missed==='NotFoundError'?
+        'The collector has yet to publish a sample report.':'The sample report could not be read.');
+      return;
+    }
+    const age=Date.now()/1000-r.ts,stale=age>180||age< -120;
     const active=Object.values(r.active),s=r.sample,wan=s.ports[cfg.wan_interface],ap=s.ports[cfg.lan_uplink];
-    let suspect=!s.route4||!wan.up||(cfg.wan_expected_mbps>0&&wan.mbps!==cfg.wan_expected_mbps)||!ap.up||(cfg.lan_expected_mbps>0&&ap.mbps!==cfg.lan_expected_mbps)||(Boolean(cfg.access_point_ipv4)&&!s.probes.ap.received)||
-      (!s.probes.cf.received&&!s.probes.google.received)||(!s.dns.example.ok&&!s.dns.openwrt.ok);
-    const status=missed?'Refresh failed':stale?'Stale data':active.length?active.length+' active incident'+(active.length>1?'s':''):suspect?'Check readings':'Operational';
-    state.replaceChildren(tag(status,missed||stale||active.length||suspect?'warn':'ok'));
-    meta.textContent=r.host+'  ·  Updated '+stamp(r.ts)+'  ·  1 min samples';
-    if(missed)alertbox.append(div('notice','Refresh failed. Showing the last successful report. Check your session.'));
-    if(stale)alertbox.append(div('notice',age>180?'The last sample is '+ago(age)+' old. Check the collector and cron.':'The router clock is ahead of this device. Check time synchronization.'));
-    if(suspect&&!active.length&&!missed&&!stale)alertbox.append(div('notice','At least one link, route or probe needs attention. Waiting for confirmation from the collector.'));
+    const warnings=readingWarnings(s,wan,ap);
+    if(collectorReady) {
+      if(missed)label('Refresh failed');
+      else if(stale)label('Stale data');
+      else if(active.length)label(active.length+' active incident'+(active.length>1?'s':''));
+      else if(warnings.length)label('Degraded readings');
+      else label('Operational','ok');
+    }
+    if(missed)notice('Refresh failed. Showing the last successful report.');
+    if(stale)notice(age>180?'The last sample is '+ago(age)+' old.':'The router clock is ahead of this device. Check time synchronization.');
+    if(warnings.length&&!missed&&!stale)notice(warnings.join('  ·  ')+'.');
+    const historyWarning=historyWarnings[r.history?.status];
+    if(historyWarning)notice(historyWarning);
+    if(r.state_recovered_at)alertbox.append(cap('Collector baselines rebuilt on '+stamp(r.state_recovered_at,true)+'.'));
     for(const i of active)alertbox.append(div('notice',div('labelx',i.message),'Open since '+stamp(i.since,true)));
     if(lastKey===r.ts)return;
     lastKey=r.ts;
-    const a=s.probes.cf,b=s.probes.google,recv=a.received+b.received,sent=a.sent+b.sent;
-    const l=[a.avg_ms,b.avg_ms].filter(Number.isFinite);
-    const loss=sent?100*(sent-recv)/sent:null;
+    const measured=[s.probes?.cf,s.probes?.google].filter(measuredProbe);
+    const received=measured.reduce((total,probe)=>total+probe.received,0);
+    const sent=measured.reduce((total,probe)=>total+probe.sent,0);
+    const complete=measured.length===2;
+    const l=measured.map(probe=>probe.avg_ms).filter(Number.isFinite);
+    const loss=complete?100*(sent-received)/sent:null;
     tiles.replaceChildren(portTile(wan,'WAN link','net',cfg.wan_expected_mbps,cfg.wan_interface),portTile(ap,'LAN uplink','wifi',cfg.lan_expected_mbps,cfg.lan_uplink),
-     tile('WAN latency','pulse',l.length?val(l.reduce((x,y)=>x+y,0)/l.length,2):'—','ms','IPv4 target mean'),
-     tile('Packet loss','loss',val(loss,1),'%',sent?recv+' of '+sent+' WAN replies':'No IPv4 probes sent',true));
+     tile('WAN latency','pulse',l.length?val(l.reduce((x,y)=>x+y,0)/l.length,2):'—',l.length?'ms':'',complete?'IPv4 target mean':'Partial IPv4 results'),
+     tile('Packet loss','loss',val(loss,1),complete?'%':'',complete?received+' of '+sent+' WAN replies':'IPv4 probe results incomplete',true));
     detail.replaceChildren(div('cols section',systemPanel(s.system),cfg.speedtest_enabled ? speedPanel(r.latest_speedtest,s.speedtest_running) : null),portList(s.ports),probes(s),events(r));
-  };
-  async function update(force) {
+  }
+  async function update(force,initial) {
     if(busy)return;
     busy=true; refresh.disabled=true;
     try {
-      try {
-        const next=JSON.parse(await fs.read(statusFile));
-        if(next.schema!==1||(typeof next.host!=='string'||(cfg.hostname&&next.host!==cfg.hostname))||!next.ts||!next.sample?.ports?.[cfg.wan_interface]||!next.sample?.ports?.[cfg.lan_uplink]||
-           !next.sample?.probes?.ap||!next.sample.dns||!next.sample.system||!next.active||!Array.isArray(next.events))throw Error();
-        current=next;missed=false;
-      }catch(err){missed=true;}
+      configuration=initial||await readConfiguration();
+      cfg=configuration.profile;
+      const key=JSON.stringify(configuration);
+      if(key!==profileKey) {
+        profileKey=key;
+        current=history=null;
+        lastKey='';
+        missed=chartError=false;
+        requestID++;
+        tiles.replaceChildren();
+        detail.replaceChildren();
+        controls();
+      }
+      const requests=[];
+      if(native)requests.push(readService().then(next=>{service=next;}));
+      if(cfg?.enabled)requests.push((async()=>{
+        try {
+          const next=JSON.parse(await fs.read(statusFile));
+          if(next.schema!==1||typeof next.host!=='string'||(cfg.hostname&&next.host!==cfg.hostname)||
+             !Number.isFinite(next.ts)||(next.sample?.wan_interface&&next.sample.wan_interface!==cfg.wan_interface)||
+             !next.sample?.ports||!next.sample.system||!next.active||!Array.isArray(next.events))throw Error();
+          if(native&&!sameProfile(cfg,next.profile)){missed='ProfileMismatch';return;}
+          current=next;missed=false;
+        }catch(err){missed=err.name||'Error';}
+      })());
+      await Promise.all(requests);
       sync();
-      if(force||!history||chartError||Date.now()/1000-history.at>=120)await getChart();
+      if(cfg?.enabled&&(force||!history||chartError||Date.now()/1000-history.at>=120))await getChart();
     } finally {busy=false;refresh.disabled=false;}
   }
   let width=0;
@@ -336,6 +514,6 @@ return view.extend({
   }
   controls();
   poll.add(()=>update(false),30);
-  return update(true).then(()=>root);
+  return update(true,initialConfig).then(()=>root);
  }
 });

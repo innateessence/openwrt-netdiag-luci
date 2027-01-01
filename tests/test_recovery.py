@@ -1,0 +1,99 @@
+"""Regressions found during the post-fix review."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from netdiag import native, worker
+
+
+def snapshot(seq):
+    event = dict(seq=seq, ts=22, since=20, message="sample", key="wan", action="open")
+    return {"events": [event], "seq": seq, "totals": {"eth0": {}}}
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        mock = patch.multiple(native, NETWORK=root / "net", RUNTIME=root, DISK=root / "disk",
+                              CONFIG=root / "config.json")
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.data = root / "data"
+        for path in (native.DISK, self.data, native.NETWORK):
+            path.mkdir(mode=0o700)
+        self.profile = dict(native.DEFAULTS, enabled=True)
+        self.state = self.data / "state.json"
+
+    def test_migration_with_old_ram_and_matching_disk_state(self):
+        disk = dict(self.profile, storage="disk")
+        self.state.write_text(json.dumps(snapshot(1)))
+        (self.data / "profile.sha256").write_text(native.fingerprint(self.profile))
+        (native.DISK / "profile.sha256").write_text(native.fingerprint(disk))
+        (native.DISK / "state.json").write_text(json.dumps(snapshot(3)))
+        worker.prepare_state(disk, self.data)
+        self.assertEqual(worker.read_object(self.state), snapshot(3))
+
+    def test_interrupted_journal_publication_and_corrupt_markers(self):
+        (native.RUNTIME / "events.json").write_text(json.dumps(snapshot(8)))
+        self.state.write_text(json.dumps(snapshot(9)))
+        (self.data / "profile.sha256").write_bytes(b"\xff")
+        (native.DISK / "profile.sha256").write_bytes(b"\xff")
+        (native.DISK / "state.json").write_text(json.dumps({"seq": 99, "events": [{}]}))
+        profile = dict(self.profile, storage="disk")
+        worker.prepare_state(profile, self.data)
+        self.assertEqual(worker.read_object(self.state), worker.journal(snapshot(9)))
+        self.assertTrue(worker.matches(self.data / "profile.sha256", native.fingerprint(profile)))
+
+    def test_missing_storage_does_not_prevent_live_updates(self):
+        profile = dict(self.profile, storage="disk")
+        native.CONFIG.write_text(json.dumps(profile))
+
+        def collect(args, *unused, **kwargs):
+            self.assertEqual(args[-1], "-")
+            report = {"ts": 10, "sample": {"wan_interface": "eth0"}, "history": {"status": "unavailable"}}
+            (self.data / "status.json").write_text(json.dumps(report))
+            self.state.write_text(json.dumps(snapshot(1)))
+
+        with patch.object(native, "private_dir", side_effect=lambda p: p.mkdir(exist_ok=True)), \
+                patch.object(native, "check_storage", side_effect=OSError("Read only")), \
+                patch.object(worker, "run_child", side_effect=collect) as run:
+            worker.sample(profile, native.RUNTIME, 1, True)
+            run.assert_called_once()
+        for filename in ("status.json", "service.json"):
+            self.assertEqual(worker.read_object(native.RUNTIME / filename)["profile"], profile)
+        self.assertEqual(list(native.DISK.iterdir()), [])
+        worker.prepare_state(profile, self.data)
+        self.assertEqual(worker.read_object(self.state), snapshot(1))
+
+    def test_ignore_wireless_and_tolerate_missing_optional_ports(self):
+        for name in ("eth0", "lan1", "phy0-ap0"):
+            port = native.NETWORK / name
+            port.mkdir()
+            (port / "carrier").write_text("1")
+            (port / "type").write_text("1")
+            if name != "eth0":
+                (native.NETWORK / "br-lan/brif" / name).mkdir(parents=True)
+        (native.NETWORK / "phy0-ap0/phy80211").mkdir()
+        (native.NETWORK / "lan1/dsa").mkdir()
+        with patch.object(native, "get_uci", side_effect=["eth0", "br-lan", "eth0"]), \
+                patch.object(native.shutil, "which", return_value="/bin/busybox"):
+            profile = native.suggested(native.interfaces())
+            self.assertEqual(profile["monitored_interfaces"], ["eth0", "lan1"])
+            profile["monitored_interfaces"].append("absent")
+            native.check_device(profile)
+
+    def test_integer_shaped_json_and_repair_status(self):
+        profile = dict(self.profile, wan_expected_mbps=1000.0, min_free_mib=1e3)
+        validated = native.validate(profile)
+        self.assertIs(type(validated["wan_expected_mbps"]), int)
+        self.assertIs(type(validated["min_free_mib"]), int)
+        with self.assertRaises(ValueError):
+            native.validate(dict(profile, min_free_mib=1000.5))
+        native.CONFIG.write_bytes(b"broken")
+        native.service_status("error", "Repair the profile")
+        self.assertIsNone(worker.read_object(native.RUNTIME / "service.json")["profile"])

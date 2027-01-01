@@ -24,11 +24,12 @@ def port(speed,rx,tx):
 def probe(ms):
     return dict(sent=5,received=5,avg_ms=ms,jitter_ms=.25,loss_pct=0)
 sample=dict(ts=now,route4=True,route6=True,speedtest_running=False,https_fallback=None,
+            wan_interface=PROFILE['wan_interface'],
             ports={'eth0':port(10000,126.4,18.3),'eth1':port(2500,18,80),'eth2':port(1000,1,2),'eth3':port(None,0,0)},
             changes=[],probes={k:probe(v) for k,v in [('cf',5.4),('google',6.7),('ap',.4),('cf6',5.8),('google6',7.5)]},
             dns={'example':dict(ok=True,elapsed_ms=10),'openwrt':dict(ok=True,elapsed_ms=20)},
             system=dict(cpu_c=44,nvme_c=37,ram_available_mib=7000,disk_free_mib=480000,conntrack=4488,conntrack_max=262144,conntrack_pct=1.71,cpu_busy_pct=3.2))
-status=dict(schema=1,host='demo-router',ts=now,seq=2,active={},events=[
+status=dict(schema=1,host='demo-router',ts=now,seq=2,active={},profile=PROFILE,events=[
     dict(seq=1,ts=now-1600,since=now-1600,key='lan_link',action='open',message='LAN uplink link renegotiated'),
     dict(seq=2,ts=now-1500,since=now-1600,key='lan_link',action='recovered',message='LAN uplink link recovered')],
     latest_speedtest=dict(local_time='Demo result',ok=True,idle_ms=4.45,jitter_ms=.2,loss_pct=0,download_mbps=4899,upload_mbps=4590,down_added_ms=.8,up_added_ms=.2),sample=sample)
@@ -41,7 +42,7 @@ for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
         spike=max(0,1-abs(i-110)/10)*3
         metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,10,20,102,20,44,37,3.2,1.71,5.8,7.5]
         rows.append([start+i*step,step//60,0,0,*metrics])
-    charts[k]=dict(version=1,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0)
+    charts[k]=dict(version=1,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, _format, *args):
         pass
@@ -61,9 +62,19 @@ def main():
         shutil.copytree(ROOT / 'scripts/preview', directory, dirs_exist_ok=True)
         (directory / 'dashboard.css').write_text(dashboard_styles(), encoding='utf-8')
         (directory / 'profile.json').write_text(json.dumps(PROFILE), encoding='utf-8')
-        (directory / 'fixtures.json').write_text(
-            json.dumps(dict(status=status, **charts)), encoding='utf-8'
+        interfaces = [
+            dict(name='eth0', bridge=None, carrier=True, mbps=10000),
+            dict(name='eth1', bridge='br-lan', carrier=True, mbps=2500),
+            dict(name='eth2', bridge='br-lan', carrier=True, mbps=1000),
+            dict(name='eth3', bridge='br-lan', carrier=False, mbps=None),
+        ]
+        fixtures = dict(
+            status=status,
+            service=dict(state='running', ts=now, message='', profile=PROFILE),
+            suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces),
+            **charts,
         )
+        (directory / 'fixtures.json').write_text(json.dumps(fixtures), encoding='utf-8')
         handler = functools.partial(QuietHandler, directory=temp)
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -82,7 +93,8 @@ def main():
                     page.get_by_text('Operational', exact=True).wait_for()
                 else:
                     page.get_by_role('button', name='Save & Apply').click()
-                    page.get_by_text('Demo configuration saved.', exact=True).wait_for()
+                    page.get_by_text('Configuration saved.', exact=True).wait_for()
+                    page.get_by_text('Collector running', exact=True).wait_for()
                 page.wait_for_load_state('networkidle')
                 if errors:
                     raise RuntimeError(errors)
