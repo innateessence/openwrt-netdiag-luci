@@ -23,6 +23,19 @@ RUNTIME = Path("/tmp/netdiag-app")
 DISK = Path("/root/netdiag-app")
 NETWORK = Path("/sys/class/net")
 DISK_RESERVE_MIB = 16
+V03_DEFAULTS = {
+    "traffic_auto_base": "bits",
+    "ping_interval": 1,
+    "dns_interval": 10,
+    "rolling_minutes": 5,
+    "metric_days": {},
+}
+INTERVAL_CHOICES = {
+    "ping_interval": (1, 2, 5, 12),
+    "dns_interval": (5, 10, 30, 60),
+    "rolling_minutes": (1, 5, 15, 60),
+}
+METRICS = {"latency", "jitter", "loss", "dns"}
 DEFAULTS = {
     "enabled": False,
     "wan_interface": "eth0",
@@ -39,6 +52,7 @@ DEFAULTS = {
     "retention_count": 2,
     "retention_unit": "days",
     "port_names": {},
+    **V03_DEFAULTS,
 }
 
 
@@ -177,11 +191,13 @@ def suggested(links):
     profile["lan_uplink"] = ""
     profile["monitored_interfaces"] = list(dict.fromkeys([wan, *(p["name"] for p in links)]))[:128]
     profile["port_names"] = {}
+    profile["metric_days"] = {}
     return profile
 
 
-RETENTION_FIELDS = {"retention_bytes", "retention_count", "retention_unit", "port_names"}
-OLD_FIELDS = (DEFAULTS.keys() - RETENTION_FIELDS) | {"min_free_mib"}
+NON_MEASUREMENT_FIELDS = {"retention_bytes", "retention_count", "retention_unit", "port_names", *V03_DEFAULTS}
+V02_FIELDS = DEFAULTS.keys() - V03_DEFAULTS.keys()
+OLD_FIELDS = (DEFAULTS.keys() - NON_MEASUREMENT_FIELDS) | {"min_free_mib"}
 LEGACY_DEFAULT_FREE_MIB = 4096
 
 
@@ -223,8 +239,25 @@ def preserve_migration(profile):
         atomic(path, json.dumps({"old": old, "new": identity}))
 
 
+def upgrade_v01(profile):
+    """Save the old checkpoint identity before replacing the free-space setting."""
+    floor = profile.pop("min_free_mib")
+    if type(floor) not in (int, float) or not 512 <= floor <= 1048576 or int(floor) != floor:
+        raise ValueError("Invalid disk free-space setting.")
+    disk = profile["storage"] == "disk"
+    profile.update(retention_bytes=None if disk else DEFAULTS["retention_bytes"],
+                   retention_count=30 if disk else 2, retention_unit="days", port_names={})
+    validate(profile)
+    # Only enabled collectors write checkpoints. A profile can be disabled
+    # during installation and re-enabled after a reboot.
+    running = dict(profile, enabled=True)
+    atomic(migration_path(profile), json.dumps({
+        "old": legacy_id(running, floor), "new": measurement_id(running),
+    }))
+
+
 def initialize_profile():
-    """Initialize once or upgrade a known v0.1.x profile, preserving custom ports."""
+    """Initialize once or migrate an exact v0.1.x or v0.2.x profile."""
     if not CONFIG.exists():
         profile = suggested(interfaces(resolve=False))
     else:
@@ -232,24 +265,16 @@ def initialize_profile():
             profile = json.loads(CONFIG.read_bytes())
             if not isinstance(profile, dict):
                 return
-            if profile.keys() != OLD_FIELDS:
+            legacy = profile.keys() == OLD_FIELDS
+            if not legacy and profile.keys() != V02_FIELDS:
                 preserve_migration(validate(profile))
                 return
-            floor = profile.pop("min_free_mib")
-            if type(floor) not in (int, float) or not 512 <= floor <= 1048576 or int(floor) != floor:
-                return
-            disk = profile["storage"] == "disk"
-            profile.update(retention_bytes=None if disk else DEFAULTS["retention_bytes"],
-                           retention_count=30 if disk else 2, retention_unit="days", port_names={})
-            validate(profile)
-            # Only enabled collectors write checkpoints. A profile can be
-            # disabled during installation and re-enabled after a reboot.
-            running = dict(profile, enabled=True)
-            # Write the alias before replacing the config. Leave the user's
-            # original checkpoint in place until a new sample is committed.
-            atomic(migration_path(profile), json.dumps({
-                "old": legacy_id(running, floor), "new": measurement_id(running),
-            }))
+            profile.update(V03_DEFAULTS)
+            if legacy:
+                upgrade_v01(profile)
+            else:
+                # The new options leave v0.2.x checkpoint identities intact.
+                preserve_migration(validate(profile))
         except (ValueError, RecursionError):
             # Preserve invalid bytes for explicit repair from the settings tab.
             return
@@ -267,6 +292,11 @@ def collector_profile(profile):
     return values
 
 
+def normalize_integer(value):
+    """JavaScript reads 1000, 1000.0 and 1e3 as the same integer."""
+    return int(value) if type(value) is float and value.is_integer() else value
+
+
 def validate(profile):
     if type(profile) is not dict or profile.keys() != DEFAULTS.keys():
         raise ValueError("Configuration has missing or unknown fields.")
@@ -274,11 +304,21 @@ def validate(profile):
         raise ValueError("Enabled must be a boolean.")
     if profile["storage"] not in ("ram", "disk"):
         raise ValueError("Invalid storage mode.")
-    # JavaScript reads 1000, 1000.0 and 1e3 as the same integer.
-    for key in ("wan_expected_mbps", "lan_expected_mbps", "retention_bytes", "retention_count"):
+    if profile["traffic_auto_base"] not in ("bits", "bytes"):
+        raise ValueError("Choose bits or bytes for automatic traffic units.")
+    for key in ("wan_expected_mbps", "lan_expected_mbps", "retention_bytes", "retention_count", *INTERVAL_CHOICES):
+        profile[key] = normalize_integer(profile[key])
+    for key, choices in INTERVAL_CHOICES.items():
         value = profile[key]
-        if type(value) is float and value.is_integer():
-            profile[key] = int(value)
+        if type(value) is not int or value not in choices:
+            raise ValueError(f"Invalid {key}. Choose one of {choices}.")
+    days = profile["metric_days"]
+    if not isinstance(days, dict) or not days.keys() <= METRICS:
+        raise ValueError("History overrides can only set latency, jitter, loss and DNS.")
+    profile["metric_days"] = {name: normalize_integer(value) for name, value in days.items()}
+    for name, value in profile["metric_days"].items():
+        if type(value) is not int or not 1 <= value <= 365000:
+            raise ValueError(f"Set {name} history to 1–365000 whole days or leave it blank.")
     for key, maximum in (("retention_bytes", 2**53 - 1), ("retention_count", 365000)):
         value = profile[key]
         if value is not None and (type(value) is not int or not 1 <= value <= maximum):
@@ -348,8 +388,8 @@ def fingerprint(profile):
 
 
 def measurement_id(profile):
-    """Renaming a port or changing retention does not reset active incidents."""
-    return fingerprint({k: v for k, v in profile.items() if k not in RETENTION_FIELDS})
+    """Changing display, sampling or retention options keeps active incidents."""
+    return fingerprint({k: v for k, v in profile.items() if k not in NON_MEASUREMENT_FIELDS})
 
 
 def history_path(profile):

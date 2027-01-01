@@ -112,12 +112,22 @@ function watch(key, bad, msg, limit, good) {
         delete active[key];
     }
 }
+let recentReplies={};
+let rttSamples={};
 function ping(name) {
     let data = text(tmp+name), sum=0.0, diffs=0.0, last=null, samples=0;
     let summary=match(data,/([0-9]+) packets transmitted, ([0-9]+) (packets )?received/);
+    let sequences={}, highest=-1;
     for (let line in split(data,'\n')) {
         let m = match(line, /time[=<]([0-9.]+) ms/);
         if (!m || index(line, 'DUP') >= 0) continue;
+        // BusyBox reports zero-based seq. iputils uses one-based icmp_seq.
+        let seq=match(line, / (icmp_)?seq=([0-9]+)/);
+        if (seq) {
+            let id=+seq[2] - (seq[1] ? 1 : 0);
+            if (id>=0) sequences[''+id]=true;
+            highest=max(highest,id);
+        }
         let rtt=+m[1];
         if (last != null) diffs += max(rtt-last,last-rtt);
         sum+=rtt;
@@ -125,18 +135,52 @@ function ping(name) {
         samples++;
     }
     let sent=summary ? +summary[1] : 0, received=summary ? +summary[2] : samples;
+    rttSamples[name]=samples;
+    // Missing sequence information cannot reconstruct a mixed success/loss
+    // pattern. In that case report the counts only, without inventing replies.
+    if (sent && (received==sent || (!received && !samples) ||
+                 (highest<sent && length(keys(sequences))==received))) {
+        let recent=[];
+        for (let i=max(0,sent-10); i<sent; i++)
+            push(recent,received==sent || !!sequences[''+i]);
+        recentReplies[name]=recent;
+    }
     return {sent, received, loss_pct: sent ? round(100.0*(sent-received)/sent) : null,
             avg_ms: samples ? round(sum/samples) : null,
             jitter_ms: samples>1 ? round(diffs/(samples-1)) : null};
 }
-function dns(name) {
+function lookup(name, ipv6) {
     let p = split(text(tmp+name),' ');
-    let found=false, seen=false;
+    if (length(p)!=3) return null;
+    let found=false, seen=false, empty=false;
     for (let line in split(text(tmp+name+'.txt'),'\n')) {
         if (match(line,/^Name[ \t]*:/)) seen=true;
-        if (seen && match(line,/^Address([ 0-9]*)?:[ \t]*[0-9]+[.]/)) found=true;
+        if (match(line,/: No answer$/)) empty=true;
+        // Skip the resolver's own address and verify the answer family.
+        if (!seen) continue;
+        if (ipv6 ? match(line,/^Address([ 0-9]*)?:[ \t]*[0-9a-fA-F]*:/)
+                 : match(line,/^Address([ 0-9]*)?:[ \t]*[0-9]+[.]/)) found=true;
     }
-    return {ok: !!(p[0]=='0' && found), elapsed_ms: length(p)==3 ? round((+p[2] - +p[1])*1000) : null};
+    // A resolver can successfully return no AAAA records. Distinguish this
+    // from both a timed address lookup and an explicit DNS failure.
+    if (ipv6 && !found && (empty || p[0]=='0')) return {ok:null};
+    return {ok: !!(p[0]=='0' && found), elapsed_ms:(+p[2] - +p[1])*1000};
+}
+let dnsRounds=min(12,max(1,value(tmp+'dns_count') ?? 1));
+function dns(name, ipv6) {
+    let sent=0, received=0, nodata=0, elapsed=0;
+    for (let i=0; i<dnsRounds; i++) {
+        let result=lookup(i ? name+'.'+i : name, ipv6);
+        if (!result) continue;
+        if (result.ok==null) { nodata++; continue; }
+        sent++;
+        if (result.ok) {
+            received++;
+            elapsed+=result.elapsed_ms;
+        }
+    }
+    return {ok:sent ? received>0 : null, sent, received, nodata,
+            elapsed_ms:received ? round(elapsed/received) : null};
 }
 function route(name) {
     for (let line in split(text(tmp+name),'\n'))
@@ -147,6 +191,7 @@ let route4=route('r4'), route6=route('r6');
 let probes={ap:ping('ap'), cf:ping('cf'), google:ping('google')};
 if (route6) { probes.cf6=ping('cf6'); probes.google6=ping('google6'); }
 let checks={openwrt:dns('openwrt'), google:dns('google_dns'), cloudflare:dns('cloudflare')};
+let checks6={openwrt:dns('openwrt6',true), google:dns('google_dns6',true), cloudflare:dns('cloudflare6',true)};
 let busy=fs.access(tmp+'busy');
 let ports={}, totals={};
 let errors=['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped','rx_missed_errors'];
@@ -202,7 +247,8 @@ watch('latency',both ? (a.avg_ms>50 && b.avg_ms>50) : null,'Both IPv4 targets av
 watch('jitter',both ? (a.jitter_ms>20 && b.jitter_ms>20) : null,'Both IPv4 targets have over 20 ms jitter',3);
 let goodDNS=filter(values(checks), result=>result.ok);
 let slowDNS=filter(goodDNS, result=>result.elapsed_ms>=500);
-watch('dns',any4 ? !length(goodDNS) : null, 'All three local DNS checks failed while IPv4 ping works',3);
+let attemptedDNS=filter(values(checks), result=>result.sent>0);
+watch('dns',any4 && length(attemptedDNS)==3 ? !length(goodDNS) : null, 'All three local DNS checks failed while IPv4 ping works',3);
 watch('slow_dns',any4 && length(goodDNS)==3 ? length(slowDNS)==3 : null,
       'All three local DNS checks taking at least 500 ms',3);
 let cpu=null, nvme=null;
@@ -305,7 +351,8 @@ if (speedNew && speed.ok) {
 }
 watch('speedtest',@ND_SPEEDTEST@ ? now-(lastSuccess ?? speedObservedSince)>=27*3600 : null,
       'No new successful daily speed test recorded in 27 hours',2);
-let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy, ports, changes, probes, dns:checks, system:sys};
+let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy,
+            ports, changes, probes, dns:checks, dns6:checks6, system:sys};
 if (speedNew) sample.speedtest=speed;
 if (length(alerts)) sample.events=alerts;
 // Replace an oversized current date with a suffix of complete records. Leave space
@@ -398,6 +445,9 @@ function appendHistory(data) {
     return f.close() && count==length(separator)+length(data) ? 'recording' : 'write_failed';
 }
 let historyStatus=appendHistory(sprintf('%J\n',sample));
+// Only live summaries need the last replies and precise RTT weights.
+for (let key, replies in recentReplies) probes[key].last_replies=replies;
+for (let key, count in rttSamples) probes[key].rtt_samples=count;
 let report={schema:1,host:'@ND_HOST@',ts:now,seq,active,events,latest_speedtest:speed,sample,
             history:{mode:persistent ? 'disk' : 'ram',status:historyStatus},state_recovered_at:recoveredAt};
 let state={ts:now,boot,running,totals,ports,seq,events,active,streaks,v6seen,speed,lastSuccess,

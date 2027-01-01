@@ -104,3 +104,77 @@
 
 @media(max-width:760px){#nd .tile .metric{font-size:clamp(18px,3.8vw,25px)}#nd .pair{grid-template-columns:repeat(2,minmax(0,1fr))}#nd .pair .metric{font-size:clamp(18px,4.2vw,24px)}}
 @media(max-width:480px){#nd .pair .metric .unitx,#nd .tile .metric .unitx{display:block;margin:1px 0 0}}
+
+/* The window affects live probe summaries. Range buttons belong to the chart. */
+#nd .measurement-controls {margin-bottom:12px;gap:10px}
+#nd .health {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px}
+#nd .links {display:grid;gap:10px;align-content:stretch;min-width:0}
+#nd .links .tile {display:flex;flex-direction:column;justify-content:center}
+#nd .links .metric {font-size:23px;margin:4px 0 0}
+#nd .links .caption {margin-top:2px}
+#nd .download {color:var(--green)}
+#nd .upload {color:var(--blue)}
+#nd .flow,#nd .portname {display:inline-flex;gap:5px;align-items:center;font-weight:600}
+#nd .flow .iconx {stroke-width:2.4;width:16px;height:16px}
+#nd .flow-unit {font-weight:450;font-size:12px}
+#nd .flow-rate {overflow-wrap:anywhere;white-space:normal}
+#nd .portname {flex-wrap:wrap;gap:7px;white-space:normal;overflow-wrap:anywhere}
+#nd .portrole {color:var(--muted);background:var(--soft);font-size:11px;border-radius:4px;padding:2px 6px}
+#nd .tblwrap {container:measurements / inline-size}
+#nd .port-table th:nth-child(4) {color:var(--green)}
+#nd .port-table th:nth-child(5) {color:var(--blue)}
+#nd .port-table table td,#nd .port-table table th {padding-inline:9px}
+#nd .port-table table tr>:first-child {padding-left:18px}
+#nd .port-table table tr>:last-child {padding-right:18px}
+#nd .port-note,#nd .pingstrip {border-top:1px solid var(--line);padding:11px 18px}
+#nd .pingstrip {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)}
+#nd .pingmarks {display:inline-flex;align-items:center;gap:4px}
+#nd .pingmarks span {width:9px;height:13px;border-radius:3px;background:var(--green)}
+#nd .pingmarks span.lost {height:5px;background:var(--amber)}
+#nd .probes-table td:first-child .rowx,#nd .dns-table td:first-child .rowx {flex-wrap:nowrap}
+#nd .segments button {font-variant-numeric:tabular-nums}
+
+@container measurements (max-width:1060px) {
+ #nd .port-table table,#nd .port-table tbody {display:block;white-space:normal}
+ #nd .port-table thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #nd .port-table tbody tr {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--line);gap:12px 8px;padding:14px 17px}
+ #nd .port-table tbody tr:hover {background:var(--soft)}
+ #nd .port-table table tbody tr td {display:block;padding:0;text-align:left;overflow-wrap:anywhere;border:0;min-width:0}
+ #nd .port-table table tr>:first-child,#nd .port-table table tr>:last-child {padding-inline:0}
+ #nd .port-table table td::before {content:attr(data-label);display:block;position:static;color:var(--muted);font-size:11px;margin:0 0 3px;line-height:1.4}
+ #nd .port-table table td:nth-child(1)::before,#nd .port-table table td:nth-child(2)::before {display:none}
+ #nd .port-table table td:nth-child(1) {grid-area:1/1/2/3}
+ #nd .port-table table td:nth-child(2) {grid-area:2/1/3/3;align-self:start;margin-top:-8px}
+ #nd .port-table table td:nth-child(3) {grid-area:1/3/3/4;align-self:center}
+ #nd .port-table table td:nth-child(4) {grid-area:1/4/3/5;align-self:center}
+ #nd .port-table table td:nth-child(5) {grid-area:1/5/3/6;align-self:center}
+ #nd .port-table table td:nth-child(n+6) {grid-row:3;border-top:1px solid var(--line);padding-top:8px}
+ #nd .port-table .porthost {min-width:0}
+}
+@container measurements (max-width:575px) {
+ #nd .port-table tbody tr {grid-template-columns:repeat(6,minmax(0,1fr));padding:13px;gap:10px 6px}
+ #nd .port-table table td:nth-child(1),#nd .port-table table td:nth-child(2) {grid-column:1/5}
+ #nd .port-table table td:nth-child(3) {grid-column:5/7}
+ #nd .port-table table td:nth-child(4) {grid-area:3/1/4/4}
+ #nd .port-table table td:nth-child(5) {grid-area:3/4/4/7}
+ #nd .port-table table td:nth-child(n+6) {grid-row:4;grid-column:span 2}
+ #nd .port-table table td:nth-child(n+9) {grid-row:5;grid-column:span 3}
+ #nd .port-table table td::before {min-height:auto;overflow-wrap:normal;white-space:normal}
+ #nd .port-table .flow {gap:3px}
+ #nd .probes-table table,#nd .dns-table table,#nd .probes-table tbody,#nd .dns-table tbody {display:block;white-space:normal}
+ #nd .probes-table thead,#nd .dns-table thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ #nd .probes-table tbody tr,#nd .dns-table tbody tr {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);gap:8px;padding:12px}
+ #nd .probes-table table tbody tr td,#nd .dns-table table tbody tr td {display:block;padding:0;text-align:left;border:0;overflow-wrap:anywhere}
+ #nd .probes-table table td::before,#nd .dns-table table td::before {content:attr(data-label);display:block;position:static;color:var(--muted);font-size:11px;line-height:1.4;margin:0 0 2px}
+ #nd .probes-table table td:first-child::before,#nd .dns-table table td:first-child::before {display:none}
+ #nd .probes-table table td:first-child {grid-column:1/3}
+ #nd .probes-table table tbody tr td:last-child {grid-column:3;grid-row:1;text-align:right}
+ #nd .probes-table table td:last-child::before {content:"Loss ";display:inline}
+ #nd .dns-table table td:first-child {grid-column:1/-1}
+ #nd .dns-table table td:nth-child(2)::before {content:"Successful"}
+}
+@media(max-width:510px){
+ #nd .health{grid-template-columns:minmax(0,1fr);gap:10px}
+ #nd .measurement-controls .rowx {flex-wrap:wrap;justify-content:space-between;width:100%}
+ #nd .port-note,#nd .pingstrip {padding-inline:13px}
+}

@@ -338,8 +338,9 @@ class DataTests(unittest.TestCase):
     def test_three_dns_targets_and_failure_threshold(self):
         targets = {"openwrt": "openwrt.org", "google_dns": "google.com", "cloudflare": "cloudflare.com"}
         script = collector_sources(self.config)["collect.sh"]
-        checks = [line.split()[1:3] for line in script.splitlines() if line.startswith("dns ")]
-        self.assertEqual(checks, [list(pair) for pair in targets.items()])
+        checks = [line.split()[1:4] for line in script.splitlines() if line.lstrip().startswith("dns ")]
+        self.assertEqual(checks, [[key, name, "A"] for key, name in targets.items()] +
+                         [[key + "6", name, "AAAA"] for key, name in targets.items()])
         self.assertIn("https://www.gstatic.com/generate_204", script)
         (self.probes / "cf").write_text("5 packets transmitted, 5 packets received\n")
         for index, (probe, domain) in enumerate(targets.items(), start=1):
@@ -369,8 +370,142 @@ class DataTests(unittest.TestCase):
                    dns={"previous": {"ok": True, "elapsed_ms": 50}, "openwrt": {"ok": True, "elapsed_ms": 10}})
         self.day.write_text(json.dumps(row) + "\n")
         chart = self.rollup()["day"]
-        self.assertEqual(chart["version"], 2)
+        self.assertEqual(chart["version"], 3)
         self.assertEqual(chart["rows"][0][13:18], [10, None, None, 0.000032, 8])
+        self.assertEqual(chart["rows"][0][28:36], [None, None, None, 0, 0, 0, 0, 0])
+
+    def test_collector_intervals_and_fast_startup(self):
+        from netdiag import native
+        sources = native.templates(native.DEFAULTS)
+        clock = self.data / "uptime"
+        script = self.root / "collect.sh"
+        script.write_text(sources["collect.sh"].replace("/proc/uptime", str(clock)))
+        compute = self.root / "compute.uc"
+        compute.write_text(sources["compute.uc"])
+        fake = self.root / "command"
+        shutil.copyfile(ROOT / "tests/fixtures/probe-command.sh", fake)
+        fake.chmod(0o700)
+        for name in ("ping", "ip", "nslookup", "sleep"):
+            (self.root / name).symlink_to(fake)
+        for args in ([], [1, 5], [2, 10], [5, 30], [12, 60]):
+            with self.subTest(args=args):
+                clock.write_text("100.00 0\n")
+                pings = self.data / "ping.log"
+                dns = self.data / "dns.log"
+                for log in (pings, dns):
+                    log.write_text("")
+                result = subprocess.run(
+                    ["sh", script, self.data, compute, self.history, "0", *map(str, args)],
+                    env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
+                    timeout=12, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                expected = 60 // args[0] if args else 5
+                lookups = 60 // args[1] if args else 1
+                self.assertEqual(len(pings.read_text().splitlines()), 4)
+                for line in pings.read_text().splitlines():
+                    self.assertIn(f"-i {args[0] if args else 1} -c {expected} -w {60 if args else 7}", line)
+                calls = dns.read_text().splitlines()
+                self.assertEqual(len(calls), lookups * 6)
+                self.assertTrue(all(line.endswith(" 127.0.0.1") for line in calls))
+                self.assertTrue(all("-retry=1 -timeout=2" in line for line in calls))
+                if lookups > 2:
+                    self.assertEqual(float(calls[-1].split()[0]), 100 + (lookups - 1) * args[1])
+                self.assertEqual(clock.read_text().split()[0], "100.00" if not args else
+                                 ("161.00" if lookups == 1 else "160.00"))
+                sample = json.loads((self.data / "status.json").read_text())["sample"]
+                self.assertEqual(sample["probes"]["google6"]["sent"], expected)
+                for key in ("dns", "dns6"):
+                    self.assertEqual([r["received"] for r in sample[key].values()], [lookups] * 3)
+
+    def test_dns_average_uses_successes_and_handles_no_aaaa_without_ipv6_wan(self):
+        (self.probes / "dns_count").write_text("3")
+        for suffix, timing in [("", "0 2 2.01"), (".1", "1 4 6"), (".2", "0 7 7.05")]:
+            (self.probes / ("openwrt6" + suffix)).write_text(timing)
+            (self.probes / ("openwrt6" + suffix + ".txt")).write_text(
+                "Server: 127.0.0.1\nAddress: 127.0.0.1:53\nName: openwrt.org\nAddress 1: 2001:db8::1\n")
+        (self.probes / "google_dns6").write_text("1 0 2")
+        (self.probes / "google_dns6.txt").write_text("*** Can't find google.com: No answer\n")
+        (self.probes / "cloudflare6").write_text("0 0 2")
+        (self.probes / "cloudflare6.txt").write_text("Name: cloudflare.com\nAddress: 192.0.2.1\n")
+        sample = self.collect()["sample"]
+        self.assertFalse(sample["route6"])
+        self.assertNotIn("cf6", sample["probes"])
+        self.assertEqual(sample["dns6"]["openwrt"],
+                         dict(ok=True, sent=3, received=2, nodata=0, elapsed_ms=30))
+        for key in ("google", "cloudflare"):
+            self.assertEqual(sample["dns6"][key],
+                             dict(ok=None, sent=0, received=0, nodata=1, elapsed_ms=None))
+        chart = self.rollup()["day"]["rows"][0]
+        self.assertEqual(chart[22:31], [None] * 6 + [30, None, None])
+        self.assertEqual(chart[31:], [0] * 5)
+
+    def test_ipv6_jitter_loss_and_actual_reply_order(self):
+        (self.probes / "r6").write_text("default via fe80::1 dev eth0\n")
+        (self.probes / "cf6").write_text(
+            "64 bytes from 2001:db8::1: seq=0 ttl=57 time=1 ms\n"
+            "64 bytes from 2001:db8::1: seq=3 ttl=57 time=7 ms\n"
+            "64 bytes from 2001:db8::1: seq=3 ttl=57 time=7 ms (DUP!)\n"
+            "64 bytes from 2001:db8::1: seq=11 ttl=57 time=4 ms\n"
+            "12 packets transmitted, 3 packets received\n")
+        (self.probes / "google6").write_text(
+            "64 bytes from 2001:db8::2: icmp_seq=2 ttl=57 time=2 ms\n"
+            "5 packets transmitted, 1 received\n")
+        sample = self.collect()["sample"]
+        self.assertEqual(sample["probes"]["cf6"]["last_replies"],
+                         [False, True] + [False] * 7 + [True])
+        self.assertEqual(sample["probes"]["google6"]["last_replies"],
+                         [False, True, False, False, False])
+        self.assertNotIn("last_replies", self.day.read_text())
+        self.assertEqual(sample["probes"]["cf6"]["rtt_samples"], 3)
+        self.assertNotIn("rtt_samples", self.day.read_text())
+        first = self.rollup()["day"]["rows"][0]
+        self.assertEqual(len(first), 36)
+        self.assertEqual(first[22:28], [4, 2, 4.5, None, 75, 80])
+        for key in ("cf6", "google6"):
+            (self.probes / key).write_text("5 packets transmitted, 0 received\n")
+        for key in ("openwrt6", "cloudflare6", "google_dns6"):
+            (self.probes / key).write_text("1 0 2")
+        self.assertEqual(self.collect()["sample"]["probes"]["cf6"]["last_replies"], [False] * 5)
+        chart = self.rollup()["day"]["rows"][0]
+        self.assertEqual(chart[22:28], [4, 2, 4.5, None, 87.5, 90])
+        self.assertEqual(chart[31:], [1, 1, 2, 1, 0])
+
+    def test_protocol_cache_upgrade_and_independent_metric_deletion(self):
+        record = self.row(NOW)
+        probe = dict(sent=5, received=0, loss_pct=100, jitter_ms=3, avg_ms=20)
+        record["probes"] = {key: dict(probe) for key in ("cf", "google", "cf6", "google6")}
+        record["dns"] = {key: {"ok": False} for key in ("openwrt", "google", "cloudflare")}
+        self.day.write_text(json.dumps(record) + "\n")
+        original = self.day.read_bytes()
+        self.assertEqual(self.rollup()["day"]["rows"][0][31:], [1, 0, 1, 0, 1])
+        cache_file = self.charts / "index.json"
+        old = json.loads(cache_file.read_text())
+        old["source"]["metrics"] = 2
+        for series in old["series"].values():
+            bucket = next(iter(series.values()))
+            bucket["sums"] = bucket["sums"][:20]
+            bucket["counts"] = bucket["counts"][:20]
+            for field in ("probes4", "probes6", "queries4", "queries6", "dns6", "failed6"):
+                bucket.pop(field)
+        cache_file.write_text(json.dumps(old))
+        upgraded = self.rollup()["day"]
+        self.assertIsNone(upgraded["index_recovered_at"])
+        self.assertEqual(upgraded["probes4"], 1)
+        self.assertEqual(upgraded["rows"][0][22:28], [20, 20, 3, 3, 100, 100])
+        self.assertEqual(self.day.read_bytes(), original)
+        for target in record["probes"].values():
+            for key in ("sent", "received", "loss_pct", "avg_ms"):
+                del target[key]
+        del record["dns"]
+        self.day.write_text(json.dumps(record) + "\n")
+        stripped = self.rollup()["day"]
+        self.assertEqual(stripped["probes4"], 0)
+        row = stripped["rows"][0]
+        self.assertEqual(row[2:4], [0, 0])
+        self.assertEqual(row[7:9], [3, 3])
+        self.assertEqual(row[22:31], [None, None, 3, 3, None, None, None, None, None])
+        self.assertEqual(row[31:], [0] * 5)
 
     def test_native_oversized_sample_keeps_history_and_updates_live_state(self):
         from netdiag import native, worker

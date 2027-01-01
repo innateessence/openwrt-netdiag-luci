@@ -55,6 +55,7 @@ class DashboardUpgrade(unittest.TestCase):
         self.assertIsNone(profile["retention_bytes"])
         self.assertTrue(profile["enabled"])
         self.assertNotIn("min_free_mib", profile)
+        self.assertEqual({key: profile[key] for key in native.V03_DEFAULTS}, native.V03_DEFAULTS)
         worker.prepare_state(profile, data)
         edited = dict(profile, port_names={"lan2": "Living room AP"}, retention_count=None)
         worker.prepare_state(edited, data)
@@ -106,13 +107,13 @@ class DashboardUpgrade(unittest.TestCase):
     def test_upgrade_from_v020_recovers_only_verified_legacy_checkpoints(self):
         profile = dict(native.DEFAULTS, enabled=True, storage="disk", lan_uplink="lan2",
                        monitored_interfaces=["eth0", "lan2"], retention_bytes=None, retention_count=30)
-        native.CONFIG.write_text(json.dumps(profile))
         native.DISK.mkdir()
         state = {"active": {"wan": {"since": 10, "message": "Down"}}, "seq": 0, "events": []}
         for floor, has_marker, restores in [(512, True, True), (4096, False, True), (512, False, False)]:
             with self.subTest(floor=floor, marker=has_marker), tempfile.TemporaryDirectory() as base, \
                     patch.object(native, "RUNTIME", Path(base)):
                 native.migration_path(profile).unlink(missing_ok=True)
+                native.CONFIG.write_text(json.dumps({k: v for k, v in profile.items() if k in native.V02_FIELDS}))
                 legacy = {k: v for k, v in profile.items() if k in native.OLD_FIELDS}
                 legacy["min_free_mib"] = floor
                 old = native.fingerprint(legacy)
@@ -121,10 +122,82 @@ class DashboardUpgrade(unittest.TestCase):
                 if has_marker:
                     marker.write_text(json.dumps({"old": old, "new": native.measurement_id(profile)}))
                 native.initialize_profile()
+                self.assertEqual(native.read_config(), profile)
                 marker.unlink(missing_ok=True)
                 worker.prepare_state(profile, native.RUNTIME)
                 restored = worker.read_object(native.RUNTIME / "state.json")
                 self.assertEqual(restored, state if restores else worker.journal(state))
+
+    def test_v02_profile_preserves_history_and_measurement_identity(self):
+        previous = dict(enabled=True, storage="disk", wan_interface="eth6", lan_bridge="br-lan",
+                        lan_uplink="eth0", monitored_interfaces=["eth6", "eth0", "eth1"],
+                        wan_expected_mbps=10000, lan_expected_mbps=2500, access_point_ipv4=None,
+                        speedtest_enabled=True, nvme_controller="nvme0", port_names={"eth0": "AP"},
+                        retention_bytes=10000000000, retention_count=3, retention_unit="months")
+        identity = native.fingerprint({key: value for key, value in previous.items()
+                                       if key not in {"port_names", "retention_count", "retention_bytes", "retention_unit"}})
+        native.CONFIG.write_text(json.dumps(previous))
+        history = native.DISK / "history"
+        history.mkdir(parents=True)
+        saved = history / "2027-01-01.jsonl"
+        saved.write_bytes(b'{"ts":1798761600}\n')
+        state = {"active": {"wan": {"since": 10, "message": "Down"}}, "seq": 0, "events": []}
+        checkpoint = native.DISK / "checkpoint.json"
+        encoded = json.dumps({"profile": identity, "state": state})
+        checkpoint.write_text(encoded)
+        native.initialize_profile()
+        current = native.read_config()
+        self.assertEqual(current, dict(previous, traffic_auto_base="bits", ping_interval=1,
+                                       dns_interval=10, rolling_minutes=5, metric_days={}))
+        self.assertEqual(native.measurement_id(current), identity)
+        self.assertEqual(saved.read_bytes(), b'{"ts":1798761600}\n')
+        self.assertEqual(checkpoint.read_text(), encoded)
+        changed = dict(current, traffic_auto_base="bytes", ping_interval=12, dns_interval=60,
+                       rolling_minutes=15, metric_days={"latency": 1, "dns": 3})
+        self.assertEqual(native.measurement_id(changed), identity)
+        self.assertNotEqual(native.fingerprint(current), native.fingerprint(changed))
+        data = self.root / "data"
+        data.mkdir()
+        worker.prepare_state(changed, data)
+        self.assertEqual(worker.read_object(data / "state.json"), state)
+        native.CONFIG.write_text(json.dumps(changed))
+        with patch.object(native, "atomic", side_effect=AssertionError("Rewrote a current profile")):
+            native.initialize_profile()
+        self.assertEqual(native.read_config(), changed)
+
+    def test_invalid_or_partial_profile_never_silently_migrates(self):
+        old = {k: v for k, v in native.DEFAULTS.items() if k in native.V02_FIELDS}
+        for value in (dict(old, retention_bytes=-1), dict(old, ping_interval=1),
+                      dict(old, unknown=1), dict(native.DEFAULTS, metric_days={"dns": 0})):
+            with self.subTest(keys=value.keys()):
+                original = json.dumps(value).encode()
+                native.CONFIG.write_bytes(original)
+                native.initialize_profile()
+                self.assertEqual(native.CONFIG.read_bytes(), original)
+                with self.assertRaises(ValueError):
+                    native.read_config()
+
+    def test_interval_and_metric_validation(self):
+        for key, choices in (("ping_interval", [1, 2, 5, 12]), ("dns_interval", [5, 10, 30, 60]),
+                             ("rolling_minutes", [1, 5, 15, 60])):
+            for value in choices:
+                profile = native.validate(dict(native.DEFAULTS, **{key: float(value)}))
+                self.assertIs(type(profile[key]), int)
+                self.assertEqual(profile[key], value)
+            for value in (None, "5", True, 0, 5.5, 4):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    native.validate(dict(native.DEFAULTS, **{key: value}))
+        valid = {"latency": 1, "jitter": 30, "loss": 365000, "dns": 3.0}
+        normalized = native.validate(dict(native.DEFAULTS, metric_days=valid))
+        self.assertEqual(normalized["metric_days"], valid)
+        self.assertIs(type(normalized["metric_days"]["dns"]), int)
+        for invalid in (None, [], 3, {"other": 1}, {"latency": 0}, {"jitter": -1}, {"loss": 365001},
+                        {"dns": False}, {"dns": "5"}, {"dns": 1.5}, {"dns": None}):
+            with self.subTest(metric_days=invalid), self.assertRaises(ValueError):
+                native.validate(dict(native.DEFAULTS, metric_days=invalid))
+        for invalid in ("Bits", None, True, "MB/s", []):
+            with self.subTest(traffic_auto_base=invalid), self.assertRaises(ValueError):
+                native.validate(dict(native.DEFAULTS, traffic_auto_base=invalid))
 
     def test_optional_lan_and_all_discovered_interfaces(self):
         names = {"eth0", "lo", "br-lan", "lan1", "wlan0", "eth0.50", "wg0"}

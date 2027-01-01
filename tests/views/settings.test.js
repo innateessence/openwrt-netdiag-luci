@@ -168,7 +168,7 @@ test('uplink can stay blank regardless of how many wired bridge members have car
     assert.match(root.visibleText, /eth2/);
     assert.ok(byId(root, 'nd-monitor-eth3'));
     assert.ok(!root.walk().some(node => node.attributes['aria-label'] === 'Select eth3'));
-    if (count > 0) assert.match(root.visibleText, /2,?500 Mb\/s/);
+    if (count > 0) assert.match(root.visibleText, /2\.5 Gb\/s/);
     if (count < 2) assert.match(root.visibleText, /Down/);
 
     const uplink = field(root, 'lan_uplink');
@@ -322,6 +322,87 @@ test('settings use the dashboard link unit without modifying the speed in the pr
   assert.equal(store.get('netdiag.trafficUnit'), 'MB/s');
   await button(root, 'Save & Apply').listeners.click();
   assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+});
+
+test('Auto previews each negotiated rate in the selected base and saves only the router preference', async () => {
+  const links = [...members, {name: 'eth4', carrier: true, mbps: 10000}, {name: 'eth5', carrier: true, mbps: 1}];
+  const store = new Map();
+  const view = editView(defaults, links, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
+  const root = await view.render();
+  const unit = field(root, 'traffic_unit');
+  const base = field(root, 'traffic_auto_base');
+  assert.equal(unit.value, 'Auto');
+  assert.equal(base.value, 'bits');
+  assert.match(root.visibleText, /2\.5 Gb\/s/);
+  assert.match(root.visibleText, /10 Gb\/s/);
+  base.value = 'bytes';
+  base.listeners.change();
+  assert.match(root.visibleText, /312\.5 MB\/s/);
+  assert.match(root.visibleText, /1\.25 GB\/s/);
+  assert.match(root.visibleText, /125 KB\/s/);
+  unit.value = 'Mb/s';
+  unit.listeners.change();
+  assert.match(root.visibleText, /2,?500 Mb\/s/);
+  unit.value = 'Auto';
+  unit.listeners.change();
+  assert.equal(store.get('netdiag.trafficUnit'), 'Auto');
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, traffic_auto_base: 'bytes'});
+  assert.equal(field(await view.render(), 'traffic_auto_base').value, 'bytes');
+});
+
+test('probe intervals, live window and saved history limits round-trip independently', async () => {
+  const config = {...defaults, metric_days: {dns: 9, jitter: 7}};
+  const view = editView(config);
+  const root = await view.render();
+  assert.match(root.visibleText, /History by measurement/);
+  assert.equal(field(root, 'metric_days-dns').value, '9');
+  assert.equal(field(root, 'metric_days-latency').value, '');
+  for (const [key, choices, initial] of [
+    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10], ['rolling_minutes', [1, 5, 15, 60], 5],
+  ]) {
+    assert.equal(field(root, key).value, String(initial));
+    assert.deepEqual(field(root, key).children.map(option => Number(option.attributes.value)), choices);
+    field(root, key).value = String(choices.at(-1));
+  }
+  field(root, 'metric_days-latency').value = '365000';
+  field(root, 'metric_days-loss').value = '1';
+  field(root, 'metric_days-jitter').value = ' ';
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, ping_interval: 12,
+    dns_interval: 60, rolling_minutes: 60, metric_days: {latency: 365000, loss: 1, dns: 9}});
+  for (const key of ['latency', 'jitter', 'dns', 'loss']) field(root, 'metric_days-' + key).value = '';
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[1][2][1]).metric_days, {});
+});
+
+test('invalid per-measurement limits and unsupported live choices never reach apply', async () => {
+  const view = editView(defaults);
+  const root = await view.render();
+  for (const [key, bad] of [
+    ['metric_days-latency', '0'], ['metric_days-dns', '1.5'], ['metric_days-jitter', '365001'],
+    ['metric_days-loss', '-1'], ['metric_days-loss', '1e2'], ['traffic_auto_base', 'unknown'],
+    ['ping_interval', '3'], ['dns_interval', '1'], ['rolling_minutes', '90'],
+  ]) {
+    const control = field(root, key);
+    const valid = control.value;
+    control.value = bad;
+    await button(root, 'Save & Apply').listeners.click();
+    assert.equal(writes(view).length, 0);
+    assert.equal(view.notifications.at(-1)[2], 'error');
+    control.value = valid;
+  }
+});
+
+test('status comparison ignores metric key order and detects a changed day limit', async () => {
+  const config = {...defaults, metric_days: {latency: 1, dns: 14}};
+  const service = {...disabled, profile: {...config, metric_days: {dns: 14, latency: 1}}};
+  const view = createView('settings', {[paths.config]: config, [paths.service]: service});
+  const root = await view.render();
+  assert.match(root.visibleText, /Collector stopped/);
+  service.profile.metric_days.dns = 10;
+  await view.tick();
+  assert.match(root.visibleText, /Waiting for collector status for the saved profile/);
 });
 
 test('typing an uplink name never adds a port that merely matches its prefix', async () => {

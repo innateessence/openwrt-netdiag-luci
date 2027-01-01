@@ -82,6 +82,11 @@ const profile = {
   retention_count: 2,
   retention_unit: 'days',
   port_names: {},
+  traffic_auto_base: 'bits',
+  ping_interval: 1,
+  dns_interval: 10,
+  rolling_minutes: 5,
+  metric_days: {},
 };
 
 function fsError(name) {

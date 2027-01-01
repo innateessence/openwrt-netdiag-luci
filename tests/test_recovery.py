@@ -1,8 +1,12 @@
 """Regressions found during the post-fix review."""
 
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -81,6 +85,78 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(list(native.DISK.iterdir()), [])
         worker.prepare_state(profile, self.data)
         self.assertEqual(worker.read_object(self.state), snapshot(1))
+
+    def test_chart_failure_does_not_restart_sampling_or_report_collector_error(self):
+        native.atomic(native.CONFIG, json.dumps(self.profile))
+        identity = {"pid": 23, "profile": native.fingerprint(self.profile)}
+        native.atomic(native.RUNTIME / "ready.json", json.dumps(identity))
+        probes = []
+        stop = threading.Event()
+
+        def run(args, *unused, **kwargs):
+            if args[0] == "ucode":
+                raise subprocess.CalledProcessError(1, args)
+            probes.append(args)
+            report = {"ts": len(probes), "sample": {"wan_interface": "eth0"},
+                      "history": {"status": "recording"}}
+            native.atomic(self.data / "status.json", json.dumps(report))
+
+        def advance(_):
+            if len(probes) == 2:
+                stop.set()
+
+        with patch.object(native, "private_dir", side_effect=lambda p: p.mkdir(exist_ok=True)), \
+                patch.object(native, "check_device"), patch.object(worker, "run_child", side_effect=run) as child, \
+                patch.object(worker, "STOP", stop), patch.object(stop, "wait", side_effect=advance):
+            worker.loop(self.profile, native.RUNTIME, identity)
+        self.assertEqual([call.args[0][0] for call in child.call_args_list], ["/bin/sh", "ucode", "/bin/sh"])
+        self.assertEqual(probes[1][-2:], ["1", "10"])
+        self.assertEqual(worker.read_object(native.RUNTIME / "status.json")["windows"]["5"]["minutes"], 1)
+        self.assertEqual(worker.read_object(native.RUNTIME / "service.json")["state"], "running")
+
+    def test_large_traffic_counters_are_lossless_after_json_round_trip(self):
+        source = self.data / "net-dev"
+        safe = 2**53 - 1
+        for large in (safe + 1, 2**64 - 1):
+            with self.subTest(large=large):
+                source.write_text(f"eth0: {safe} 0 0 0 0 0 0 0 {large} 0 0 0 0 0 0 0\n")
+                ports = json.loads(json.dumps(worker.counters(self.profile, source)))["ports"]
+                self.assertEqual(ports, {"eth0": {"rx_bytes": safe, "tx_bytes": str(large)}})
+
+    def test_shutdown_kills_helpers_that_survive_the_collector_shell(self):
+        pid_path = self.data / "collector.pid"
+        ready = self.data / "ready"
+        stop, finished = threading.Event(), threading.Event()
+        script = (
+            "trap 'exit 0' TERM\n"
+            '(trap "" TERM; touch "$2"; exec sleep 30) &\n'
+            'echo "$$" > "$1"\n'
+            "wait\n"
+        )
+
+        def request_stop():
+            while not finished.wait(0.01):
+                if ready.exists() and pid_path.exists():
+                    stop.set()
+                    return
+
+        thread = threading.Thread(target=request_stop)
+        thread.start()
+        released = False
+        try:
+            with patch.object(worker, "STOP", stop), native.locked("cycle.lock") as fd:
+                with self.assertRaises(worker.Stopping):
+                    worker.run_child(["/bin/sh", "-c", script, "collector", pid_path, ready], fd, timeout=3)
+            with native.locked("cycle.lock", timeout=2):
+                released = True
+        finally:
+            finished.set()
+            thread.join()
+            if not released and pid_path.is_file():
+                try:
+                    os.killpg(int(pid_path.read_text()), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     def test_offer_wireless_counters_without_suggesting_wireless_uplink(self):
         for name in ("eth0", "lan1", "phy0-ap0"):

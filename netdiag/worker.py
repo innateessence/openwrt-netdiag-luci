@@ -13,6 +13,7 @@ import time
 from . import native as router
 from . import retention
 from .hosts import port_hostnames
+from .windows import LiveWindows
 
 STOP = threading.Event()
 ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
@@ -20,6 +21,23 @@ ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
 
 class Stopping(Exception):
     """The worker was asked to exit, or a new generation has taken over."""
+
+
+def terminate_group(child):
+    """Keep the leader unreaped until the whole group has been signaled."""
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                break
+            time.sleep(0.05)
+        # The shell can exit before its helpers. Its unreaped PID prevents
+        # reuse of the process group ID before we signal any survivors.
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
 
 
 def run_child(argv, lock_fd, timeout):
@@ -30,14 +48,7 @@ def run_child(argv, lock_fd, timeout):
         deadline = time.monotonic() + timeout
         while child.poll() is None:
             if STOP.wait(0.1) or time.monotonic() > deadline:
-                try:
-                    os.killpg(child.pid, signal.SIGTERM)
-                    child.wait(timeout=2)
-                except ProcessLookupError:
-                    pass
-                except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+                terminate_group(child)
                 if STOP.is_set():
                     raise Stopping()
                 raise TimeoutError(f"{argv[0]} timed out.")
@@ -157,6 +168,12 @@ def persist(profile, state, report):
         print(f"Could not save disk checkpoint: {exc}", file=sys.stderr, flush=True)
 
 
+def browser_counter(field):
+    value = int(field)
+    # Keep exact byte totals when a browser would round a JSON number.
+    return value if value <= 2**53 - 1 else str(value)
+
+
 def counters(profile, source=Path("/proc/net/dev")):
     """Read only selected byte counters. No probes or history writes."""
     selected = set(profile["monitored_interfaces"])
@@ -169,7 +186,7 @@ def counters(profile, source=Path("/proc/net/dev")):
                 continue
             fields = values.split()
             if len(fields) >= 9 and fields[0].isdigit() and fields[8].isdigit():
-                ports[name] = {"rx_bytes": int(fields[0]), "tx_bytes": int(fields[8])}
+                ports[name] = {"rx_bytes": browser_counter(fields[0]), "tx_bytes": browser_counter(fields[8])}
     return {"ts": time.time(), "ports": ports, "profile": profile}
 
 
@@ -200,11 +217,10 @@ def apply_retention(history, profile, report):
         print(f"History retention failed: {exc}", file=sys.stderr, flush=True)
 
 
-def sample(profile, scripts, lock_fd, refresh):
+def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     data = router.RUNTIME / "data"
     history = router.history_path(profile)
     router.private_dir(data)
-    router.private_dir(router.RUNTIME / "charts")
     if profile["storage"] == "disk":
         try:
             router.check_storage()
@@ -218,25 +234,39 @@ def sample(profile, scripts, lock_fd, refresh):
     command = ["/bin/sh", scripts / "collect.sh", data, scripts / "compute.uc", history or "-"]
     if history is not None and profile["retention_bytes"] is not None:
         command.append(str(profile["retention_bytes"]))
-    run_child(command, lock_fd, timeout=45)
+    timed = windows is not None and not initial
+    if timed:
+        if len(command) == 5:
+            command.append("0")
+        command.extend([str(profile["ping_interval"]), str(profile["dns_interval"])])
+    run_child(command, lock_fd, timeout=78 if timed else 45)
     report = read_object(data / "status.json")
     if not report.get("ts") or report.get("sample", {}).get("wan_interface") != profile["wan_interface"]:
         raise ValueError("Collector returned an incomplete or mismatched sample.")
     apply_retention(history, profile, report)
+    if windows is not None:
+        report["windows"] = windows.update(report["sample"], initial=initial)
     report["profile"] = profile
     report["port_hosts"] = port_hostnames(router.NETWORK, profile["monitored_interfaces"])
     router.atomic(router.RUNTIME / "status.json", json.dumps(report))
     persist(profile, read_object(data / "state.json"), report)
     router.service_status("running", "Monitoring active.")
     if refresh and history is not None:
-        run_child(["ucode", scripts / "rollup.uc", str(history) + "/",
-                   str(router.RUNTIME / "charts") + "/", json.dumps(profile)],
-                  lock_fd, timeout=120)
+        charts = router.RUNTIME / "charts"
+        try:
+            router.private_dir(charts)
+            run_child(["ucode", scripts / "rollup.uc", str(history) + "/",
+                       str(charts) + "/", json.dumps(profile)],
+                      lock_fd, timeout=120)
+        except ERRORS as exc:
+            print(f"Could not refresh history charts: {exc}", file=sys.stderr, flush=True)
 
 
 def loop(profile, scripts, identity, traffic=None):
     retry = 2
     next_chart = 0
+    windows = LiveWindows()
+    initial = True
     while not STOP.is_set():
         start = time.monotonic()
         with router.locked("cycle.lock", timeout=20, cancelled=STOP.is_set) as fd:
@@ -258,13 +288,15 @@ def loop(profile, scripts, identity, traffic=None):
                 retry = 2
                 try:
                     refresh = start >= next_chart
-                    sample(profile, scripts, fd, refresh)
+                    sample(profile, scripts, fd, refresh, windows, initial)
+                    delay = 0 if initial else max(0, 60 - (time.monotonic() - start))
+                    initial = False
                     if refresh:
                         next_chart = start + 120
                 except ERRORS as exc:
                     router.service_status("error", f"Diagnostics update failed: {exc} Retrying.")
                     print(str(exc), file=sys.stderr, flush=True)
-                delay = max(1, 60 - (time.monotonic() - start))
+                    delay = max(2, 60 - (time.monotonic() - start))
         STOP.wait(delay)
 
 

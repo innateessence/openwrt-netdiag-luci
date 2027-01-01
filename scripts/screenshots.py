@@ -13,29 +13,35 @@ from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from netdiag.assets import dashboard_source, dashboard_styles
+from netdiag.windows import LiveWindows
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
              lan_expected_mbps=2500,access_point_ipv4='192.0.2.10',storage='disk',
              retention_bytes=10000000000,retention_count=3,retention_unit='months',
+             metric_days={'loss':30, 'dns':14},traffic_auto_base='bits',
+             ping_interval=1,dns_interval=10,rolling_minutes=5,
              port_names={'eth2':'Media server'},nvme_controller='nvme0',speedtest_enabled=True)
 now=int(time.time())
 def port(speed,rx,tx):
     return dict(up=bool(speed),mbps=speed,duplex='full' if speed else None,rx_mbps=rx,tx_mbps=tx,
                 delta={k:0 for k in ['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped','rx_missed_errors','carrier_changes']})
 def probe(ms):
-    return dict(sent=5,received=5,avg_ms=ms,jitter_ms=.25,loss_pct=0)
+    return dict(sent=60,received=60,avg_ms=ms,jitter_ms=.25,loss_pct=0,last_replies=[True]*10)
 sample=dict(ts=now,route4=True,route6=True,speedtest_running=False,https_fallback=None,
             wan_interface=PROFILE['wan_interface'],
-            ports={'eth0':port(10000,126.4,18.3),'eth1':port(2500,18,80),'eth2':port(1000,1,2),'eth3':port(None,0,0)},
+            ports={'eth0':port(10000,1426.4,18.3),'eth1':port(2500,18,1030),'eth2':port(1000,.3,396.4),'eth3':port(None,None,None)},
             changes=[],probes={k:probe(v) for k,v in [('cf',5.4),('google',6.7),('ap',.4),('cf6',5.8),('google6',7.5)]},
-            dns={'openwrt':dict(ok=True,elapsed_ms=20),'google':dict(ok=True,elapsed_ms=10),
-                 'cloudflare':dict(ok=True,elapsed_ms=12)},
+            dns={k:dict(sent=6,received=6,ok=True,elapsed_ms=v) for k,v in [('openwrt',20),('google',10),('cloudflare',12)]},
+            dns6={k:dict(sent=6,received=6,ok=True,elapsed_ms=v) for k,v in [('openwrt',21),('google',11),('cloudflare',13)]},
             system=dict(cpu_c=44,nvme_c=37,ram_available_mib=7000,disk_free_mib=480000,conntrack=4488,conntrack_max=262144,conntrack_pct=1.71,cpu_busy_pct=3.2))
 hosts = {'eth0': ['gateway'], 'eth1': ['living-room-ap', 'laptop'], 'eth2': ['nas']}
 status=dict(schema=1,port_hosts=hosts,host='demo-router',ts=now,seq=2,active={},profile=PROFILE,events=[
     dict(seq=1,ts=now-1600,since=now-1600,key='lan_link',action='open',message='LAN uplink renegotiated'),
     dict(seq=2,ts=now-1500,since=now-1600,key='lan_link',action='recovered',message='LAN uplink recovered')],
     latest_speedtest=dict(local_time='Demo result',ok=True,idle_ms=4.45,jitter_ms=.2,loss_pct=0,download_mbps=4899,upload_mbps=4590,down_added_ms=.8,up_added_ms=.2),sample=sample)
+windows=LiveWindows()
+for _ in range(5):
+    status['windows']=windows.update(sample)
 charts={}
 for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
     start=now//step*step-step*(slots-1)
@@ -44,8 +50,9 @@ for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
         w=.7*math.sin(i/13)+.2*math.sin(i*1.9)
         spike=max(0,1-abs(i-110)/10)*3
         metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,20,10,12,102,20,44,37,3.2,1.71,5.8,7.5]
-        rows.append([start+i*step,step//60,0,0,*metrics])
-    charts[k]=dict(version=2,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
+        n=step//60
+        rows.append([start+i*step,n,0,0,*metrics,.3,.4,0,0,21,11,13,0,0,n,n,n])
+    charts[k]=dict(version=3,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, _format, *args):
         pass

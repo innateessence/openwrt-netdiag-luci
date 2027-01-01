@@ -211,7 +211,10 @@ const change = (field, value) => {
   field.listeners.change();
 };
 const firstPort = root => root.walk().find(node => node.tagName === 'tbody').children[0];
-const rateColumn = (root, index = 3) => firstPort(root).children[index].textContent;
+const rateColumn = (root, index = 3) => {
+  const cell = firstPort(root).children[index];
+  return (cell.walk().find(node => node.className === 'flow-rate') || cell).textContent;
+};
 
 test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and tooltip values', async () => {
   const config = {...profile, speedtest_enabled: true};
@@ -228,18 +231,18 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   assert.equal(root.walk().find(node => node.tagName === 'a').href, 'admin/status/netdiag-app/settings');
   const selector = select(root, 'Traffic unit');
   const rates = {'Kb/s': '80,000', 'KB/s': '10,000', 'Mb/s': '80', 'MB/s': '10', 'Gb/s': '0.08', 'GB/s': '0.01'};
-  assert.deepEqual(selector.children.map(node => node.value), Object.keys(rates));
+  assert.deepEqual(selector.children.map(node => node.value), ['Auto', ...Object.keys(rates)]);
   action(root, 'Traffic').listeners.click();
   for (const [unit, expected] of Object.entries(rates)) {
     change(selector, unit);
     assert.equal(rateColumn(root), expected);
     assert.equal(rateColumn(root, 2), expected + ' ' + unit);
-    assert.ok(root.visibleText.includes('RX ' + unit));
-    assert.ok(root.visibleText.includes('TX ' + unit));
+    assert.equal(firstPort(root).children[3].textContent, expected + ' ' + unit);
+    assert.match(root.visibleText, /Download\s+Upload/);
     assert.ok(root.visibleText.includes('expected ' + expected + ' ' + unit));
     const metrics = root.walk().filter(node => node.className === 'metric');
-    assert.equal(metrics[0].textContent, expected + unit);
     assert.equal(metrics[4].textContent, expected + unit);
+    assert.equal(metrics[6].textContent, expected + unit);
     const plot = root.walk().find(node => node.className === 'plot');
     assert.equal(plot.children[0].attributes['aria-label'], 'Traffic bucket means in ' + unit);
     plot.onkeydown({key: 'End', preventDefault() {}});
@@ -253,7 +256,9 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
     assert.ok(dns.visibleText.includes(target));
     assert.ok(dns.visibleText.includes(time + ' ms'));
   }
-  action(root, 'Latency IPv6').listeners.click();
+  assert.equal(action(root, 'Latency IPv6'), undefined);
+  action(root, 'Latency').listeners.click();
+  action(root, 'IPv6').listeners.click();
   const plot = root.walk().find(node => node.className === 'plot');
   assert.equal(plot.children[0].attributes['aria-label'], 'Latency IPv6 bucket means in ms');
   plot.onkeydown({key: 'End', preventDefault() {}});
@@ -302,7 +307,7 @@ test('short live intervals use successive byte counters safely while the probe r
   assert.equal(firstPort(root), firstRow);
   assert.equal(rateColumn(root), '8');
   assert.equal(rateColumn(root, 4), '1');
-  assert.match(root.visibleText, /RX\/TX over the last 5 s/);
+  assert.match(root.visibleText, /Rates over the last 5 s/);
   await view.tick();
   assert.equal(rateColumn(root), '8');
   files[paths.traffic] = counters(timestamp, 0, 627000);
@@ -312,7 +317,7 @@ test('short live intervals use successive byte counters safely while the probe r
   files[paths.traffic] = {...counters(timestamp + 5, 5000000, 627000), profile: {...profile, storage: 'disk'}};
   await view.tick();
   assert.equal(rateColumn(root), '2');
-  assert.doesNotMatch(root.visibleText, /RX\/TX over the last/);
+  assert.doesNotMatch(root.visibleText, /Rates over the last/);
 });
 
 test('optional uplink, virtual interfaces, detected hosts and per-port overrides coexist', async () => {
@@ -399,7 +404,7 @@ test('live rates tolerate 30s router clock skew and expire frozen snapshots at e
     now += Math.max(15, elapsed);
     await refresh();
     assert.equal(rateColumn(root), '3');
-    assert.doesNotMatch(root.visibleText, /RX\/TX over the last/);
+    assert.doesNotMatch(root.visibleText, /Rates over the last/);
   }
 });
 
@@ -428,4 +433,162 @@ test('turning off refresh immediately retires the live rate and a long pause inv
   change(select(root, 'Live refresh interval'), '0');
   assert.equal(rateColumn(root), '2');
   assert.equal(view.timers.size, 0);
+});
+
+test('automatic scales, directions and diagnostic counters survive unit and live updates', async () => {
+  const reading = report();
+  const files = {[paths.config]:profile,[paths.service]:running,[paths.status]:reading};
+  const delta = {rx_crc_errors:3,rx_missed_errors:6,rx_errors:4,tx_errors:7,rx_dropped:5,tx_dropped:8,carrier_changes:9};
+  Object.assign(reading.sample.ports.eth0, {rx_mbps:8000,tx_mbps:0.5,delta});
+  Object.assign(reading.sample.ports.eth1, {rx_mbps:0.00008,tx_mbps:80,delta});
+  files[paths.traffic] = {ts: timestamp-5, ports:{eth1:{rx_bytes:0,tx_bytes:0}}, profile};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  const ports = () => root.walk().find(node=>node.tagName==='tbody').children.map(tr=>tr.children.map(td=>td.textContent));
+  assert.equal(select(root,'Traffic unit').value,'Auto');
+  assert.deepEqual(ports()[0].slice(3), ['8 Gb/s','500 Kb/s','3','6','4 / 7','5 / 8','9']);
+  assert.deepEqual(ports()[1].slice(3,5), ['80 Mb/s','80 b/s']);
+  files[paths.traffic].ts += 5;
+  files[paths.traffic].ports.eth1 = {rx_bytes:625000,tx_bytes:5000000};
+  await view.tick();
+  assert.deepEqual(ports()[1].slice(3,5), ['8 Mb/s','1 Mb/s']);
+  const bytes = {...profile, traffic_auto_base:'bytes'};
+  files[paths.config]=files[paths.status].profile=bytes;
+  files[paths.service]={...running,profile:bytes};
+  await view.tick();
+  assert.deepEqual(ports()[0].slice(3,5), ['1 GB/s','62.5 KB/s']);
+  assert.deepEqual(ports()[1].slice(3,5), ['10 MB/s','10 B/s']);
+});
+
+test('family switch selects all protocol charts while leaving shared metrics alone', async () => {
+  const row=Array(36).fill(null);
+  Object.assign(row,{0:timestamp,1:5,2:0,3:0,4:10,7:2,10:1,13:4,16:1125,17:8,18:52,
+    22:22,24:3,26:7,28:8,31:1,32:2,33:4,34:3,35:5});
+  const chart={version:3,start:timestamp-300,at:timestamp,slots:2,step:300,rows:[row],profile};
+  const files={[paths.config]:profile,[paths.service]:running,[paths.status]:report(),[paths.chart]:chart};
+  const view=createView('dashboard-native', files);
+  const root=await view.render();
+  const plot=root.walk().find(node=>node.className==='plot');
+  const inspect=(tab,expected)=>{
+    action(root,tab).listeners.click();
+    plot.onkeydown({key:'End', preventDefault() {}});
+    assert.ok(plot.visibleText.includes(expected),plot.visibleText);
+  };
+  inspect('Latency','10 ms');
+  action(root,'IPv6').listeners.click();
+  inspect('Latency','22 ms');
+  inspect('Jitter','3 ms');
+  inspect('Loss','7 %');
+  assert.match(root.visibleText,/Both IPv6 targets failed in 1 of 4 checks/);
+  inspect('DNS','8 ms');
+  assert.match(root.visibleText,/All three DNS targets failed in 2 of 3 checks/);
+  inspect('Traffic','1.125 Gb/s');
+  assert.equal(plot.children[0].attributes['aria-label'],'Traffic bucket means in Gb/s');
+  inspect('Temperature','52 °C');
+  action(root,'IPv4').listeners.click();
+  inspect('DNS','4 ms');
+  inspect('Loss','1 %');
+  inspect('Jitter','2 ms');
+});
+
+test('rolling loss and DNS use real response counts and keep the latest pings separate',async()=>{
+  const r=report();
+  const last=[true,true,false,true,true];
+  r.sample.probes.cf.last_replies=last;
+  r.sample.probes.google.last_replies=last.map(()=>true);
+  const stats=(sent,received)=>({sent,received,avg_ms:12,jitter_ms:.35,loss_pct:100*(sent-received)/sent});
+  const minute=n=>({minutes:n,probes:{cf:stats(60*n,60*n-1),google:stats(60*n,60*n)},
+    dns:Object.fromEntries(['openwrt','google','cloudflare'].map(k=>[k,{sent:6*n,received:6*n,elapsed_ms:10}])),
+    dns6:{google:{sent:0,received:0,nodata:6*n}}});
+  r.windows={1:minute(1),5:minute(5)};
+  const root=await createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,[paths.status]:r}).render();
+  assert.match(root.visibleText,/599 of 600 WAN replies/);
+  assert.match(root.visibleText,/90 of 90 lookups/);
+  assert.match(root.visibleText,/9 of 10 replies · 10% loss/);
+  assert.match(root.visibleText,/0.17\s*%/);
+  action(root,'1m').listeners.click();
+  assert.match(root.visibleText,/119 of 120 WAN replies/);
+  assert.match(root.visibleText,/18 of 18 lookups/);
+  action(root,'IPv6').listeners.click();
+  assert.match(root.visibleText,/No IPv6 WAN route/);
+  assert.match(root.visibleText,/No AAAA record/);
+  assert.doesNotMatch(root.visibleText,/119 of 120|9 of 10 replies/);
+});
+
+test('partial live counter pairs preserve prior rates on other ports and keep resets unavailable', async () => {
+  const reading = report();
+  Object.assign(reading.sample.ports.eth0, {rx_mbps:80, tx_mbps:8});
+  Object.assign(reading.sample.ports.eth1, {rx_mbps:2, tx_mbps:20});
+  const counter = 90071992547409930n;
+  const traffic = (ts, rx, tx) => ({ts, profile, ports:{eth1:{rx_bytes:String(rx), tx_bytes:String(tx)}}});
+  const files = {[paths.config]:profile, [paths.service]:running, [paths.status]:reading,
+    [paths.traffic]:traffic(timestamp - 5, counter, counter)};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  const rates = () => root.walk().find(node => node.tagName === 'tbody').children.map(row =>
+    row.children.slice(3, 5).map(cell => cell.textContent));
+  files[paths.traffic] = traffic(timestamp, counter + 625000n, counter + 5000000n);
+  await view.tick();
+  assert.deepEqual(rates(), [['80 Mb/s', '8 Mb/s'], ['8 Mb/s', '1 Mb/s']]);
+  assert.match(root.visibleText, /Some rates use the previous sample/);
+  files[paths.traffic] = traffic(timestamp + 5, 5n, counter + 10000000n);
+  await view.tick();
+  assert.deepEqual(rates(), [['80 Mb/s', '8 Mb/s'], ['8 Mb/s', '—']]);
+  files[paths.traffic] = traffic(timestamp + 10, 4n, 4n);
+  await view.tick();
+  assert.deepEqual(rates(), [['80 Mb/s', '8 Mb/s'], ['—', '—']]);
+});
+
+test('identical automatic chart refreshes retain the legend buttons and active tooltip', async () => {
+  const row = Array(36).fill(null);
+  Object.assign(row, {0:timestamp, 1:1, 4:10, 5:11});
+  const chart = {version:3, start:timestamp - 300, at:timestamp - 120, slots:2, step:300, rows:[row], profile};
+  const files = {[paths.config]:profile, [paths.service]:running, [paths.status]:report(), [paths.chart]:chart};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  const legend = root.walk().find(node => node.className === 'legend');
+  const focused = legend.children[0];
+  const plot = root.walk().find(node => node.className === 'plot');
+  plot.onkeydown({key:'End', preventDefault() {}});
+  const tooltip = plot.walk().find(node => node.className === 'tip');
+  const reads = view.calls.length;
+  await view.tick();
+  assert.ok(view.calls.slice(reads).some(([, path]) => path === paths.chart));
+  assert.equal(legend.children[0], focused);
+  assert.equal(plot.walk().find(node => node.className === 'tip'), tooltip);
+  assert.equal(tooltip.hidden, false);
+  assert.match(tooltip.visibleText, /10 ms/);
+});
+
+test('a stalled five-second stream cannot masquerade as fresh after a slow browser poll', async t => {
+  let now=timestamp;
+  t.mock.method(Date,'now',()=>now*1000);
+  const reading=report();
+  reading.sample.ports.eth0.rx_mbps=3;
+  const counters={ts:timestamp-30,ports:{eth0:{rx_bytes:0,tx_bytes:0}},profile};
+  const view=createView('dashboard-native',{[paths.config]:profile,[paths.status]:reading,
+    [paths.service]:running,[paths.traffic]:counters});
+  const root=await view.render();
+  now+=60;
+  counters.ts+=5;
+  counters.ports.eth0.rx_bytes+=5000000;
+  await view.tick();
+  assert.equal(rateColumn(root),'3');
+  assert.doesNotMatch(root.visibleText,/Rates over the last/);
+});
+
+test('partial DNS failures are visible while missing AAAA records remain neutral', async () => {
+  const r=report();
+  const noAnswer={sent:0,received:0,nodata:6,ok:null};
+  r.sample.dns6={openwrt:noAnswer,google:noAnswer,cloudflare:noAnswer};
+  const view=createView('dashboard-native',{[paths.config]:profile,[paths.status]:r,[paths.service]:running});
+  const root=await view.render();
+  assert.equal(dashboardLabel(root),'Operational');
+  r.sample.dns.google={sent:6,received:5,ok:true};
+  await view.tick();
+  assert.match(root.visibleText,/DNS A check failed or unavailable/);
+  assert.doesNotMatch(root.visibleText,/DNS AAAA check failed/);
+  r.sample.dns6.google={sent:3,received:0,nodata:3,ok:false};
+  await view.tick();
+  assert.match(root.visibleText,/DNS AAAA check failed or unavailable/);
 });

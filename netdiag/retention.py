@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from contextlib import ExitStack
 
 DAY_FILE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl(\.trim)?")
 # The collector writes these first. Avoid decoding every port's counters just
@@ -17,6 +18,7 @@ SAMPLE_TIME = re.compile(
     rb'"ts"\s*:\s*([0-9]{1,18})\s*[,}]'
 )
 BLOCK = 65536
+METRIC_BLOCK = 1024 * 1024
 
 
 def _cutoff(now, count, unit):
@@ -69,18 +71,22 @@ def _timestamp(line):
     return ts if type(ts) is int and ts >= 0 else None
 
 
-def _records(source, cutoff):
-    """Index one boundary day by timestamp and byte position, without loading payloads."""
+def _records(source, cutoff, metric_cutoffs):
+    """Index a day by timestamp and byte position, projecting retained lengths if needed."""
     start = 0
-    while line := source.readline(BLOCK):
-        ts = _timestamp(line)
+    read_size = METRIC_BLOCK if metric_cutoffs else BLOCK
+    while line := source.readline(read_size):
+        complete = line.endswith(b"\n")
+        projected = _expire_metrics(line, metric_cutoffs) if metric_cutoffs and complete else line
+        ts = _timestamp(projected[:BLOCK])
         while line and not line.endswith(b"\n"):
             line = source.readline(BLOCK)
         end = source.tell()
         # Preserve unknown timestamps until the day expires. Under size
         # pressure, evict damaged records before timestamped observations.
         if ts is None or cutoff is None or ts >= cutoff:
-            yield ts if ts is not None else -1, start, end
+            length = len(projected) if complete else end - start
+            yield ts if ts is not None else -1, start, end, length
         start = end
 
 
@@ -95,15 +101,14 @@ def _ranges(records):
     return ranges
 
 
-def _select(source, cutoff, limit, remaining):
+def _select(source, cutoff, limit, remaining, metric_cutoffs):
     """Choose by sample time, breaking ties in favor of the later append."""
-    records = _records(source, cutoff)
+    records = _records(source, cutoff, metric_cutoffs)
     if remaining is None:
-        return _ranges((start, end) for _, start, end in records), None
+        return _ranges((start, end) for _, start, end, _ in records), None
 
     keep = []
-    for _, start, end in sorted(records, reverse=True):
-        length = end - start
+    for _, start, end, length in sorted(records, reverse=True):
         if length > limit:
             # A pre-upgrade record may itself exceed a new cap. Discard only
             # that record, without consuming the budget for older readings.
@@ -157,8 +162,8 @@ def _replace(path, source, ranges):
         temp.unlink(missing_ok=True)
 
 
-def _plan(history, cutoff, limit):
-    """Account for newer days first. Read only files that need a partial trim."""
+def _plan(history, cutoff, limit, *, days=None, now=None):
+    """Account for newer days first, optionally sizing records after metric expiry."""
     remaining = limit
     boundary = datetime.fromtimestamp(cutoff, timezone.utc).date() if cutoff else None
     for day, path, info in sorted(_files(history), reverse=True):
@@ -166,12 +171,15 @@ def _plan(history, cutoff, limit):
             yield path, info, []
             continue
         check_age = day == boundary and cutoff % 86400 != 0
-        if not check_age and (remaining is None or remaining >= info.st_size):
+        metrics = _metric_cutoffs(day, days, now) if days and limit is not None else {}
+        if metrics and _checked_days.get(path) == _day_stamp(metrics, info):
+            metrics = {}
+        if not check_age and not metrics and (remaining is None or remaining >= info.st_size):
             if remaining is not None:
                 remaining -= info.st_size
             continue
         with path.open("rb") as source:
-            ranges, remaining = _select(source, cutoff if check_age else None, limit, remaining)
+            ranges, remaining = _select(source, cutoff if check_age else None, limit, remaining, metrics)
             if source.tell() != info.st_size:
                 raise OSError("History changed during retention")
         if ranges != [(0, info.st_size)]:
@@ -185,20 +193,177 @@ def _check_file(path, expected):
         raise OSError("History changed during retention")
 
 
+PROBE_FIELDS = {
+    "latency": ("avg_ms",),
+    "jitter": ("jitter_ms",),
+    "loss": ("sent", "received", "loss_pct", "last_replies"),
+}
+
+
+def _expire_metrics(line, cutoffs):
+    """Remove only the expired measurements, retaining the complete rest of the sample."""
+    ts = _timestamp(line)
+    if ts is None or ts >= max(cutoffs.values()):
+        return line
+    try:
+        sample = json.loads(line)
+        if not isinstance(sample, dict) or sample.get("ts") != ts:
+            return line
+        changed = False
+        if ts < cutoffs.get("dns", 0):
+            for key in ("dns", "dns6"):
+                if key in sample:
+                    del sample[key]
+                    changed = True
+        probes = sample.get("probes")
+        if isinstance(probes, dict):
+            for metric, fields in PROBE_FIELDS.items():
+                if ts >= cutoffs.get(metric, 0):
+                    continue
+                for probe in probes.values():
+                    if isinstance(probe, dict):
+                        for key in fields:
+                            if key in probe:
+                                del probe[key]
+                                changed = True
+        if changed:
+            return json.dumps(sample, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    except (ValueError, RecursionError):
+        pass  # A malformed record must not damage the rest of the day.
+    return line
+
+
+def _rewrite_metrics(path, info, cutoffs):
+    """Stage only changed days. A failed rewrite leaves the original intact."""
+    temp = path.with_suffix(".jsonl.trim")
+    output = None
+    try:
+        with path.open("rb") as source, ExitStack() as stack:
+            while True:
+                start = source.tell()
+                line = source.readline(METRIC_BLOCK)
+                if not line:
+                    break
+                # Never parse a fragment of a torn or unreasonably large row.
+                if not line.endswith(b"\n"):
+                    while line and not line.endswith(b"\n"):
+                        if output:
+                            output.write(line)
+                        line = source.readline(BLOCK)
+                    if output:
+                        output.write(line)
+                    continue
+                updated = _expire_metrics(line, cutoffs)
+                if output is None and updated != line:
+                    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    output = stack.enter_context(os.fdopen(fd, "wb"))
+                    _copy(source, output, 0, start)
+                    source.seek(start + len(line))
+                if output:
+                    output.write(updated)
+            if output is None:
+                return False
+            output.flush()
+            os.fsync(output.fileno())
+        _check_file(path, info)
+        os.replace(temp, path)
+        return True
+    finally:
+        if output is not None:
+            temp.unlink(missing_ok=True)
+
+
+# Only the collector holding cycle.lock touches this cache. Recheck a modified
+# day, a newly changed policy, or a boundary advancing into the next UTC hour.
+_checked_days = {}
+
+
+def _metric_cutoffs(day, days, now):
+    start = (day - date(1970, 1, 1)).days * 86400
+    return {key: min(start + 86400, now - age * 86400) for key, age in days.items()
+            if now - age * 86400 > start}
+
+
+def _day_stamp(cutoffs, info):
+    hours = {key: value // 3600 for key, value in cutoffs.items()}
+    return hours, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _prune_metrics(history, days, now):
+    if not days:
+        return False
+    changed = False
+    checked = {}
+    for day, path, info in _files(history):
+        cutoffs = _metric_cutoffs(day, days, now)
+        if not cutoffs:
+            continue
+        stamp = _day_stamp(cutoffs, info)
+        if _checked_days.get(path) != stamp:
+            if _rewrite_metrics(path, info, cutoffs):
+                stamp = _day_stamp(cutoffs, path.lstat())
+                changed = True
+        checked[path] = stamp
+    _checked_days.clear()
+    _checked_days.update(checked)
+    return changed
+
+
 def enforce(history: Path, profile: dict, now: int) -> bool:
     """Return whether records were evicted from the selected storage location."""
     limit = profile["retention_bytes"]
     cutoff = _cutoff(now, profile["retention_count"], profile["retention_unit"])
-    if limit is None and cutoff is None:
+    days = profile.get("metric_days", {})
+    if limit is None and cutoff is None and not days:
         return False
 
     # Determine the complete policy before deleting anything. Free fully
     # expired files first so a partial day can be rewritten on a tight volume.
-    changes = list(_plan(history, cutoff, limit))
+    # Reclaim entire days expired by age before rewriting individual fields.
+    # Count the compacted records toward the shared byte limit.
+    changed = False
+    if days and cutoff:
+        boundary = datetime.fromtimestamp(cutoff, timezone.utc).date()
+        for day, path, info in _files(history):
+            if day < boundary:
+                _check_file(path, info)
+                path.unlink()
+                changed = True
+    try:
+        changed = _prune_metrics(history, days, now) or changed
+    except OSError as exc:
+        # A nearly full volume may have no space to stage even the first
+        # rewrite. Reclaim only entire days the shared policy would evict
+        # after metric compaction. Raw sizes can put eligible days over budget.
+        if exc.errno != errno.ENOSPC or (limit is None and cutoff is None):
+            raise
+        changes = list(_plan(history, cutoff, limit, days=days, now=now))
+        reclaimed = _remove_whole_days(changes)
+        if not reclaimed and cutoff is not None:
+            reclaimed = _enforce_shared(history, cutoff, None)
+        if not reclaimed:
+            raise
+        changed = True
+        _prune_metrics(history, days, now)
+    if limit is None and cutoff is None:
+        return changed
+    return _enforce_shared(history, cutoff, limit) or changed
+
+
+def _remove_whole_days(changes):
+    removed = False
     for path, info, ranges in reversed(changes):
         if not ranges:
             _check_file(path, info)
             path.unlink()
+            removed = True
+    return removed
+
+
+def _enforce_shared(history, cutoff, limit):
+    """Free whole out-of-policy days first to leave room for partial trims."""
+    changes = list(_plan(history, cutoff, limit))
+    _remove_whole_days(changes)
     for path, info, ranges in reversed(changes):
         if ranges:
             _check_file(path, info)

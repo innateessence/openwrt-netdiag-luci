@@ -6,7 +6,9 @@ const profile = '@ND_PROFILE@';
 const now=time();
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
 const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
-const indexes=20;
+// Row columns 4–23 retain the v2 layout. The next seven are IPv6 jitter,
+// loss and AAAA query times. Columns 31–35 hold failures and sample counts.
+const indexes=27;
 function stamp(sec) {
     let d=gmtime(sec);
     return sprintf('%04d-%02d-%02d',d.year,d.mon,d.mday);
@@ -29,7 +31,7 @@ assert(root?.type=='directory' && root.uid==0 && root.mode==448,'Unsafe chart di
 let historyRoot=fs.lstat(history);
 let historyList=historyRoot?.type=='directory' ? fs.lsdir(history) : null;
 function identity(st) { return sprintf('%d:%d:%d',st.dev.major,st.dev.minor,st.inode); }
-const source={path:history,metrics:2,profile,identity:historyList ? identity(historyRoot) : null};
+const source={path:history,metrics:3,profile,identity:historyList ? identity(historyRoot) : null};
 function counter(n) { return type(n)=='int' && n>=0; }
 function number(n) { return (type(n)=='int' || type(n)=='double') && n>=-1e30 && n<=1e30; }
 function validIndex(c) {
@@ -66,6 +68,12 @@ function validIndex(c) {
                 !counter(b.failed) || b.failed>b.n || !counter(b.dns) || b.dns>b.n ||
                 type(b.sums)!='array' || type(b.counts)!='array' ||
                 length(b.sums)!=length(b.counts) || length(b.sums)>indexes)
+                return false;
+            if (c.source?.metrics==3 &&
+                (!counter(b.probes4) || b.probes4>b.n || b.failed>b.probes4 ||
+                 !counter(b.probes6) || b.probes6>b.n || !counter(b.failed6) || b.failed6>b.probes6 ||
+                 !counter(b.queries6) || b.queries6>b.n || !counter(b.dns6) || b.dns6>b.queries6 ||
+                 !counter(b.queries4) || b.queries4>b.n || b.dns>b.queries4))
                 return false;
             for (let i=0; i<length(b.counts); i++)
                 if (b.counts[i]==null ? b.sums[i]!=null :
@@ -106,6 +114,16 @@ for (let name, spec in spans) {
     for (let k in keys(cache.series[name]))
         if (+k<edges[name] || +k>t) delete cache.series[name][k];
 }
+function measured(probe) {
+    return counter(probe?.sent) && probe.sent>0 && counter(probe.received) && probe.received<=probe.sent;
+}
+function dnsFailure(checks) {
+    // Skip incomplete tests, including legacy two-domain samples and NODATA.
+    // Individual successful timings still contribute to their own series.
+    if (type(checks?.openwrt?.ok)!='bool' || type(checks?.google?.ok)!='bool' ||
+        type(checks?.cloudflare?.ok)!='bool') return null;
+    return !checks.openwrt.ok && !checks.google.ok && !checks.cloudflare.ok;
+}
 function accumulate(row, start) {
     let t=row.ts, p=row.probes, s=row.system, w=row.ports ? row.ports[row.wan_interface ?? '@ND_WAN@'] : null;
     if (!counter(t) || t<start || t>=start+86400 || type(p?.cf)!='object' ||
@@ -113,6 +131,9 @@ function accumulate(row, start) {
         return false;
     if (t>now) return t; // Revisit this date when the earliest pending row is due.
     if (t<edges.month) return true;
+    let ping4=measured(p.cf) && measured(p.google);
+    let ping6=measured(p.cf6) && measured(p.google6);
+    let dns4=dnsFailure(row.dns), dns6=dnsFailure(row.dns6);
     let v=[p.cf.avg_ms,p.google.avg_ms,p.ap?.avg_ms,
            p.cf.jitter_ms,p.google.jitter_ms,p.ap?.jitter_ms,
            p.cf.loss_pct,p.google.loss_pct,p.ap?.loss_pct,
@@ -120,18 +141,31 @@ function accumulate(row, start) {
            row.dns?.google?.ok ? row.dns.google.elapsed_ms : null,
            row.dns?.cloudflare?.ok ? row.dns.cloudflare.elapsed_ms : null,
            w?.rx_mbps,w?.tx_mbps,s.cpu_c,s.nvme_c,s.cpu_busy_pct,s.conntrack_pct,
-           p.cf6?.avg_ms,p.google6?.avg_ms];
+           p.cf6?.avg_ms,p.google6?.avg_ms,
+           p.cf6?.jitter_ms,p.google6?.jitter_ms,
+           p.cf6?.loss_pct,p.google6?.loss_pct,
+           row.dns6?.openwrt?.ok ? row.dns6.openwrt.elapsed_ms : null,
+           row.dns6?.google?.ok ? row.dns6.google.elapsed_ms : null,
+           row.dns6?.cloudflare?.ok ? row.dns6.cloudflare.elapsed_ms : null];
     for (let name,spec in spans) {
         if (t<edges[name]) continue;
         let key=''+(int(t/spec[0])*spec[0]);
         let b=cache.series[name][key];
-        if (!b) b=cache.series[name][key]={n:0,sums:[],counts:[],failed:0,dns:0};
+        if (!b) b=cache.series[name][key]={n:0,sums:[],counts:[],failed:0,dns:0,
+                                           failed6:0,dns6:0,probes4:0,probes6:0,queries6:0,queries4:0};
         b.n++;
-        if (!p.cf.received && !p.google.received) b.failed++;
-        // Earlier releases probed a different pair. Only count confirmed
-        // three-target failures and never reassign old timings to a new host.
-        if (row.dns?.openwrt?.ok===false && row.dns?.google?.ok===false &&
-            row.dns?.cloudflare?.ok===false) b.dns++;
+        if (ping4) {
+            b.probes4++;
+            if (!p.cf.received && !p.google.received) b.failed++;
+        }
+        if (ping6) {
+            b.probes6++;
+            if (!p.cf6.received && !p.google6.received) b.failed6++;
+        }
+        if (dns4!=null) b.queries4++;
+        if (dns6!=null) b.queries6++;
+        if (dns4) b.dns++;
+        if (dns6) b.dns6++;
         for (let i=0; i<length(v); i++) {
             if (!number(v[i]) || v[i]<-1e15 || v[i]>1e15) continue;
             b.sums[i]=(b.sums[i] ?? 0)+v[i];
@@ -192,16 +226,18 @@ for (let name in files) {
 let skipped=0;
 for (let info in values(cache.files)) skipped+=info.skipped;
 for (let name, spec in spans) {
-    let rows=[];
+    let rows=[], probes4=0;
     for (let i=0; i<spec[1]; i++) {
         let t=edges[name]+i*spec[0], x=cache.series[name][''+t];
         if (!x) continue;
+        probes4+=x.probes4;
         let out=[t,x.n,x.failed,x.dns];
         for (let j=0; j<indexes; j++)
             push(out,x.counts[j] ? +sprintf((j==12 || j==13) ? '%.6f' : '%.2f',x.sums[j]*1.0/x.counts[j]) : null);
+        push(out,x.failed6,x.dns6,x.probes6,x.queries6,x.queries4);
         push(rows,out);
     }
-    write(name,{version:2,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,
+    write(name,{version:3,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,probes4,
                 index_recovered_at:cache.recoveredAt,history_available:!!historyList});
 }
 cache.at=now;
