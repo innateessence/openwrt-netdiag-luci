@@ -1,5 +1,6 @@
 """Profile validation and staged native-package checks."""
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import shutil
@@ -42,6 +43,12 @@ class Native(unittest.TestCase):
             views = dest / "www/luci-static/resources/view/status"
             self.assertTrue((views / "netdiag-settings.js").is_file())
             self.assertTrue((views / "netdiag-app.css").is_file())
+            for view in ("netdiag-app", "netdiag-settings"):
+                css = (views / f"{view}.css").read_bytes()
+                js = (views / f"{view}.js").read_text()
+                self.assertIn(f"view/status/{view}.css", js)
+                self.assertIn("?v=" + hashlib.sha256(css).hexdigest()[:16], js)
+                self.assertNotIn("@ND_", js)
             self.assertTrue((dest / "usr/share/netdiag/netdiag/resources/collector/compute.uc").is_file())
             self.assertFalse((dest / "usr/share/netdiag/engine.py").exists())
             for path in [dest / "usr/sbin/netdiagctl", dest / "usr/libexec/netdiag-run"]:

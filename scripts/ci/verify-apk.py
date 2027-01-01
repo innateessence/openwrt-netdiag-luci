@@ -1,4 +1,5 @@
 """Verify OpenWrt APKv3 metadata, payload, modes and lifecycle scripts."""
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -128,7 +129,17 @@ def check_payload(package, apk, archive_files):
             expect(stat.S_IMODE(attrs.st_mode) == archive_files[name], f'wrong extracted mode for {name}')
             expect(attrs.st_uid == attrs.st_gid == 0, f'wrong extracted owner for {name}')
         for name, source in sources.items():
-            expect((root / name).read_bytes() == source.read_bytes(), f'wrong content for {name}')
+            content = source.read_bytes()
+            if name == f'{view_base}/netdiag-settings.js':
+                digest = hashlib.sha256(source.with_suffix('.css').read_bytes()).hexdigest()[:16]
+                content = content.replace(b'@ND_CSS_REVISION@', digest.encode())
+            expect((root / name).read_bytes() == content, f'wrong content for {name}')
+        for view in ('netdiag-app', 'netdiag-settings'):
+            stem = root / view_base / view
+            digest = hashlib.sha256(stem.with_suffix('.css').read_bytes()).hexdigest()[:16]
+            script = stem.with_suffix('.js').read_text()
+            expect(f'?v={digest}' in script and '@ND_' not in script,
+                   f'{view} must use the cache key for its packaged CSS')
         for name in generated:
             expect((root / name).stat().st_size > 0, f'{name} must have content')
         paths = (root / bookkeeping).read_text().splitlines()

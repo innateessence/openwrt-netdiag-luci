@@ -8,3 +8,9 @@ h2{font-size:24px;margin:0 0 12px}h3{margin:0 0 14px}.cbi-value{display:grid;gri
 nav{display:flex;gap:22px;margin:0 0 18px;border-bottom:1px solid #39475a}
 nav a{padding:6px 4px 10px;text-decoration:none;color:#a4b8cc;font-weight:600}
 nav a[aria-current]{border-bottom:3px solid #66adff;color:#fff}
+
+@media(max-width:600px){
+ body{padding:12px}
+ .cbi-section{padding:12px}
+ .cbi-value{gap:8px}
+}

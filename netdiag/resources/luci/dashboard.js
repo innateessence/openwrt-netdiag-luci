@@ -258,7 +258,7 @@ function recentPings(sample,keys) {
  const n=recent.filter(Boolean).length;
  const marks=div('pingmarks',recent.map(ok=>sp(ok?'reply':'lost')));
  marks.setAttribute('aria-hidden','true');
- return div('pingstrip',sp('rowx','Last 10 pings',marks),
+ return div('pingstrip',div('rowx','Last 10 pings',marks),
    sp(n<10?'bad':'good',n+' of 10 replies · '+(10-n)*10+'% loss'));
 }
 function summarize(s,window,ipv6) {
@@ -536,7 +536,7 @@ return view.extend({
   if(bg&&+bg[0]+ +bg[1]+ +bg[2]<340&&bg[3]!=='0')root.classList.add('nd-dark');
   const styles=el('link','');
   styles.rel='stylesheet';
-  styles.href=L.resource('view/status/@ND_STYLESHEET@');
+  styles.href=L.resource('view/status/@ND_STYLESHEET@')+'?v=@ND_CSS_REVISION@';
   let current=null,history=null,chartPayload=null,period='day',mode='Latency',busy=false,missed=false,requestID=0;
   let configuration=initialConfig,profileKey='',service=null;
   let hidden=new Set(), lastKey='', chartError=false;
@@ -789,7 +789,8 @@ return view.extend({
       cfg.lan_uplink?portTile(ap,'LAN uplink','wifi',cfg.lan_expected_mbps,cfg.lan_uplink):null);
     portPanel=portList(s.ports,r.port_hosts);
     portPanel.updateRates(currentRates);
-    detail.replaceChildren(div('health section',links,systemPanel(s.system),
+    const healthLayout='health section'+(cfg.lan_uplink?' has-lan':'')+(cfg.speedtest_enabled?' has-speed':'');
+    detail.replaceChildren(div(healthLayout,links,systemPanel(s.system),
       cfg.speedtest_enabled?speedPanel(r.latest_speedtest,s.speedtest_running):null),
       portPanel.node,reachability(s,stats,ipv6),events(r));
   }

@@ -1,5 +1,6 @@
 """Shared filesystem resources for the native APK and legacy SSH installer."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -26,7 +27,20 @@ def read_resource(relative_path):
 
 def dashboard_source(*, native=False):
     paths = NATIVE_DASHBOARD if native else LEGACY_DASHBOARD
-    return substitute(read_resource("luci/dashboard.js"), paths)
+    return view_source(read_resource("luci/dashboard.js"), dashboard_styles(), **paths)
+
+
+def view_source(script, stylesheet, **paths):
+    """LuCI versions JS modules, but links created by those modules need their own cache key."""
+    revision = hashlib.sha256(stylesheet.encode("utf-8")).hexdigest()[:16]
+    return substitute(script, {**paths, "CSS_REVISION": revision})
+
+
+def settings_source(directory):
+    return view_source(
+        (directory / "netdiag-settings.js").read_text(encoding="utf-8"),
+        (directory / "netdiag-settings.css").read_text(encoding="utf-8"),
+    )
 
 
 def dashboard_styles():

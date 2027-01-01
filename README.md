@@ -26,17 +26,17 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading from v0.1.x or v0.2.x** — Install the new APK in place and hard-refresh LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading from v0.1.x, v0.2.x or v0.3.0** — Install the new APK in place and reopen the dashboard. From v0.3.1 both views request a fresh stylesheet whenever its contents change. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
-- v0.1.x profiles replace the free-space setting with 8 MiB and two days for RAM, or 30 days and no size cap for disk. v0.2.x profiles keep their existing limits.
-- The new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
-- The new default probe intervals also apply to existing installations. See [Live measurements](#live-measurements) to adjust them.
+- v0.1.x profiles replace the free-space setting with 8 MiB and two days for RAM, or 30 days and no size cap for disk. v0.2.x and v0.3.0 profiles keep their existing limits.
+- When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
+- Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.0 keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.3.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.3.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.3.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.3.1.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -86,7 +86,7 @@ History contains the startup sample and minute summaries. Individual ping outcom
 
 ## Building an APK locally
 
-GitHub Actions runs **Tests** and **Build APK** on pull requests and relevant pushes. The tests use the ucode revision from OpenWrt 25.12.7. The build inspects APKv3 metadata, dependencies, hooks, permissions and extracted files. On main, a new version is signed and published as a prerelease after the checks pass. Existing releases are never overwritten.
+GitHub Actions runs **Tests** and **Build APK** on pull requests and relevant pushes. The tests use the ucode revision from OpenWrt 25.12.7. The build inspects APKv3 metadata, dependencies, hooks, permissions and extracted files. On main, Chromium checks the packaged views at five widths from 320 to 1280 pixels, including configurations with and without the optional LAN uplink and speed test. A new version is signed and published as a prerelease after the checks pass. Existing releases are never overwritten.
 
 On Linux with Python 3 and apk-tools v3 including `mkpkg`, use the following commands to create a local unsigned build.
 

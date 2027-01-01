@@ -68,7 +68,7 @@ jobs:
   release:
     name: Publish release
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [tests, build]
+    needs: [tests, build, screenshots]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -156,7 +156,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/screenshots"
           "$RUNNER_TEMP/screenshots/bin/python" -m pip install playwright==1.57.0
           "$RUNNER_TEMP/screenshots/bin/python" -m playwright install --with-deps chromium
-      - name: Render actual views in dark mode
+      - name: Check packaged layouts and render dark screenshots
         run: |
           "$RUNNER_TEMP/screenshots/bin/python" scripts/screenshots.py
       - uses: actions/upload-artifact@v4

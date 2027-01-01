@@ -12,7 +12,7 @@ import time
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from netdiag.assets import dashboard_source, dashboard_styles
+from package.build import stage
 from netdiag.windows import LiveWindows
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
@@ -61,19 +61,12 @@ class QuietHandler(SimpleHTTPRequestHandler):
 def main():
     dest = ROOT / 'docs/screenshots'
     dest.mkdir(parents=True, exist_ok=True)
-    views = {
-        'dashboard-dark': dashboard_source(native=True),
-        'settings-dark': (
-            ROOT / 'package/files/www/luci-static/resources/view/status/netdiag-settings.js'
-        ).read_text(encoding='utf-8'),
-    }
+    check_layout = (ROOT / 'scripts/preview/check-layout.js').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
-        directory = Path(temp)
+        package = Path(temp) / 'package'
+        stage(package)
+        directory = package / 'www'
         shutil.copytree(ROOT / 'scripts/preview', directory, dirs_exist_ok=True)
-        (directory / 'dashboard.css').write_text(dashboard_styles(), encoding='utf-8')
-        styles = ROOT / 'package/files/www/luci-static/resources/view/status/netdiag-settings.css'
-        shutil.copyfile(styles, directory / 'settings.css')
-        (directory / 'profile.json').write_text(json.dumps(PROFILE), encoding='utf-8')
         interfaces = [
             dict(name='eth0', bridge=None, carrier=True, mbps=10000),
             dict(name='eth1', bridge='br-lan', carrier=True, mbps=2500),
@@ -89,32 +82,41 @@ def main():
             suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces),
             **charts,
         )
-        (directory / 'fixtures.json').write_text(json.dumps(fixtures), encoding='utf-8')
-        handler = functools.partial(QuietHandler, directory=temp)
+        handler = functools.partial(QuietHandler, directory=directory)
         server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         browser = pw.chromium.launch()
         try:
-            for name, js in views.items():
-                (directory / 'view.js').write_text(js, encoding='utf-8')
+            for tab, uplink, speedtest in (
+                ('dashboard', True, True), ('settings', True, True),
+                ('dashboard', True, False), ('dashboard', False, False), ('dashboard', False, True),
+            ):
+                # Keep every simulated RPC response in sync with the selected profile.
+                PROFILE.update(lan_uplink='eth1' if uplink else '', speedtest_enabled=speedtest,
+                               lan_expected_mbps=2500 if uplink else 0)
+                (directory / 'profile.json').write_text(json.dumps(PROFILE), encoding='utf-8')
+                (directory / 'fixtures.json').write_text(json.dumps(fixtures), encoding='utf-8')
                 page = browser.new_page(viewport={'width': 1280, 'height': 1000},
                                         color_scheme='dark')
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                tab = name.split('-')[0]
                 page.goto(f'http://127.0.0.1:{server.server_port}/index.html?tab={tab}')
                 page.locator('#site > *').first.wait_for()
-                if name == 'dashboard-dark':
+                if tab == 'dashboard':
                     page.get_by_text('Operational', exact=True).wait_for()
                 else:
                     page.get_by_role('button', name='Save & Apply').click()
                     page.get_by_text('Configuration saved.', exact=True).wait_for()
                     page.get_by_text('Collector running', exact=True).wait_for()
                 page.wait_for_load_state('networkidle')
+                for width in (1280, 1024, 760, 390, 320):
+                    page.set_viewport_size({'width': width, 'height': 1000})
+                    page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                    if width == 1280 and uplink and speedtest:
+                        page.screenshot(path=str(dest / (tab + '-dark.png')), full_page=True)
                 if errors:
                     raise RuntimeError(errors)
-                page.screenshot(path=str(dest / (name + '.png')), full_page=True)
                 page.close()
         finally:
             browser.close()

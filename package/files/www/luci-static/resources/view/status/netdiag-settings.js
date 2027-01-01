@@ -156,7 +156,7 @@ return view.extend({
     const configured = E('p');
     const service = E('p', {'role': 'status'});
     const form = E('div', {'class': 'cbi-map', 'id': 'nd-settings'}, [
-      E('link', {rel: 'stylesheet', href: L.resource('view/status/netdiag-settings.css')}),
+      E('link', {rel: 'stylesheet', href: L.resource('view/status/netdiag-settings.css') + '?v=@ND_CSS_REVISION@'}),
       E('h2', {}, _('Diagnostic Dashboard Settings')),
       configured,
       service,
@@ -252,7 +252,7 @@ return view.extend({
 
     function row(id, label, desc, control, extra) {
       control.setAttribute('aria-describedby', id + '-desc');
-      return E('div', {'class': 'cbi-value'}, [
+      return E('div', {'class': control.type === 'checkbox' ? 'cbi-value nd-toggle' : 'cbi-value'}, [
         E('label', {'class': 'cbi-value-title', 'for': id}, label),
         E('div', {'class': 'cbi-value-field'}, [
           extra ? E('div', {'class': 'nd-pair'}, [control, extra]) : control,
@@ -301,26 +301,26 @@ return view.extend({
 
     form.append(
       section(_('Monitoring'),
-        field('enabled', _('Enable monitoring'), _('Start collecting readings. Check the collector status above after saving.'), 'check'),
+        field('enabled', _('Enable monitoring'), _('Check collector status above after saving.'), 'check'),
         field('traffic_auto_base', _('Auto traffic units'),
-          _('When Traffic is set to Auto, the dashboard and interface list scale each rate in bits or bytes.'), 'select',
+          _('Choose the scale for Auto on the dashboard and interface list.'), 'select',
           [['bits', _('Bits per second (Mb/s)')], ['bytes', _('Bytes per second (MB/s)')]]),
-        field('storage', _('History storage'), _('RAM history is lost on reboot. Persistent disk requires a writable, native block-device root.'), 'select',
-          [['ram', _('RAM (recommended for flash routers)')], ['disk', _('Persistent disk')]])),
+        field('storage', _('History storage'), _('Use RAM on flash routers. It clears on reboot. Disk requires a writable block-device root.'), 'select',
+          [['ram', _('RAM')], ['disk', _('Persistent disk')]])),
       section(_('Live measurements'),
         intervalField('ping_interval', _('Ping interval'), _('Time between pings to each target.'), _('s')),
         intervalField('dns_interval', _('DNS interval'), _('Time between local DNS checks for each domain and record type (A and AAAA).'), _('s')),
         intervalField('rolling_minutes', _('Live calculation window'),
-          _('Default time span for live results. You can switch windows on the dashboard without changing saved history.'), _('min'))),
+          _('Default for live results. Changing the window leaves saved history intact.'), _('min'))),
       section(_('History retention'),
         E('p', {}, _('The oldest readings are removed when either limit is reached. Leave a limit blank to disable it.')),
         row('nd-setting-retention_bytes', _('Maximum size'), _('Decimal units, for example 10 GB or 0.5 GB.'), size, sizeUnit),
         row('nd-setting-retention_count', _('Maximum age'), _('Use a whole number, for example 3 months or 1 year.'), duration, durationUnit),
         storageNote),
       section(_('History by measurement'),
-        E('p', {id: 'nd-metric-help'}, _('Leave a field blank to use the shared limits. Enter whole days to keep a shorter history for that measurement. Shared size and age limits can remove readings sooner.')),
+        E('p', {id: 'nd-metric-help'}, _('Enter whole days or leave blank to use the shared limits. Shared limits can remove readings sooner.')),
         E('div', {'class': 'nd-metric-days'}, metricFields),
-        E('p', {'class': 'cbi-value-description'}, _('The collector checks saved minute samples hourly. Shortening a limit can permanently remove past readings. The live calculation window is separate.'))),
+        E('p', {'class': 'cbi-value-description'}, _('Checked hourly. Shorter limits can permanently delete older readings.'))),
       section(_('Network interfaces'),
         field('wan_interface', _('WAN interface'), _('Physical Ethernet WAN device from Network → Interfaces.'), 'text'),
         field('lan_bridge', _('LAN bridge'), _('Required only for a LAN uplink or an access point probe.'), 'text'),
@@ -329,7 +329,7 @@ return view.extend({
         field('lan_expected_mbps', _('Expected LAN speed (Mb/s)'), _('Applies only to a selected uplink. 0 accepts any negotiated speed.'), 'number'),
         field('access_point_ipv4', _('Access point IPv4 (optional)'), _('Probe this address through the LAN bridge. Leave blank to skip this check.'), 'text')),
       section(_('Monitored interfaces'),
-        E('p', {}, _('The WAN and any selected uplink are always monitored. Enter a display name to override detected hostnames. Clear it to restore automatic names.')),
+        E('p', {}, _('WAN and the selected uplink stay checked. Clear a display name to use detected hostnames.')),
         ...(canWrite ? [E('div', {'class': 'nd-toolbar'}, [refreshLinks,
           E('label', {'for': 'nd-setting-traffic_unit'}, [_('Traffic unit'), trafficUnit])]), bridgeInfo] : []),
         portList),
@@ -423,7 +423,7 @@ return view.extend({
           E('td', {}, [E('label', {'for': 'nd-monitor-' + name}, [monitor, name]), E('small', {}, [role])]),
           E('td', {}, [linkSpeed(port)]),
           E('td', {}, [E('span', {'class': 'nd-mobile-label'}, _('Detected hosts') + ' · '), hostnames]),
-          E('td', {}, [alias]),
+          E('td', {}, [E('span', {'class': 'nd-mobile-label nd-alias-label'}, _('Display name')), alias]),
         ];
         if (canWrite) {
           const action = E('td');

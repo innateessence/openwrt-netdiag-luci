@@ -2,6 +2,45 @@
   display: none !important;
 }
 
+#nd-settings {
+  max-width: 1320px;
+  margin-inline: auto;
+}
+
+#nd-settings .cbi-section {
+  margin: 1.25rem 0 0;
+}
+
+#nd-settings .cbi-section + .cbi-section {
+  border-top: 1px solid var(--border-color-medium, #8885);
+  padding-top: 1.1rem;
+}
+
+#nd-settings .cbi-section > h3 {
+  margin: 0 0 .85rem;
+  line-height: 1.35;
+}
+
+#nd-settings .cbi-section > p {
+  line-height: 1.48;
+  margin-block: .5rem .85rem;
+}
+
+#nd-settings .cbi-section > :last-child {
+  margin-bottom: 0;
+}
+
+#nd-settings .cbi-value-description {
+  margin-top: .35rem;
+  line-height: 1.45;
+}
+
+#nd-settings .cbi-value-field > :is(select, input:not([type="checkbox"])) {
+  width: min(100%, 17rem);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 #nd-settings .nd-pair,
 #nd-settings .nd-toolbar,
 #nd-settings .nd-toolbar label,
@@ -32,13 +71,15 @@
 #nd-settings .nd-metric-days {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1rem;
-  margin: 1rem 0;
+  max-width: 64rem;
+  gap: 1rem 1.25rem;
+  margin: 1rem 0 1.1rem;
 }
 
 #nd-settings .nd-metric-days label {
   display: block;
-  margin: 0 0 .35rem;
+  margin: 0 0 .5rem;
+  line-height: 1.4;
   font-weight: 600;
 }
 
@@ -46,6 +87,7 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
+  margin: 0;
 }
 
 #nd-settings .nd-ports {
@@ -77,6 +119,10 @@
   margin: 0;
   width: 1rem;
   height: 1rem;
+}
+
+#nd-settings .nd-ports input:checked:disabled {
+  opacity: .8;
 }
 
 #nd-settings .nd-ports small {
@@ -116,15 +162,32 @@
   display: none;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 854px) {
+  #nd-settings {
+    padding-inline: .6rem;
+  }
+}
+
+@media (max-width: 760px) {
   #nd-settings .nd-metric-days {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: .75rem;
   }
+}
 
+@media (max-width: 720px) {
   #nd-settings .nd-mobile-label {
     display: inline;
     opacity: .8;
+  }
+
+  #nd-settings .nd-alias-label {
+    display: block;
+    margin-bottom: .35rem;
+  }
+
+  #nd-settings .nd-ports td:nth-child(5) {
+    align-self: end;
   }
 
   #nd-settings .nd-ports input[type="text"] {
@@ -136,15 +199,68 @@
     min-width: 6rem;
   }
 
+  #nd-settings .nd-ports input[type="text"] {
+    max-width: none;
+  }
+}
+
+@media (max-width: 600px) {
   #nd-settings .cbi-value {
     display: block;
   }
 
+  #nd-settings .cbi-value:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  #nd-settings .cbi-value-title {
+    display: block;
+    float: none;
+    text-align: left;
+    width: auto;
+    padding: 0;
+    margin: 0;
+  }
+
   #nd-settings .cbi-value-field {
-    margin-top: .5rem;
+    margin: .5rem 0 0;
     min-width: 0;
   }
 
+  #nd-settings .cbi-value-field > :is(select, input:not([type="checkbox"])) {
+    width: 100%;
+  }
+
+  #nd-settings .nd-toggle {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: .6rem;
+    align-items: center;
+  }
+
+  #nd-settings .nd-toggle .cbi-value-field {
+    display: contents;
+  }
+
+  #nd-settings .nd-toggle input {
+    grid-area: 1 / 1;
+    width: 1rem;
+    height: 1rem;
+    margin: 0;
+  }
+
+  #nd-settings .nd-toggle .cbi-value-title {
+    grid-area: 1 / 2;
+  }
+
+  #nd-settings .nd-toggle .cbi-value-description {
+    grid-column: 1 / -1;
+  }
+
+}
+
+@media (max-width: 720px) {
   #nd-settings .nd-ports thead {
     position: absolute;
     width: 1px;
@@ -181,7 +297,7 @@
   }
 }
 
-@media (max-width: 380px) {
+@media (max-width: 315px) {
   #nd-settings .nd-metric-days {
     grid-template-columns: minmax(0, 1fr);
   }

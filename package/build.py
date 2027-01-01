@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from netdiag.assets import dashboard_source, dashboard_styles
+from netdiag.assets import dashboard_source, dashboard_styles, settings_source
 
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = 'luci-app-netdiag'
@@ -33,6 +33,7 @@ def stage(dest):
     view_dir = dest / 'www/luci-static/resources/view/status'
     (view_dir / 'netdiag-app.js').write_text(native_view(), encoding='utf-8')
     (view_dir / 'netdiag-app.css').write_text(dashboard_styles(), encoding='utf-8')
+    (view_dir / 'netdiag-settings.js').write_text(settings_source(view_dir), encoding='utf-8')
 
     # OpenWrt package bookkeeping. The first install creates the mutable profile.
     package_lists = dest / 'lib/apk/packages'
