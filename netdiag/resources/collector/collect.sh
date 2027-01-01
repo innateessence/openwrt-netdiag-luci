@@ -32,7 +32,11 @@ wait_until() {
     delay=$(((start_cs + $1 * 100 - now_cs + 50) / 100))
     if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
 }
-if [ "$#" -ge 5 ]; then
+if [ "${5:-}" = startup ]; then
+    # A five-ping scheduled batch is valid too. Mark the quick reading by
+    # origin, never by inferring it from a packet count.
+    : > "$t/startup"
+elif [ "$#" -ge 5 ]; then
     case "$5" in 1|2|5|12) ping_step=$5 ;; *) exit 2 ;; esac
     case "${6:-}" in 5|10|30|60) dns_step=$6 ;; *) exit 2 ;; esac
     ping_count=$((60 / ping_step))

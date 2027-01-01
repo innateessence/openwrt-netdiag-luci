@@ -91,7 +91,7 @@ class DataTests(unittest.TestCase):
         self.now += 60
         return report
 
-    def rollup(self, history=None, profile=None):
+    def rollup(self, history=None, profile=None, through=None):
         source = (native.templates(profile) if profile else collector_sources(self.config))["rollup.uc"]
         source = replace_once(source, "const now=time();", f"const now={self.now};")
         if self.chart_uid:
@@ -101,6 +101,8 @@ class DataTests(unittest.TestCase):
         spans = ["day", "week", "month"]
         if profile:
             args.append(json.dumps(profile))
+            if through is not None:
+                args.append(through)
             spans.append("hour")
         self.execute("rollup.uc", source, args)
         return {name: json.loads((self.charts / f"{name}.json").read_text())
@@ -440,6 +442,26 @@ class DataTests(unittest.TestCase):
                 for key in ("dns", "dns6"):
                     self.assertEqual([r["received"] for r in sample[key].values()], [lookups] * 3)
 
+    def test_quick_start_does_not_displace_a_scheduled_five_ping_batch(self):
+        clock, script, compute = self.stub_collector(native.DEFAULTS)
+        def collect(*args):
+            clock.write_text("100.00 0\n")
+            subprocess.run(
+                ["sh", script, self.data, compute, self.history, "0", *args],
+                env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
+                timeout=12, capture_output=True, check=True,
+            )
+            return json.loads((self.data / "status.json").read_text())["sample"]
+        scheduled = collect("12", "60")
+        self.assertFalse(scheduled["startup"])
+        before = {p.name: p.read_bytes() for p in self.history.glob("*.jsonl")}
+        self.assertTrue(before)
+        quick = collect("startup")
+        self.assertTrue(quick["startup"])
+        for sample in (scheduled, quick):
+            self.assertEqual(sample["probes"]["cf"]["sent"], 5)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.history.glob("*.jsonl")})
+
     def test_dns_average_uses_successes_and_handles_no_aaaa_without_ipv6_wan(self):
         (self.probes / "dns_count").write_text("3")
         for suffix, timing in [("", "0 2 2.01"), (".1", "1 4 6"), (".2", "0 7 7.05")]:
@@ -490,7 +512,8 @@ class DataTests(unittest.TestCase):
             (self.probes / key).write_text("1 0 2")
         self.assertEqual(self.collect()["sample"]["probes"]["cf6"]["last_replies"], [False] * 5)
         chart = self.rollup()["day"]["rows"][0]
-        self.assertEqual(chart[22:28], [4, 2, 4.5, None, 87.5, 90])
+        # Three replies across 12 + 5 attempts yields 82.35% loss.
+        self.assertEqual(chart[22:28], [4, 2, 4.5, None, 82.35, 90])
         self.assertEqual(chart[31:], [1, 1, 2, 1, 0])
 
     def test_wan_requires_attempts_and_preserves_http_fallback_and_pending_events(self):
@@ -504,6 +527,7 @@ class DataTests(unittest.TestCase):
         for _ in range(2):
             report = self.collect(profile=native.DEFAULTS, wan_up=True)
         self.assertIn("HTTPS worked", report["active"]["wan_v4"]["message"])
+        self.assertEqual(report["active"]["wan_v4"]["wan_interface"], "eth0")
         self.assertEqual(json.loads(pending.read_text())["events"], report["sample"]["events"])
         pending.unlink()
         (self.probes / "cf").unlink()
@@ -578,7 +602,9 @@ class DataTests(unittest.TestCase):
         self.assertEqual(sample["probes"]["ap6"]["last_replies"], [True, True, False, False])
         for chart in self.rollup(profile=profile).values():
             row = chart["rows"][0]
-            self.assertEqual(row[36:], [1.5, 1, 50, 0])
+            self.assertEqual(row[36:40], [1.5, 1, 50, 0])
+            self.assertEqual(row[40], [0] * 10 + [4, 2])
+            self.assertEqual(row[41][4:8], [1, 1, 1, 0])
             self.assertEqual(row[31:36], [0] * 5)
             self.assertIsNone(row[6])
         self.assertNotIn("ap6", self.collect(profile=native.DEFAULTS)["sample"]["probes"])
@@ -595,11 +621,15 @@ class DataTests(unittest.TestCase):
         self.assertNotIn("ap", report["active"])
         since = report["active"]["ap6"]["since"]
         self.assertIn("IPv6", report["active"]["ap6"]["message"])
+        self.assertEqual(report["active"]["ap6"]["ap_id"], "fd00::2")
         (self.probes / "ap6").write_text("5 packets transmitted, 5 received\n")
         self.assertIn("ap6", self.collect(profile=profile)["active"])
         report = self.collect(profile=profile)
         self.assertNotIn("ap6", report["active"])
         events = [e for e in report["events"] if e["key"] == "ap6"]
+        for event in events:
+            self.assertEqual((event["ap_id"], event["lan_bridge"]), ("fd00::2", "br-lan"))
+            self.assertNotIn("fd00::2", event["message"])
         self.assertEqual([(e["action"], e["since"]) for e in events],
                          [("open", since), ("recovered", since)])
 
@@ -612,7 +642,7 @@ class DataTests(unittest.TestCase):
         self.assertIsNone(charts["day"]["index_recovered_at"])
         self.assertEqual([row[:36] for row in charts["day"]["rows"]], first)
         self.assertEqual(self.day.read_bytes(), original)
-        self.assertEqual(charts["hour"]["rows"][0][36:], [None, None, None, 0])
+        self.assertEqual(charts["hour"]["rows"][0][36:40], [None, None, None, 0])
         self.assertEqual(charts["hour"]["start"], NOW - 3540)
         self.assertEqual(charts["hour"]["slots"], 60)
         self.assertEqual(charts["hour"]["step"], 60)
@@ -640,6 +670,120 @@ class DataTests(unittest.TestCase):
         self.assertEqual(repaired["ports"], hour["ports"])
         self.now += 3600
         self.assertEqual(self.rollup(profile=native.DEFAULTS)["hour"]["ports"], {})
+
+    def test_weighted_probe_counts_and_explicit_startup_exclusion(self):
+        # Five attempts can be a regular 12-second interval, or an untagged
+        # historical snapshot. Only a positive startup marker excludes a row.
+        fast = dict(sent=60, received=60, loss_pct=0, avg_ms=1, jitter_ms=2, rtt_samples=60)
+        slow = dict(sent=5, received=4, loss_pct=20, avg_ms=11, jitter_ms=8, rtt_samples=2)
+        rows = []
+        profile = dict(native.DEFAULTS, access_point_ipv4="192.0.2.1", access_point_ipv6="fe80::1")
+        for i, probe in enumerate((fast, slow, slow)):
+            item = dict(ts=NOW+i, probes=dict.fromkeys(("cf", "google", "ap", "cf6", "google6", "ap6"), probe),
+                        system={}, ap_id="192.0.2.1", ap6_id="fe80::1", lan_bridge=profile["lan_bridge"],
+                        dns={"openwrt": dict(ok=True, sent=6, received=2 if i else 6, elapsed_ms=50 if i else 10)})
+            if i == 2:
+                item["startup"] = True
+            rows.append(item)
+        self.day.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.now += 10
+        for name, chart in self.rollup(profile=profile).items():
+            with self.subTest(name=name):
+                self.assertEqual(len(chart["rows"]), 1)
+                row = chart["rows"][0]
+                self.assertEqual(len(row), 42)
+                self.assertEqual(row[1], 2)
+                self.assertEqual(row[4:13], [1.32] * 3 + [2.1] * 3 + [1.54] * 3)
+                self.assertEqual(row[13], 20)
+                self.assertEqual(row[22:28], [1.32, 1.32, 2.1, 2.1, 1.54, 1.54])
+                self.assertEqual(row[36:39], [1.32, 2.1, 1.54])
+                self.assertEqual(row[40], [65, 64] * 6)
+                self.assertEqual(row[41], [2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0])
+
+    def test_measurement_counts_ignore_expired_missing_and_invalid_results(self):
+        expired = dict(ts=NOW, probes={"cf": {"avg_ms": 12, "rtt_samples": 4}, "google": {"jitter_ms": 2}},
+                       system={"cpu_c": 50})
+        invalid = dict(ts=NOW, probes={"cf": dict(sent=5, received=6, loss_pct=-20),
+                                      "google": dict(sent=0, received=0, loss_pct=0)},
+                       system={}, dns6={"cloudflare": dict(ok=None, nodata=1, sent=0, received=0)})
+        measured = dict(ts=NOW, probes={"cf": dict(sent=5, received=3, loss_pct=0), "google": {}},
+                        system={"cpu_busy_pct": 25}, dns={"cloudflare": dict(ok=False, sent=1, received=0)})
+        self.day.write_text("".join(json.dumps(r) + "\n" for r in (expired, invalid, measured)))
+        row = self.rollup(profile=native.DEFAULTS)["hour"]["rows"][0]
+        self.assertEqual(row[1], 3)
+        self.assertEqual(row[4:13], [12, None, None, None, 2, None, 40, None, None])
+        self.assertEqual(row[39], 0)  # No simultaneous test of both WAN targets.
+        self.assertEqual(row[40], [5, 3] + [0] * 10)
+        self.assertEqual(row[41], [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1])
+
+    def test_ap_and_wan_identity_filter_does_not_remove_unrelated_history(self):
+        profile = dict(native.DEFAULTS, access_point_ipv4="192.0.2.1", access_point_ipv6="fe80::1")
+        probes = dict.fromkeys(("cf", "google", "ap", "ap6"), dict(sent=5, received=0, loss_pct=100))
+        tagged = dict(ts=NOW, probes=probes, lan_bridge=profile["lan_bridge"], ap_id="192.0.2.1",
+                      ap6_id="fe80::1", wan_interface="eth0", ports={"eth0": {"rx_mbps": 12}},
+                      system={"cpu_c": 47})
+        untagged = dict(ts=NOW, probes=probes, system={"cpu_c": 49})
+        self.day.write_text(json.dumps(tagged) + "\n" + json.dumps(untagged) + "\n")
+        original = self.day.read_bytes()
+        def hour(**changes):
+            return self.rollup(profile=dict(profile, **changes))["hour"]["rows"][0]
+        self.assertEqual(hour()[40], [10, 0, 10, 0, 5, 0, 0, 0, 0, 0, 5, 0])
+        self.assertIsNone(hour(access_point_ipv4="192.0.2.2")[12])
+        self.assertIsNone(hour(access_point_ipv6="fe80::2")[38])
+        moved = hour(lan_bridge="br-other")
+        self.assertIsNone(moved[12])
+        self.assertIsNone(moved[38])
+        self.assertEqual(moved[10:12], [100, 100])
+        changed = hour(wan_interface="eth1", monitored_interfaces=["eth1"])
+        self.assertEqual(changed[40][:6], [5, 0, 5, 0, 5, 0])
+        self.assertIsNone(changed[16])
+        self.assertEqual(changed[18], 48)
+        self.assertEqual(self.day.read_bytes(), original)
+
+    def test_hour_totals_match_live_end_across_rollup_delay(self):
+        start = NOW - 3540
+        for minute in range(61):
+            row = self.row(start + 60 * minute)
+            for name, missed in (("google", 6), ("cf", 45)):
+                row["probes"][name] = dict(sent=60, received=59 if minute == missed else 60)
+            with (self.history / dated_file(row["ts"])).open("a") as output:
+                output.write(json.dumps(row) + "\n")
+        self.now = NOW + 62
+        hour = self.rollup(profile=native.DEFAULTS, through=NOW)["hour"]
+        self.assertEqual((hour["start"], hour["at"]), (start, NOW))
+        self.assertEqual(len(hour["rows"]), 60)
+        self.assertEqual(hour["rows"][6][10:12], [0, 1.67])
+        self.assertEqual(hour["rows"][45][10:12], [1.67, 0])
+        self.assertEqual(sum(r[40][0] + r[40][2] for r in hour["rows"]), 7200)
+        self.assertEqual(sum(r[40][1] + r[40][3] for r in hour["rows"]), 7198)
+        latest = self.rollup(profile=native.DEFAULTS, through=NOW+60)["hour"]
+        self.assertEqual(latest["rows"][-1][0], NOW+60)
+
+    def test_weighted_cache_invalidation_and_recovery(self):
+        row = self.row(NOW)
+        row["probes"]["cf"].update(sent=6, received=5, loss_pct=16.67)
+        self.day.write_text(json.dumps(row) + "\n")
+        index = self.charts / "index.json"
+        self.rollup(profile=native.DEFAULTS)
+        old = json.loads(index.read_text())
+        old["source"]["metrics"] = 4
+        for series in old["series"].values():
+            bucket = next(iter(series.values()))
+            bucket.pop("coverage")
+            bucket["counts"] = [1 if n else None for n in bucket["counts"]]
+            bucket["sums"][6] = 52
+        index.write_text(json.dumps(old))
+        upgraded = self.rollup(profile=native.DEFAULTS)["hour"]
+        self.assertIsNone(upgraded["index_recovered_at"])
+        self.assertEqual(upgraded["rows"][0][10], 16.67)
+        for field, slot, invalid in (("coverage", 2, 100), ("sums", 6, 7), ("counts", 6, 0)):
+            with self.subTest(field=field):
+                cache = json.loads(index.read_text())
+                cache["series"]["hour"][str(NOW)][field][slot] = invalid
+                index.write_text(json.dumps(cache))
+                repaired = self.rollup(profile=native.DEFAULTS)["hour"]
+                self.assertEqual(repaired["index_recovered_at"], NOW)
+                self.assertEqual(repaired["rows"], upgraded["rows"])
 
     def test_hour_budget_keeps_complete_newest_minutes_for_every_port(self):
         names = [f"eth{i}" for i in range(128)]
@@ -680,7 +824,9 @@ class DataTests(unittest.TestCase):
         for series in old["series"].values():
             bucket = next(iter(series.values()))
             bucket["sums"] = bucket["sums"][:20]
-            bucket["counts"] = bucket["counts"][:20]
+            # Old caches counted one per measured batch, including loss.
+            bucket["counts"] = [1 if n else None for n in bucket["counts"][:20]]
+            bucket.pop("coverage")
             for field in ("probes4", "probes6", "queries4", "queries6", "dns6", "failed6"):
                 bucket.pop(field)
         cache_file.write_text(json.dumps(old))

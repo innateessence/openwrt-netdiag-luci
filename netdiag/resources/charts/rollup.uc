@@ -6,6 +6,9 @@ const profile = '@ND_PROFILE@';
 const native = @ND_NATIVE@;
 const interfaces = @ND_PORTS@;
 const now=time();
+// A slow rollup can cross a minute boundary. Anchor the graph to the
+// completed collector sample, as the live summaries do.
+const through=native && match(ARGV[3] ?? '',/^[0-9]{1,12}$/) ? int(ARGV[3],10) : now;
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
 if (native) spans.hour=[60,60];
 const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
@@ -13,7 +16,12 @@ const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
 // loss and AAAA query times. Columns 31–35 hold failures and sample counts.
 // Native charts append AP IPv6 latency, jitter and loss at 36–38 and the
 // IPv4 sample count at 39 so subranges can use their own denominator.
+// 40 contains sent/reply pairs in Cloudflare, Google, AP order (IPv4 then
+// IPv6). 41 counts measured batches for each family’s latency, jitter, loss
+// and DNS, followed by traffic, temperature and utilization.
 const indexes=native ? 30 : 27;
+const lossSlots=[6,7,8,22,23,29]; // Offsets in sums/counts, before the row prefix.
+const metricGroups=11;
 function stamp(sec) {
     let d=gmtime(sec);
     return sprintf('%04d-%02d-%02d',d.year,d.mon,d.mday);
@@ -36,7 +44,9 @@ assert(root?.type=='directory' && root.uid==0 && root.mode==448,'Unsafe chart di
 let historyRoot=fs.lstat(history);
 let historyList=historyRoot?.type=='directory' ? fs.lsdir(history) : null;
 function identity(st) { return sprintf('%d:%d:%d',st.dev.major,st.dev.minor,st.inode); }
-const source={path:history,metrics:native ? 4 : 3,profile,identity:historyList ? identity(historyRoot) : null};
+// Versions 5 (legacy) and 6 (native) use weighted denominators. Rebuild
+// older caches from raw rows, even when all source files are unchanged.
+const source={path:history,metrics:native ? 6 : 5,profile,identity:historyList ? identity(historyRoot) : null};
 function counter(n) { return type(n)=='int' && n>=0; }
 function number(n) { return (type(n)=='int' || type(n)=='double') && n>=-1e30 && n<=1e30; }
 function validPorts(links, minute) {
@@ -78,7 +88,7 @@ function validIndex(c) {
     }
     for (let name, spec in spans) {
         let series=c.series[name];
-        if (name=='hour' && c.source?.metrics!=4) continue; // Pre-hour cache, rebuilt below.
+        if (name=='hour' && c.source?.metrics!=4 && c.source?.metrics!=6) continue;
         if (type(series)!='object' || length(keys(series))>spec[1]+1) return false;
         for (let key, b in series) {
             if (!match(key,/^[0-9]+$/) || +key%spec[0] || type(b)!='object' || !counter(b.n) || !b.n ||
@@ -94,10 +104,20 @@ function validIndex(c) {
                  !counter(b.queries6) || b.queries6>b.n || !counter(b.dns6) || b.dns6>b.queries6 ||
                  !counter(b.queries4) || b.queries4>b.n || b.dns>b.queries4))
                 return false;
-            for (let i=0; i<length(b.counts); i++)
-                if (b.counts[i]==null ? b.sums[i]!=null :
-                    (!counter(b.counts[i]) || !b.counts[i] || b.counts[i]>b.n || !number(b.sums[i])))
+            let weighted=c.source?.metrics>=5;
+            if (weighted) {
+                if (type(b.coverage)!='array' || length(b.coverage)!=metricGroups) return false;
+                for (let n in b.coverage)
+                    if (!counter(n) || n>b.n) return false;
+            }
+            for (let i=0; i<length(b.counts); i++) {
+                let count=b.counts[i], total=b.sums[i];
+                if (count==null ? total!=null :
+                    (!counter(count) || !count || count>b.n*(weighted ? 60 : 1) || !number(total)))
                     return false;
+                if (weighted && count!=null && index(lossSlots,i)>=0 &&
+                    (!counter(total) || total>count)) return false;
+            }
         }
     }
     return true;
@@ -127,25 +147,62 @@ function rebuild() {
             recoveredAt:cache?.recoveredAt ?? recoveredAt};
 }
 if (!cache || cache.version!=3 || cache.source.path!=source.path || cache.source.identity!=source.identity ||
-    cache.source.metrics!=source.metrics || cache.source.profile!=profile || cache.at>now || now-cache.at>31*86400)
+    cache.source.metrics!=source.metrics || cache.source.profile!=profile || cache.at>through || through-cache.at>31*86400)
     cache=rebuild();
 
 let edges={};
 for (let name, spec in spans) {
-    let t=int(now/spec[0])*spec[0];
+    let t=int(through/spec[0])*spec[0];
     edges[name]=t-spec[0]*(spec[1]-1);
     for (let k in keys(cache.series[name]))
         if (+k<edges[name] || +k>t) delete cache.series[name][k];
 }
 function measured(probe) {
-    return counter(probe?.sent) && probe.sent>0 && counter(probe.received) && probe.received<=probe.sent;
+    return counter(probe?.sent) && probe.sent>0 && probe.sent<=60 &&
+           counter(probe.received) && probe.received<=probe.sent;
 }
-function dnsFailure(checks) {
-    // Skip incomplete tests, including legacy two-domain samples and NODATA.
-    // Individual successful timings still contribute to their own series.
-    if (type(checks?.openwrt?.ok)!='bool' || type(checks?.google?.ok)!='bool' ||
-        type(checks?.cloudflare?.ok)!='bool') return null;
-    return !checks.openwrt.ok && !checks.google.ok && !checks.cloudflare.ok;
+// Build weighted numerators once per record, then add them to each span.
+// Loss keeps integer counts until rendering so the chart and its totals
+// agree even across changes in the probe interval.
+function point(batch, group, slot, value, weight) {
+    if (!number(value) || value<0 || value>1e15 || !weight) return;
+    batch.sums[slot]=value*weight;
+    batch.counts[slot]=weight;
+    batch.seen[group]=true;
+}
+function ping(batch, p, group, latency, jitter, loss) {
+    if (!p) return;
+    if (measured(p)) {
+        batch.sums[loss]=p.sent-p.received;
+        batch.counts[loss]=p.sent;
+        batch.seen[group+2]=true;
+    } else if (native && p.sent!=null) {
+        return; // Malformed counts or a probe which never ran.
+    }
+    // Expiring the loss metric removes sent and received. Timings with
+    // no original RTT count still represent one valid batch mean.
+    let n=p.rtt_samples ?? p.received;
+    let weighted=counter(n) && n<=60 && n>0;
+    if (native && n!=null && !weighted) return;
+    if (p.received!=null && n>p.received) return;
+    point(batch,group,latency,p.avg_ms,weighted ? n : 1);
+    point(batch,group+1,jitter,p.jitter_ms,weighted ? n-1 : 1);
+}
+function dns(batch, checks, group, start) {
+    let attempts=0, successes=0, i=start;
+    for (let domain in ['openwrt','google','cloudflare']) {
+        let item=checks?.[domain], slot=i++;
+        if (type(item?.ok)!='bool') continue; // Includes AAAA NODATA.
+        if (item.sent!=null && (!measured(item) || item.ok!=(item.received>0))) continue;
+        batch.seen[group]=true;
+        attempts++;
+        if (item.ok) {
+            successes++;
+            point(batch,group,slot,item.elapsed_ms,item.received ?? 1);
+        }
+    }
+    // Incomplete tests and legacy two-domain samples cannot prove an outage.
+    return attempts==3 ? successes==0 : null;
 }
 // Port history only needs one point per minute. A quick startup sample
 // should not erase deltas already measured within the same minute.
@@ -168,34 +225,41 @@ function collectPorts(bucket, ports, minute) {
     }
 }
 function accumulate(row, start) {
-    let t=row.ts, p=row.probes, s=row.system, w=row.ports ? row.ports[row.wan_interface ?? '@ND_WAN@'] : null;
+    let t=row.ts, p=row.probes, s=row.system;
     if (!counter(t) || t<start || t>=start+86400 || type(p?.cf)!='object' ||
         type(p.google)!='object' || type(s)!='object')
         return false;
-    if (t>now) return t; // Revisit this date when the earliest pending row is due.
-    if (t<edges.month) return true;
-    let ping4=measured(p.cf) && measured(p.google);
-    let ping6=measured(p.cf6) && measured(p.google6);
-    let dns4=dnsFailure(row.dns), dns6=dnsFailure(row.dns6);
-    let v=[p.cf.avg_ms,p.google.avg_ms,p.ap?.avg_ms,
-           p.cf.jitter_ms,p.google.jitter_ms,p.ap?.jitter_ms,
-           p.cf.loss_pct,p.google.loss_pct,p.ap?.loss_pct,
-           row.dns?.openwrt?.ok ? row.dns.openwrt.elapsed_ms : null,
-           row.dns?.google?.ok ? row.dns.google.elapsed_ms : null,
-           row.dns?.cloudflare?.ok ? row.dns.cloudflare.elapsed_ms : null,
-           w?.rx_mbps,w?.tx_mbps,s.cpu_c,s.nvme_c,s.cpu_busy_pct,s.conntrack_pct,
-           p.cf6?.avg_ms,p.google6?.avg_ms,
-           p.cf6?.jitter_ms,p.google6?.jitter_ms,
-           p.cf6?.loss_pct,p.google6?.loss_pct,
-           row.dns6?.openwrt?.ok ? row.dns6.openwrt.elapsed_ms : null,
-           row.dns6?.google?.ok ? row.dns6.google.elapsed_ms : null,
-           row.dns6?.cloudflare?.ok ? row.dns6.cloudflare.elapsed_ms : null];
-    if (native) push(v,p.ap6?.avg_ms,p.ap6?.jitter_ms,p.ap6?.loss_pct);
+    if (t>through) return t; // Revisit this date when the earliest pending row is due.
+    if (t<edges.month || (native && row.startup===true)) return true;
+    let batch={sums:[],counts:[],seen:[]};
+    let wan=!native || row.wan_interface==null || row.wan_interface==='@ND_WAN@';
+    let ping4=wan && measured(p.cf) && measured(p.google);
+    let ping6=wan && measured(p.cf6) && measured(p.google6);
+    if (wan) {
+        ping(batch,p.cf,0,0,3,6);
+        ping(batch,p.google,0,1,4,7);
+        ping(batch,p.cf6,4,18,20,22);
+        ping(batch,p.google6,4,19,21,23);
+        let w=row.ports?.[row.wan_interface ?? '@ND_WAN@'];
+        point(batch,8,12,w?.rx_mbps,1);
+        point(batch,8,13,w?.tx_mbps,1);
+    }
+    // Legacy native rows have no AP identity. Keep the rest of each row
+    // without attributing an unknown AP's readings to the current address.
+    if (!native || (row.lan_bridge==='@ND_BRIDGE@' && @ND_AP_ENABLED@ && row.ap_id==='@ND_AP_IP@'))
+        ping(batch,p.ap,0,2,5,8);
+    if (native && row.lan_bridge==='@ND_BRIDGE@' && @ND_AP_IPV6_ENABLED@ && row.ap6_id==='@ND_AP_IPV6@')
+        ping(batch,p.ap6,4,27,28,29);
+    let dns4=dns(batch,row.dns,3,9), dns6=dns(batch,row.dns6,7,24);
+    point(batch,9,14,s.cpu_c,1);
+    point(batch,9,15,s.nvme_c,1);
+    point(batch,10,16,s.cpu_busy_pct,1);
+    point(batch,10,17,s.conntrack_pct,1);
     for (let name,spec in spans) {
         if (t<edges[name]) continue;
         let key=''+(int(t/spec[0])*spec[0]);
         let b=cache.series[name][key];
-        if (!b) b=cache.series[name][key]={n:0,sums:[],counts:[],failed:0,dns:0,
+        if (!b) b=cache.series[name][key]={n:0,sums:[],counts:[],coverage:[0,0,0,0,0,0,0,0,0,0,0],failed:0,dns:0,
                                            failed6:0,dns6:0,probes4:0,probes6:0,queries6:0,queries4:0};
         b.n++;
         if (name=='hour') collectPorts(b,row.ports,+key);
@@ -211,15 +275,17 @@ function accumulate(row, start) {
         if (dns6!=null) b.queries6++;
         if (dns4) b.dns++;
         if (dns6) b.dns6++;
-        for (let i=0; i<length(v); i++) {
-            if (!number(v[i]) || v[i]<-1e15 || v[i]>1e15) continue;
-            b.sums[i]=(b.sums[i] ?? 0)+v[i];
-            b.counts[i]=(b.counts[i] ?? 0)+1;
+        for (let i=0; i<length(batch.seen); i++)
+            if (batch.seen[i]) b.coverage[i]++;
+        for (let i=0; i<length(batch.counts); i++) {
+            if (!batch.counts[i]) continue;
+            b.sums[i]=(b.sums[i] ?? 0)+batch.sums[i];
+            b.counts[i]=(b.counts[i] ?? 0)+batch.counts[i];
         }
     }
     return true;
 }
-const earliest=stamp(edges.month), latest=stamp(now);
+const earliest=stamp(edges.month), latest=stamp(through);
 let files=sort(filter(historyList ?? [], f=>match(f,historyName) && substr(f,0,10)>=earliest &&
                       substr(f,0,10)<=latest && dateStart(f)!=null));
 let stats={};
@@ -232,7 +298,7 @@ function unchanged(st, info) {
     // in or after the second when the last rollup began.
     return info && info.identity==identity(st) && info.size==st.size &&
         info.mtime==st.mtime && info.ctime==st.ctime && info.ctime<cache.at &&
-        (info.revisit==null || info.revisit>now);
+        (info.revisit==null || info.revisit>through);
 }
 function discardDate(name) {
     let start=dateStart(name);
@@ -295,6 +361,21 @@ function attachPorts(chart) {
         }
     }
 }
+function mean(bucket, slot) {
+    let n=bucket.counts[slot];
+    if (!n) return null;
+    let scale=index(lossSlots,slot)>=0 ? 100.0 : 1.0;
+    let format=(slot==12 || slot==13) ? '%.6f' : '%.2f';
+    return +sprintf(format,bucket.sums[slot]*scale/n);
+}
+function packets(bucket) {
+    let totals=[];
+    for (let slot in lossSlots) {
+        let sent=bucket.counts[slot] ?? 0;
+        push(totals,sent,sent-(bucket.sums[slot] ?? 0));
+    }
+    return totals;
+}
 for (let name, spec in spans) {
     let rows=[], probes4=0;
     for (let i=0; i<spec[1]; i++) {
@@ -302,18 +383,16 @@ for (let name, spec in spans) {
         if (!x) continue;
         probes4+=x.probes4;
         let out=[t,x.n,x.failed,x.dns];
-        for (let j=0; j<27; j++)
-            push(out,x.counts[j] ? +sprintf((j==12 || j==13) ? '%.6f' : '%.2f',x.sums[j]*1.0/x.counts[j]) : null);
+        for (let j=0; j<27; j++) push(out,mean(x,j));
         push(out,x.failed6,x.dns6,x.probes6,x.queries6,x.queries4);
-        for (let j=27; j<indexes; j++)
-            push(out,x.counts[j] ? +sprintf('%.2f',x.sums[j]*1.0/x.counts[j]) : null);
-        if (native) push(out,x.probes4);
+        for (let j=27; j<indexes; j++) push(out,mean(x,j));
+        if (native) push(out,x.probes4,packets(x),x.coverage);
         push(rows,out);
     }
-    let chart={version:3,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,probes4,
+    let chart={version:3,profile:ARGV[2] ? json(ARGV[2]) : null,at:through,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,probes4,
                index_recovered_at:cache.recoveredAt,history_available:!!historyList};
     if (name=='hour') attachPorts(chart);
     write(name,chart);
 }
-cache.at=now;
+cache.at=through;
 write('index',cache);

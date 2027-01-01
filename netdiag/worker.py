@@ -218,6 +218,35 @@ def apply_retention(history, profile, report):
         print(f"History retention failed: {exc}", file=sys.stderr, flush=True)
 
 
+class WorkerWindows(LiveWindows):
+    """Restore on first access, storage recovery or a router clock correction."""
+
+    def __init__(self):
+        super().__init__()
+        self.history_ready = False
+        self.clock_offset = None
+        self.day = None
+
+    def prepare(self, history, profile, *, initial, now, recorded):
+        offset = now - time.monotonic()
+        corrected = self.clock_offset is not None and abs(offset - self.clock_offset) > 5
+        self.clock_offset = offset
+        new_day = self.day != now // 86400
+        self.day = now // 86400
+        due = self.revisit_at is not None and now >= self.revisit_at
+        if history is None:
+            self.history_ready = False
+        elif initial or corrected or due or new_day or not self.history_ready:
+            try:
+                # The current reading is added by update(), even if the
+                # collector could not write it to the history filesystem.
+                self.restore(history, profile, now, skip_last=recorded)
+                self.history_ready = True
+            except ERRORS as exc:
+                self.history_ready = False
+                print(f"Could not restore recent measurements: {exc}", file=sys.stderr, flush=True)
+
+
 def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     data = router.RUNTIME / "data"
     history = router.history_path(profile)
@@ -240,10 +269,13 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     if history is not None and profile["retention_bytes"] is not None:
         command.append(str(profile["retention_bytes"]))
     timed = windows is not None and not initial
-    if timed:
+    if timed or initial:
         if len(command) == 5:
             command.append("0")
-        command.extend([str(profile["ping_interval"]), str(profile["dns_interval"])])
+        if initial:
+            command.append("startup")
+        else:
+            command.extend([str(profile["ping_interval"]), str(profile["dns_interval"])])
     run_child(command, lock_fd, timeout=78 if timed else 45)
     report = read_object(data / "status.json")
     if not report.get("ts") or report.get("sample", {}).get("wan_interface") != profile["wan_interface"]:
@@ -254,8 +286,10 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     except (ValueError, OSError, OverflowError, RecursionError, TypeError, KeyError):
         # A malformed or full runtime filesystem must not stop monitoring.
         print("Unable to queue incident alerts. Check RAM and notification settings.", file=sys.stderr, flush=True)
+    recorded = not initial and report.get("history", {}).get("status") == "recording"
     apply_retention(history, profile, report)
     if windows is not None:
+        windows.prepare(history, profile, initial=initial, now=report["ts"], recorded=recorded)
         report["windows"] = windows.update(report["sample"], initial=initial)
     report["profile"] = profile
     report["port_hosts"] = port_hostnames(router.NETWORK, profile["monitored_interfaces"])
@@ -267,7 +301,7 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
         try:
             router.private_dir(charts)
             run_child(["ucode", scripts / "rollup.uc", str(history) + "/",
-                       str(charts) + "/", json.dumps(profile)],
+                       str(charts) + "/", json.dumps(profile), str(report["ts"])],
                       lock_fd, timeout=120)
         except ERRORS as exc:
             print(f"Could not refresh history charts: {exc}", file=sys.stderr, flush=True)
@@ -275,8 +309,7 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
 
 def loop(profile, scripts, identity, traffic=None, sender=None):
     retry = 2
-    next_chart = 0
-    windows = LiveWindows()
+    windows = WorkerWindows()
     initial = True
     while not STOP.is_set():
         start = time.monotonic()
@@ -300,12 +333,10 @@ def loop(profile, scripts, identity, traffic=None, sender=None):
             else:
                 retry = 2
                 try:
-                    refresh = start >= next_chart
-                    sample(profile, scripts, fd, refresh, windows, initial)
+                    # A loss just observed on a card must also reach its chart.
+                    sample(profile, scripts, fd, True, windows, initial)
                     delay = 0 if initial else max(0, 60 - (time.monotonic() - start))
                     initial = False
-                    if refresh:
-                        next_chart = start + 120
                 except ERRORS as exc:
                     router.service_status("error", f"Diagnostics update failed: {exc} Retrying.")
                     print(str(exc), file=sys.stderr, flush=True)

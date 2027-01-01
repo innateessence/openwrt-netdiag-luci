@@ -226,6 +226,11 @@ def _expire_metrics(line, cutoffs):
                             if key in probe:
                                 del probe[key]
                                 changed = True
+            for probe in probes.values():
+                if (isinstance(probe, dict) and "rtt_samples" in probe and
+                        "avg_ms" not in probe and "jitter_ms" not in probe):
+                    del probe["rtt_samples"]
+                    changed = True
         if changed:
             return json.dumps(sample, separators=(",", ":"), allow_nan=False).encode() + b"\n"
     except (ValueError, RecursionError):

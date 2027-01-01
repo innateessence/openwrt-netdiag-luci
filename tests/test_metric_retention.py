@@ -19,7 +19,7 @@ NOW = int(datetime(2027, 1, 5, 12, tzinfo=timezone.utc).timestamp())
 def sample(ts):
     """A minute of dual-stack probes with unrelated measurements and events."""
     probes = {
-        name: dict(sent=60, received=59, avg_ms=8 + i, jitter_ms=0.3, loss_pct=1.67)
+        name: dict(sent=60, received=59, avg_ms=8 + i, jitter_ms=0.3, loss_pct=1.67, rtt_samples=59)
         for i, name in enumerate(("cf", "google", "ap", "cf6", "google6", "ap6"))
     }
     dns = {
@@ -64,7 +64,7 @@ class MetricRetentionTests(unittest.TestCase):
                     if age >= 1:
                         del probe["avg_ms"]
                     if age >= 2:
-                        del probe["jitter_ms"]
+                        del probe["jitter_ms"], probe["rtt_samples"]
                     if age >= 3:
                         for key in ("loss_pct", "sent", "received"):
                             del probe[key]

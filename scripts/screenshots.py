@@ -41,8 +41,8 @@ status=dict(schema=1,port_hosts=hosts,host='demo-router',ts=now,seq=2,active={},
     dict(seq=2,ts=now-1500,since=now-1600,key='lan_link',action='recovered',message='LAN uplink recovered')],
     latest_speedtest=dict(local_time='Demo result',ok=True,idle_ms=4.45,jitter_ms=.2,loss_pct=0,download_mbps=4899,upload_mbps=4590,down_added_ms=.8,up_added_ms=.2),sample=sample)
 windows=LiveWindows()
-for _ in range(5):
-    status['windows']=windows.update(sample)
+for age in range(4, -1, -1):
+    status['windows']=windows.update(dict(sample, ts=now-age*60))
 charts={}
 for k,step,slots in [('hour',60,60),('day',300,288),('week',3600,168),('month',10800,240)]:
     start=now//step*step-step*(slots-1)
@@ -52,7 +52,8 @@ for k,step,slots in [('hour',60,60),('day',300,288),('week',3600,168),('month',1
         spike=max(0,1-abs(i-110)/10)*3
         metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,20,10,12,102,20,44,37,3.2,1.71,5.8,7.5]
         n=step//60
-        rows.append([start+i*step,n,0,0,*metrics,.3,.4,0,0,21,11,13,0,0,n,n,n,.46,.08,0,n])
+        rows.append([start+i*step,n,0,0,*metrics,.3,.4,0,0,21,11,13,0,0,n,n,n,.46,.08,0,n,
+                     [60*n, 60*n]*6, [n]*11])
     charts[k]=dict(version=3,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
 charts['hour']['ports'] = {
     name: [[row[0], data['rx_mbps'], data['tx_mbps'], 0,0,0,0,0,0,0,data['mbps']]

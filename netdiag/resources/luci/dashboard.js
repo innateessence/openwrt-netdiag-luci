@@ -378,6 +378,19 @@ function measuredProbe(probe) {
 }
 const percent=x=>val(x,2,'%');
 const fraction=(n,total)=>val(n,0)+' / '+val(total,0);
+const probeNames={cf:'Cloudflare',google:'Google',ap:'Access point · LAN',ap6:'Access point · LAN',cf6:'Cloudflare',google6:'Google'};
+
+// The one-hour row can represent 7,200 WAN attempts. Even one missing
+// reply should remain visible on longer ranges with millions of attempts.
+function lossNumber(n) {
+ if(!Number.isFinite(n))return '—';
+ if(n>0&&n<0.001)return '<0.001';
+ if(n>99.999&&n<100)return '>99.999';
+ return val(n,n<0.1||n>99.9?3:2);
+}
+function lossFraction(sent,received) {
+ return sent>0?100*(sent-received)/sent:null;
+}
 function recentPings(sample,keys) {
  // Interleave the last five outcomes of each parallel target, by sequence.
  const pair=keys.map(key=>sample.probes?.[key]?.last_replies);
@@ -417,19 +430,18 @@ function summarize(s,window,ipv6) {
  });
  return {keys,pair,complete,sent,received,queried,success,domains,probes:data.probes,
   latency:weighted('avg_ms',0),jitter:weighted('jitter_ms',1),
-  loss:complete?100*(sent-received)/sent:null};
+  loss:complete?lossFraction(sent,received):null};
 }
 function reachability(s,stats,ipv6) {
- const names={cf:'Cloudflare',google:'Google',ap:'Access point · LAN',ap6:'Access point · LAN',cf6:'Cloudflare',google6:'Google'};
  const keys=[...stats.keys];
  if(!ipv6&&cfg.access_point_ipv4)keys.push('ap');
  if(ipv6&&cfg.access_point_ipv6)keys.push('ap6');
  const rows=keys.map(k=>{
   const p=stats.probes?.[k];
-  const name=sp('rowx',dot(!measuredProbe(p)?'var(--muted)':!p.received?'var(--red)':p.loss_pct?'var(--amber)':'var(--green)'),names[k]);
+  const name=sp('rowx',dot(!measuredProbe(p)?'var(--muted)':!p.received?'var(--red)':p.received<p.sent?'var(--amber)':'var(--green)'),probeNames[k]);
   const target=k==='ap'||k==='ap6'?div('',name,sp('ap-address',ipv6?cfg.access_point_ipv6:cfg.access_point_ipv4)):name;
   if(!measuredProbe(p))return [target,'Unavailable','—','—','—'];
-  return [target,fraction(p.received,p.sent),ms(p.avg_ms),ms(p.jitter_ms),percent(p.loss_pct)];
+  return [target,fraction(p.received,p.sent),ms(p.avg_ms),ms(p.jitter_ms),lossNumber(lossFraction(p.sent,p.received))+'%'];
  });
  const dns=stats.domains.map(({name,record,total,passed})=>{
   const unavailable=record?.nodata?'No AAAA record':'Unavailable';
@@ -472,6 +484,32 @@ function speedPanel(t,busy) {
    div('listx foot',row('Idle latency',el('strong','',ms(t.idle_ms))),row('Added latency ↓ / ↑',el('strong','',delta(t.down_added_ms)+' / '+delta(t.up_added_ms)))));
  return box;
 }
+function incidentTarget(item,now) {
+ // Match the chart's UTC bucket edges. A timestamp with no corresponding
+ // measurement (RAM, disk, speed test, retired port) is plain text.
+ const {key,since}=item;
+ if(typeof key!=='string'||!Number.isFinite(since)||since>now)return null;
+ const within=(step,slots)=>Math.floor(now/step)-Math.floor(since/step)<slots;
+ const hourly=native&&within(60,60);
+ const port=key.match(/^(.+)_(link|errors|drops|flaps)$/);
+ if(port){
+  if(!hourly||!cfg.monitored_interfaces.includes(port[1]))return null;
+  const fault=/\b(?:CRC(?: Errors)?|missed(?: RX)?)\s+[1-9]\d*\b/i.test(item.message);
+  const metric={link:'Link',errors:fault?'Faults':'Errors',drops:'Drops',flaps:'Faults'}[port[2]];
+  return {port:port[1],metric,since};
+ }
+ const metrics={ap:'Loss',ap6:'Loss',wan_v4:'Loss',wan_v6:'Loss',wan_route:'Loss',
+  loss:'Loss',latency:'Latency',jitter:'Jitter',dns:'DNS',slow_dns:'DNS',
+  cpu:'Temperature',nvme:'Temperature',cpu_load:'Utilization',conntrack:'Utilization'};
+ if(!Object.hasOwn(metrics,key)||!within(10800,240))return null;
+ if(key==='ap'||key==='ap6'){
+  const address=key==='ap6'?cfg.access_point_ipv6:cfg.access_point_ipv4;
+  if(!address||item.ap_id!==address||item.lan_bridge!==cfg.lan_bridge)return null;
+ }
+ if(item.wan_interface!=null&&item.wan_interface!==cfg.wan_interface)return null;
+ const range=hourly?'hour':within(300,288)?'day':within(3600,168)?'week':'month';
+ return {metric:metrics[key],range,since,v6:key==='ap6'||key==='wan_v6'};
+}
 function events(r,inspect) {
  // Keep the original message and onset when the matching open has rolled out
  // of the bounded journal. A missing active flag alone never proves recovery.
@@ -479,7 +517,8 @@ function events(r,inspect) {
  for(const event of r.events){
   const since=event.since??event.ts;
   const id=event.key+'@'+since;
-  const item=grouped.get(id)||{key:event.key,since,message:event.message};
+  const item=grouped.get(id)||{key:event.key,since,message:event.message,
+   ap_id:event.ap_id,lan_bridge:event.lan_bridge,wan_interface:event.wan_interface};
   if(event.action==='recovered')item.until=event.ts;
   grouped.set(id,item);
  }
@@ -489,11 +528,11 @@ function events(r,inspect) {
  const log=[...grouped.values()].sort((a,b)=>(b.until??b.since)-(a.until??a.since));
  const rows=log.map(item=>{
   const when=stamp(item.since,true);
-  const age=Date.now()/1000-item.since;
+  const target=incidentTarget(item,r.ts);
   const duration=item.until!=null?item.until-item.since:item.active?r.ts-item.since:null;
   const elapsed=duration>=0&&duration!=null?' · '+(duration<60?duration+'s':ago(duration)):'';
   const state=item.until!=null?tag('Recovered','ok'):item.active?tag('Active','warn'):tag('Opened','');
-  const jump=age>=0&&age<30*86400?button('event-time',when,()=>inspect(item)):sp('caption',when);
+  const jump=target?button('event-time',when,()=>inspect(target)):sp('caption',when);
   jump.title='Started '+stamp(item.since,true)+(item.until!=null?' · Ended '+stamp(item.until,true):'');
   return div('event',state,sp('msg',incidentText(item.message)+elapsed),jump);
  });
@@ -513,13 +552,73 @@ function chartColumn(metricName,start,ipv6,i){
  const ap6={Latency:36,Jitter:37,Loss:38}[metricName];
  return ipv6&&i===2&&ap6?ap6:start+i;
 }
+
+// Native rollups append per-family sent/reply pairs and the number of
+// measurements for each metric. Retention can expire one metric at a time.
+const sampleColumns={Latency:0,Jitter:1,Loss:2,DNS:3,Traffic:8,Temperature:9,Utilization:10};
+function sampleCount(r,metricName,ipv6) {
+ const index=sampleColumns[metricName];
+ if(index==null)return r[1]; // Per-port inspector.
+ const count=r[41]?.[index+(ipv6&&index<4?4:0)];
+ if(Number.isInteger(count)&&count>=0)return count;
+ // An older chart can prove whether a bucket has a value, not how many
+ // of its batches contributed. Count populated buckets in this case.
+ const [,start,...names]=chartSpec(metricName,ipv6);
+ return Number(names.some((_,i)=>Number.isFinite(r[chartColumn(metricName,start,ipv6,i)])));
+}
+function sampleLabel(n,buckets) {
+ return val(n,0)+(buckets?' bucket':' sample')+(n===1?'':'s');
+}
+function chartPackets(r,ipv6,target) {
+ const i=(ipv6?6:0)+2*target;
+ const pair={sent:r[40]?.[i],received:r[40]?.[i+1]};
+ return measuredProbe(pair)?pair:null;
+}
+function chartValue(r,metricName,ipv6,i,column) {
+ if(metricName==='Loss'&&Array.isArray(r[40])){
+  const pair=chartPackets(r,ipv6,i);
+  return pair?lossFraction(pair.sent,pair.received):null;
+ }
+ return r[column];
+}
+function lossSummary(history,ipv6) {
+ const rows=[];
+ let wanSent=0,wanReceived=0;
+ const partial=history.rows.some(r=>!!chartPackets(r,ipv6,0)!==!!chartPackets(r,ipv6,1)||
+  (sampleCount(r,'Loss',ipv6)>r[ipv6?33:39]));
+ function add(label,sent,received,color){
+  const target=color?sp('rowx',dot(color),label):el('strong','',label);
+  const lost=sent-received;
+  rows.push([target,sent?fraction(received,sent):'—',
+   sent?sp(lost?'counter-warning':'',val(lost,0)):'—',
+   sent?lossNumber(lossFraction(sent,received))+'%':'—']);
+ }
+ const targets=['Cloudflare','Google'];
+ if(ipv6?cfg.access_point_ipv6:cfg.access_point_ipv4)targets.push('AP · LAN');
+ for(const [i,label] of targets.entries()){
+  let sent=0,received=0;
+  for(const r of history.rows){
+   const pair=chartPackets(r,ipv6,i);
+   if(pair){sent+=pair.sent;received+=pair.received;}
+  }
+  add(label,sent,received,colors[i]);
+  if(i<2){wanSent+=sent;wanReceived+=received;}
+  if(i===1){
+   const label=partial&&wanSent?['WAN total',sp('partial-count','Partial')]:'WAN total';
+   add(label,wanSent,wanReceived);
+  }
+ }
+ const summary=table(['Target','Replies / sent','Lost','Loss'],rows,'loss-summary');
+ summary.children[0].setAttribute('aria-label',(ipv6?'IPv6':'IPv4')+' packet loss for the selected chart range');
+ return summary;
+}
 function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricName,ipv6)) {
  const [defaultUnit,start,...labels]=spec;
  const traffic=defaultUnit==='Mb/s', unit=traffic?chartUnit(h,start):defaultUnit;
  const family=ipv6Charts[metricName]?(ipv6?' IPv6':' IPv4'):'';
  // New AP6 columns are appended to keep existing IPv6 offsets unchanged.
  const indices=labels.map((_,i)=>chartColumn(metricName,start,ipv6,i));
- const value=(r,i)=>traffic?rate(r[start+i],unit):r[indices[i]];
+ const value=(r,i)=>traffic?rate(r[start+i],unit):chartValue(r,metricName,ipv6,i,indices[i]);
  node.onpointermove=node.onpointerdown=node.onpointerleave=node.onblur=node.onkeydown=null;
  const all=labels.map((_,i)=>i).filter(i=>!hidden.has(i));
  const rows=h.rows, count=h.slots;
@@ -531,11 +630,12 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const W=Math.floor(node.getBoundingClientRect().width)||820,H=W<460?190:208;
  const left=W<460?49:55, right=W-9, top=12, bottom=H-30;
  const maximum=Math.max(...vals);
- const scale=4*ticks((traffic&&maximum>0?maximum:Math.max(maximum,1))/4);
+ const loss=metricName==='Loss';
+ const scale=4*ticks(((traffic||loss)&&maximum>0?maximum:Math.max(maximum,1))/4);
  const x=i=>left+i/(count-1)*(right-left), y=v=>bottom-v/scale*(bottom-top);
  const g=svg('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':metricName+family+' bucket means in '+unit});
  const label=v=>v>=1e6?val(v/1e6,2)+'M':v>=1000?val(v/1000,2)+'k':
-  traffic&&v>0&&v<0.001?Number(v.toPrecision(3)).toExponential():val(v,traffic?5:2);
+  (traffic||loss)&&v>0&&v<0.001?Number(v.toPrecision(3)).toExponential():val(v,traffic||loss?5:2);
  for(let i=0;i<=4;i++){
    const v=i/4*scale;
    g.append(svg('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'var(--line)','stroke-dasharray':i?'3 4':'0'}),
@@ -569,13 +669,15 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    pos=Math.max(0,Math.min(count-1,i)); const xx=x(pos),r=timed.get(pos);
    mark.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)','stroke-dasharray':'3 3'}));
    tip.replaceChildren(cap(stamp(h.start+pos*h.step,true)));
-   if(!r)tip.append('No sample');
+   const samples=r?sampleCount(r,metricName,ipv6):0;
+   if(!samples)tip.append('No sample');
    else for(const i of all) {
      const v=value(r,i);
      if(Number.isFinite(v))mark.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:colors[i]}));
-     tip.append(row(sp('rowx',dot(colors[i]),labels[i]),el('strong','',traffic?speedLabel(r[start+i]):val(v,2,' '+unit))));
+     const text=traffic?speedLabel(r[start+i]):loss&&Number.isFinite(v)?lossNumber(v)+' %':val(v,2,' '+unit);
+     tip.append(row(sp('rowx',dot(colors[i]),labels[i]),el('strong','',text)));
    }
-   if(r)tip.append(cap(r[1]+' sample'+(r[1]===1?'':'s')));
+   if(samples)tip.append(cap(sampleLabel(samples,sampleColumns[metricName]!=null&&!Array.isArray(r[41]))));
    tip.hidden=false;
    tip.style.left=Math.max(0,Math.min(W-tip.offsetWidth,xx>W/2?xx-tip.offsetWidth-12:xx+12))+'px';
  }
@@ -594,6 +696,22 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  };
  return index=>index==null?hide():show(index);
 }
+
+// Status arrives just before the corresponding chart. Keep the jump queued
+// through automatic refresh until the history covers the incident.
+function locateIncident(h,when,move,explain) {
+ if(when==null)return null;
+ const index=Math.floor((when-h.start)/h.step);
+ if(when>h.at||index>=h.slots){
+  explain('Waiting for the incident reading to reach history.');
+  return when;
+ }
+ if(index<0)explain('Incident started before the available history.');
+ else if(!move||!h.rows.some(r=>r[0]===h.start+index*h.step))
+  explain('No saved measurement at the incident time.');
+ else move(index);
+ return null;
+}
 function inspector(onSelect) {
  const modes={
   Traffic:['Mb/s',2,'Download','Upload'],
@@ -602,7 +720,7 @@ function inspector(onSelect) {
   Faults:['count',8,'CRC Errors','Missed RX','Carrier Δ'],
   Link:['Mb/s',11,'Negotiated speed']
  };
- let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null;
+ let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null,pendingAt=null;
  const heading=title(''),tabs=div('tabsx'),summary=cap(),legend=div('legend'),plot=div('plot port-plot');
  const close=button('close-inspector','Close',()=>choose(null));
  const panel=div('panel inset section',row(heading,close),tabs,row(legend,summary),plot);
@@ -615,9 +733,11 @@ function inspector(onSelect) {
   legend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(colors[i]),name)));
   summary.textContent=history.slots+' min · '+(unit==='count'?'Changes per minute':chartUnit(history,start));
   cursor=draw(plot,history,selected+' '+mode,new Set(),false,null,modes[mode]);
+  pendingAt=locateIncident(history,pendingAt,cursor,text=>{summary.textContent=text;});
  }
  for(const key of Object.keys(modes)){
   tabs.append(button('',key,()=>{
+   pendingAt=null;
    mode=key;
    for(const node of tabs.children)node.setAttribute('aria-pressed',String(node.textContent===mode));
    paint();
@@ -637,7 +757,7 @@ function inspector(onSelect) {
     const rates=selected===cfg.wan_interface?[rx,tx]:[tx,rx];
     return [ts,1,...rates,...counters];
    });
-   history={step:60,slots:Math.max(2,slots),start:slots===1?start-60:start,rows};
+   history={step:60,slots:Math.max(2,slots),start:slots===1?start-60:start,rows,at:hour.at};
    payload=raw;
    paint();
   }catch(err){
@@ -651,6 +771,7 @@ function inspector(onSelect) {
  }
  async function choose(port,metric,at){
   selected=port===selected&&!metric?null:port;
+  pendingAt=at??null;
   onSelect(selected);
   revision++;
   panel.hidden=!selected;
@@ -667,13 +788,9 @@ function inspector(onSelect) {
   legend.replaceChildren();
   panel.scrollIntoView?.({block:'nearest'});
   await load();
-  if(history&&port===selected&&metric===mode&&Number.isFinite(at)){
-   const index=Math.floor((at-history.start)/history.step);
-   if(index>=0&&index<history.slots)cursor?.(index);
-   else summary.textContent='Incident started outside the available interface history.';
-  }
  }
- return {panel,choose,load,paint,get selected(){return selected;}};
+ return {panel,choose,load,paint,get selected(){return selected;},
+  get pending(){return !!selected&&pendingAt!=null;}};
 }
 function validProfile(profile) {
  const validName=name=>typeof name==='string'&&name===name.trim()&&/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(name);
@@ -771,9 +888,15 @@ function readingWarnings(sample,wan,lan) {
  if(cfg.access_point_ipv4)keys.push('ap');
  if(cfg.access_point_ipv6)keys.push('ap6');
  if(sample.route6)keys.push('cf6','google6');
- const results=keys.map(key=>sample.probes?.[key]);
- if(results.some(result=>!measuredProbe(result)))warnings.push('Probe results incomplete');
- if(results.some(result=>measuredProbe(result)&&result.received<result.sent))warnings.push('Packet loss measured');
+ const missing=[],losses=[];
+ for(const key of keys){
+  const result=sample.probes?.[key];
+  const target=(key.startsWith('ap')?'AP':probeNames[key])+(key.endsWith('6')?' IPv6':' IPv4');
+  if(!measuredProbe(result))missing.push(target);
+  else if(result.received<result.sent)losses.push(target);
+ }
+ if(missing.length)warnings.push('Probe results incomplete for '+missing.join(', '));
+ if(losses.length)warnings.push('Packet loss on '+losses.join(', '));
  const keysDNS=['openwrt','google','cloudflare'];
  for(const [group,type] of [[sample.dns,'A'],[sample.dns6,'AAAA']]) {
   if(!group&&type==='AAAA')continue; // Earlier reports contained only A checks.
@@ -797,6 +920,7 @@ return view.extend({
   styles.rel='stylesheet';
   styles.href=L.resource('view/status/@ND_STYLESHEET@')+'?v=@ND_CSS_REVISION@';
   let current=null,history=null,chartPayload=null,period='day',mode='Latency',busy=false,missed=false,requestID=0;
+  let checkedAt=null,checkedSample=null,pendingAt=null,chartRetry=5000;
   let configuration=initialConfig,profileKey='',service=null;
   let hidden=new Set(), lastKey='', chartError=false;
   let previousCounters=null, live=null, portPanel=null;
@@ -844,7 +968,7 @@ return view.extend({
   const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),div('split-refresh',refresh,selectInterval));
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
-  const tabs=div('tabsx'),ranges=div('segments'),legend=div('legend'),plot=div('plot'),note=div(''),units=sp('caption');
+  const tabs=div('tabsx'),ranges=div('segments'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
   ranges.setAttribute('role','group');ranges.setAttribute('aria-label','Chart range');
   plot.tabIndex=0;
   plot.setAttribute('aria-label','Historical chart. Use the arrow keys to inspect readings.');
@@ -853,6 +977,7 @@ return view.extend({
   windows.setAttribute('role','group');windows.setAttribute('aria-label','Rolling window');
   for(const version of [4,6]){
     protocols.append(button('','IPv'+version,()=>{
+      pendingAt=null;
       ipv6=version===6;
       remember('protocol',String(version));
       lastKey='';hidden.clear();sync();controls();
@@ -875,8 +1000,9 @@ return view.extend({
     controls();
   });
   const compareControl=el('label','rowx compare-control',sp('caption','Compare'),compare);
+  const totals=div('chart-totals');
   const main=div('panel section inset',row(title('Performance'),ranges),tabs,row(legend,units),plot,comparison,
-    row(note,compareControl));
+    div('chart-footer',totals,note,compareControl));
   root.append(styles,top,alertbox,measurements,tiles,main,detail);
   function scrub(position){
     for(const move of cursors)move?.(position);
@@ -918,48 +1044,68 @@ return view.extend({
       return b;
     }));
     const step=history?.step||{quarter:60,hour:60,day:300,week:3600,month:10800}[period];
-    units.textContent=scope+(step<3600?step/60+' min':step/3600+' hr')+' mean · '+unit;
+    units.textContent=scope+(step<3600?step/60+' min':step/3600+' hr')+(mode==='Loss'?' loss':' mean')+' · '+unit;
     chartNote();
     paint();
   }
   function chartNote() {
     note.replaceChildren();
+    totals.replaceChildren();
     if(history){
       const family=ipv6?'IPv6':'IPv4';
       const sum=i=>history.rows.reduce((n,r)=>n+(r[i]||0),0);
-      const total=sum(1);
-      const count=mode==='DNS'?sum(ipv6?34:35):ipv6?sum(33):(history.probes4??total);
+      const total=history.rows.reduce((n,r)=>n+sampleCount(r,mode,ipv6),0);
+      const buckets=history.rows.some(r=>!Array.isArray(r[41]));
+      const packets=mode==='Loss'&&history.rows.length&&history.rows.every(r=>Array.isArray(r[40]));
+      if(packets&&total)totals.append(lossSummary(history,ipv6));
+      const count=mode==='DNS'?sum(ipv6?34:35):ipv6?sum(33):(history.probes4??sum(1));
       const failures=mode==='DNS'?sum(ipv6?32:3):sum(ipv6?31:2);
       const summary=mode==='DNS'?'All three DNS targets failed':'Both '+family+' targets failed';
-      const stats=ipv6Charts[mode]&&count?cap(summary+' in '+val(failures,0)+' of '+val(count,0)+' checks'):null;
-      note.append(row(cap(el('strong','',val(total,0)),' samples · Local time'),stats));
+      const description=packets?'All WAN pings lost · ':summary+' in ';
+      const stats=ipv6Charts[mode]&&count&&total?cap(description+val(failures,0)+' of '+val(count,0)+' checks'):null;
+      note.append(div('rowx',cap(el('strong','',sampleLabel(total,buckets)),' · Local time'),stats));
       const [unit,start,...labels]=chartSpec(mode,ipv6);
       const peaks=[];
       for(const [i,label] of labels.entries()){
         if(hidden.has(i))continue;
         const index=chartColumn(mode,start,ipv6,i);
-        const values=history.rows.map(row=>row[index]).filter(Number.isFinite);
+        const values=history.rows.map(r=>chartValue(r,mode,ipv6,i,index)).filter(Number.isFinite);
         if(!values.length)continue;
         const max=Math.max(...values);
-        peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):val(max,2,' '+unit)));
+        peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):mode==='Loss'?lossNumber(max)+' %':val(max,2,' '+unit)));
       }
-      if(peaks.length)note.append(cap('Peak means · '+peaks.join(' · ')));
+      if(peaks.length)note.append(cap((mode==='Loss'?'Peak loss':'Peak means')+' · '+peaks.join(' · ')));
       const days=cfg?.metric_days?.[mode.toLowerCase()];
       if(days)note.append(cap('Saved '+mode+' history · '+days+' day'+(days===1?'':'s')+' maximum'));
       if(history.rows.length<2)note.append(cap('Collecting history. The first measurements appear at the right edge.'));
-      if(chartError || Date.now()/1000-history.at>360)note.append(div('notice','Chart updates delayed. Last summary '+stamp(history.at,true)+'.'));
+      const age=Date.now()/1000-history.at;
+      if(chartError||age>360||age< -120)note.append(div('notice','Check chart freshness. Last summary '+stamp(history.at,true)+'.'));
       if(history.history_available===false)note.append(div('notice','The history source is unavailable.'));
       if(history.skipped)note.append(cap(val(history.skipped,0)+' malformed history rows skipped.'));
       if(history.index_recovered_at)note.append(cap('Chart index rebuilt from history on '+stamp(history.index_recovered_at,true)+'.'));
     }
   }
-  async function getChart(){
+  function chartDue() {
+    // Use elapsed browser time for retries, and compare timestamps only
+    // within the router's clock. A clock correction cannot freeze refresh.
+    const elapsed=Date.now()-checkedAt;
+    if(checkedAt==null||elapsed<0||elapsed>=60000||checkedSample!==current?.ts)return true;
+    const waiting=!history||chartError||pendingAt!=null||ports.pending||current?.ts>history.at||current?.ts<history.at-120;
+    return waiting&&elapsed>=chartRetry;
+  }
+  function focusIncident(){
+    if(history)pendingAt=locateIncident(history,pendingAt,cursors[0]?scrub:null,text=>note.append(cap(text)));
+  }
+  async function getChart(retry=false){
     const id=++requestID, key=period;
+    chartRetry=retry?Math.min(60000,chartRetry*2):5000;
+    checkedAt=Date.now();
+    checkedSample=current?.ts;
     try {
       const payload=await fs.read(files[key==='quarter'?'hour':key]);
       if(id!==requestID)return;
       // Refresh notices without replacing focused controls or an active tooltip.
-      if(history&&payload===chartPayload){chartError=false;chartNote();return;}
+      if(history&&payload===chartPayload){chartError=false;chartNote();focusIncident();return;}
       const obj=JSON.parse(payload);
       if(![2,3].includes(obj.version)||!Array.isArray(obj.rows)||!obj.slots||!obj.step)throw Error();
       if(native&&!sameProfile(cfg,obj.profile)){history=chartPayload=null;chartError='profile';}
@@ -978,47 +1124,36 @@ return view.extend({
       if(history){chartNote();return;}
     }
     controls();
+    focusIncident();
   }
-  async function inspectIncident(item){
-    const age=Math.max(0,Date.now()/1000-item.since);
-    const next=native&&age<3540?'hour':age<86100?'day':age<601200?'week':'month';
-    const key=item.key||'';
-    const port=key.match(/^(.+)_(link|errors|drops|flaps)$/);
-    if(native&&age<3540&&port&&cfg.monitored_interfaces.includes(port[1])){
-      const metric={link:'Link',errors:'Errors',drops:'Drops',flaps:'Faults'}[port[2]];
-      return ports.choose(port[1],metric,item.since);
-    }
-    if(['ap','ap6','wan_v4','wan_v6','wan_route','latency','jitter','loss','dns','slow_dns'].includes(key)){
-      ipv6=key==='ap6'||key==='wan_v6';
+  async function inspectIncident({port,metric,since,range,v6}){
+    pendingAt=null;
+    if(port)return ports.choose(port,metric,since);
+    if(ipv6Charts[metric]){
+      ipv6=v6;
       lastKey='';
       sync();
     }
-    mode=key.includes('dns')?'DNS':key==='jitter'?'Jitter':key==='latency'?'Latency':
-      ['ap','ap6','wan_v4','wan_v6','wan_route','loss'].includes(key)?'Loss':
-      ['cpu','nvme'].includes(key)?'Temperature':['cpu_load','conntrack','memory'].includes(key)?'Utilization':'Traffic';
+    mode=metric;
+    pendingAt=since;
     hidden.clear();
-    if(period!==next){
-      period=next;
+    if(period!==range){
+      period=range;
       history=chartPayload=null;
       chartError=false;
     }
     controls();
     main.scrollIntoView?.({block:'start'});
     await getChart();
-    if(history&&period===next){
-      const index=Math.floor((item.since-history.start)/history.step);
-      if(index>=0&&index<history.slots)scrub(index);
-      else note.append(cap('Incident started outside the available chart range.'));
-    }
   }
   for(const [id,label] of Object.entries(periods)) {
     const b=button('',label,()=>{
-      if(period!==id){period=id;history=chartPayload=null;chartError=false;controls();return getChart();}
+      if(period!==id){pendingAt=null;period=id;history=chartPayload=null;chartError=false;controls();return getChart();}
     },id===period);
     b.dataset.id=id;ranges.append(b);
   }
   for(const m in charts) tabs.append(button('',m,()=>{
-    if(mode!==m){mode=m;hidden.clear();controls();}
+    if(mode!==m){pendingAt=null;mode=m;hidden.clear();controls();}
   },mode===m));
   const historyWarnings={
    storage_full:'History writes are paused because available storage is low. Live monitoring continues.',
@@ -1094,11 +1229,14 @@ return view.extend({
     const age=Date.now()/1000-r.ts,stale=age>180||age< -120;
     const active=Object.values(r.active),s=r.sample,wan=s.ports[cfg.wan_interface],ap=s.ports[cfg.lan_uplink];
     const warnings=readingWarnings(s,wan,ap);
+    const selected=r.windows?.[minutes], measured=selected?.coverage?.[ipv6?'6':'4'];
+    const partialCoverage=measured&&Object.values(measured).some(n=>n<selected.minutes);
     if(collectorReady) {
       if(missed)label('Refresh failed');
       else if(stale)label('Stale data');
       else if(active.length)label(active.length+' active incident'+(active.length>1?'s':''),'failed');
       else if(warnings.length)label('Degraded readings');
+      else if(partialCoverage)label('Partial coverage');
       else label('Operational','ok');
     }
     if(missed)notice('Refresh failed. Showing the last successful report.');
@@ -1111,7 +1249,6 @@ return view.extend({
     // Live counters are timestamped independently. A stopped collector or a
     // frozen counter stream will still clear the fast rates.
     const currentRates=collectorReady?live:null;
-    const selected=r.windows?.[minutes];
     const family=ipv6?'IPv6':'IPv4';
     coverage.textContent=!native?'Latest sample':!selected||!selected.minutes?'First reading · Building averages':
       selected.minutes<minutes?selected.minutes+' of '+minutes+' min collected':'Last '+minutes+' min';
@@ -1125,20 +1262,25 @@ return view.extend({
     const stats=summarize(s,selected,ipv6);
     const {latency,jitter,loss,sent,received,queried,success,complete}=stats;
     const partial=ipv6&&!s.route6?'No IPv6 WAN route':family+' probe results incomplete';
+    const replies=complete?[val(received,0)+' of '+val(sent,0)+' WAN replies ',sp('lost-count','· '+val(sent-received,0)+' lost')]:partial;
     const meanTile=(name,value,description)=>tile(name,'pulse',val(value,2),value==null?'':'ms',description);
     tiles.className='tiles';
     tiles.replaceChildren(
      meanTile('WAN latency',latency,complete?family+' · Mean round trip':partial),
      meanTile('Jitter',jitter,family+' · Mean variation'),
-     tile('Packet loss','loss',val(loss,2),complete?'%':'',complete?received+' of '+sent+' WAN replies':partial,true),
+     tile('Packet loss','loss',lossNumber(loss),complete?'%':'',replies,true),
      tile('DNS success','net',queried?val(100*success/queried,2):'—',queried?'%':'',
-          queried?success+' of '+queried+' lookups · '+(ipv6?'AAAA':'A'):'No measured lookups',true));
+          queried?val(success,0)+' of '+val(queried,0)+' lookups · '+(ipv6?'AAAA':'A'):'No measured lookups',true));
     for(const [i,metric] of ['Latency','Jitter','Loss','DNS'].entries()){
       const card=tiles.children[i];
+      const covered=measured?.[metric.toLowerCase()];
+      if(Number.isInteger(covered)&&covered<selected.minutes)
+        card.append(div('coverage-gap',covered+' of '+minutes+' min complete'));
       card.setAttribute('role','button');
       card.tabIndex=0;
       card.title='Show '+metric+' history';
       const select=()=>{
+        pendingAt=null;
         mode=metric;
         hidden.clear();
         controls();
@@ -1205,6 +1347,7 @@ return view.extend({
         selectUnit.children[0].children[0].textContent='Auto · '+(cfg?.traffic_auto_base||'bits');
         hidden.clear();
         current=history=chartPayload=previousCounters=live=portPanel=null;
+        checkedAt=checkedSample=pendingAt=null;
         lastKey='';
         missed=chartError=false;
         requestID++;
@@ -1227,7 +1370,10 @@ return view.extend({
       })());
       await Promise.all(requests);
       sync();
-      if(cfg?.enabled&&(force||!history||chartError||Date.now()/1000-history.at>=120))await Promise.all([getChart(),ports.load()]);
+      if(cfg?.enabled&&(force||chartDue())){
+        const retry=!force&&checkedAt!=null&&checkedSample===current?.ts;
+        await Promise.all([getChart(retry),ports.load()]);
+      }
     } finally {busy=false;refresh.disabled=false;}
   }
   let width=0;

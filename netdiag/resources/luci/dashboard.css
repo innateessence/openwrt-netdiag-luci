@@ -110,6 +110,39 @@
 /* The window affects live probe summaries. Range buttons belong to the chart. */
 #nd .measurement-controls {margin-bottom:16px;gap:12px}
 #nd .measurement-controls > .rowx {gap:12px}
+#nd .coverage-gap {font-size:12px;font-weight:550;color:var(--amber);margin-top:4px}
+#nd .lost-count {white-space:nowrap}
+#nd .partial-count {display:block;font-size:11px;font-weight:500;color:var(--amber)}
+#nd .chart-footer {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 22px}
+#nd .chart-totals:empty {display:none}
+#nd .tiles .caption {text-wrap:balance}
+#nd .chart-totals:not(:empty) {grid-column:1/-1}
+#nd .chart-note {display:grid;gap:4px;overflow-wrap:anywhere}
+#nd .chart-note .rowx {gap:4px 14px}
+#nd .chart-note .notice {margin:4px 0 0}
+#nd .loss-summary {border:1px solid var(--line);border-radius:8px}
+#nd .loss-summary th,#nd .loss-summary td {padding:5px 9px;font-size:12px}
+#nd .loss-summary table tr>:first-child {padding-left:12px}
+#nd .loss-summary table tr>:last-child {padding-right:12px}
+#nd .loss-summary th {border:0}
+#nd .loss-summary tbody tr:nth-child(3) {font-weight:600;background:var(--soft)}
+#nd .loss-summary tbody tr:nth-child(4) {color:var(--muted)}
+@container dashboard (min-width:900px) {
+ #nd .chart-footer:has(.loss-summary) {grid-template-columns:minmax(380px,42%) minmax(0,1fr) auto}
+ #nd .chart-footer .chart-totals:not(:empty) {grid-column:auto}
+}
+@container dashboard (max-width:629px) {
+ #nd .chart-footer {grid-template-columns:minmax(0,1fr)}
+ #nd .chart-footer .compare-control {justify-self:start}
+}
+@container measurements (max-width:389px) {
+ #nd .loss-summary table tr>:is(th,td) {padding:6px 4px;font-size:11px}
+ #nd .loss-summary .rowx {gap:4px}
+ #nd .loss-summary table tr>:nth-child(2) {white-space:normal;overflow-wrap:anywhere}
+}
+@container measurements (max-width:299px) {
+ #nd .loss-summary .dot {display:none}
+}
 #nd .tiles [role=button] {cursor:pointer}
 #nd .tiles [role=button]:is(:hover,:focus-visible) {outline:2px solid var(--blue);outline-offset:1px}
 #nd .comparison-section {margin-top:14px;padding-top:16px;border-top:1px solid var(--line)}

@@ -1,5 +1,6 @@
 """Regressions found during the post-fix review."""
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -109,10 +110,59 @@ class RecoveryTests(unittest.TestCase):
                 patch.object(native, "check_device"), patch.object(worker, "run_child", side_effect=run) as child, \
                 patch.object(worker, "STOP", stop), patch.object(stop, "wait", side_effect=advance):
             worker.loop(self.profile, native.RUNTIME, identity)
-        self.assertEqual([call.args[0][0] for call in child.call_args_list], ["/bin/sh", "ucode", "/bin/sh"])
+        self.assertEqual([call.args[0][0] for call in child.call_args_list],
+                         ["/bin/sh", "ucode", "/bin/sh", "ucode"])
+        self.assertEqual(probes[0][-1], "startup")
         self.assertEqual(probes[1][-2:], ["1", "10"])
         self.assertEqual(worker.read_object(native.RUNTIME / "status.json")["windows"]["5"]["minutes"], 1)
         self.assertEqual(worker.read_object(native.RUNTIME / "service.json")["state"], "running")
+
+    def test_upgrade_recovers_last_hour_before_publishing_the_first_reading(self):
+        """Two one-packet losses in v0.4.0 history, followed by a clean restart."""
+        now = 1798819200
+        native.atomic(native.CONFIG, json.dumps(self.profile))
+        history = native.history_path(self.profile)
+        history.mkdir(mode=0o700)
+        for age in range(60):
+            timestamp = now - 60 * age
+            day = datetime.fromtimestamp(timestamp, timezone.utc).date()
+            probes = {
+                k: {"sent": 60, "received": 60 - int(age == missed)}
+                for k, missed in [("cf", 14), ("google", 53)]
+            }
+            row = dict(ts=timestamp, probes=probes, system={}, wan_interface="eth0")
+            with (history / f"{day}.jsonl").open("a") as stream:
+                stream.write(json.dumps(row) + "\n")
+
+        def collect(args, *unused, **kwargs):
+            if args[0] == "ucode":
+                self.assertEqual(args[-1], str(now))
+                return
+            self.assertEqual(args[-1], "startup")
+            probes = {key: dict(sent=5, received=5) for key in ("cf", "google")}
+            sample = dict(ts=now, wan_interface="eth0", probes=probes, startup=True)
+            report = dict(ts=now, sample=sample, history={"status": "recording"})
+            native.atomic(self.data / "status.json", json.dumps(report))
+
+        with patch.object(worker.time, "time", return_value=now), \
+                patch.object(native, "private_dir", side_effect=lambda p: p.mkdir(exist_ok=True)), \
+                patch.object(worker, "run_child", side_effect=collect):
+            worker.sample(self.profile, native.RUNTIME, 1, True, worker.WorkerWindows(), initial=True)
+        windows = worker.read_object(native.RUNTIME / "status.json")["windows"]
+        for key in ("cf", "google"):
+            self.assertEqual(windows["60"]["probes"][key]["received"], 3599)
+            self.assertEqual(windows["60"]["probes"][key]["sent"], 3600)
+            self.assertEqual(windows["5"]["probes"][key]["received"], 300)
+        self.assertEqual(windows["60"]["coverage"]["4"]["loss"], 60)
+
+    def test_window_recovery_retries_when_storage_or_clock_changes(self):
+        windows = worker.WorkerWindows()
+        with patch.object(windows, "restore") as restore, \
+                patch.object(worker.time, "monotonic", side_effect=[1, 61, 121, 181, 241, 301]):
+            for index, ts in enumerate([100, 160, 220, 280, 340, 3800]):
+                windows.prepare(None if index == 2 else self.data, self.profile,
+                                initial=index == 0, now=ts, recorded=index != 2)
+        self.assertEqual([call.args[2] for call in restore.call_args_list], [100, 280, 3800])
 
     def test_large_traffic_counters_are_lossless_after_json_round_trip(self):
         source = self.data / "net-dev"

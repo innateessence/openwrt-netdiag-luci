@@ -7,7 +7,7 @@ Open **Status → Diagnostic Dashboard** in LuCI. The **Dashboard** tab shows li
 - **Download and upload** — Green ↓ is traffic arriving from the WAN or going out to a LAN device. Blue ↑ is traffic sent to the WAN or coming in from a LAN device. Every monitored interface except the configured WAN uses the LAN convention. Port totals include local transfers. Error, missed packet, drop and carrier counters stay visible.
 - **Traffic units** — Select **Auto** and choose bits or bytes in **Settings → Display**. Each rate scales independently, with one common scale for the traffic chart. You can also lock the display to Kb/s, KB/s, Mb/s, MB/s, Gb/s or GB/s. Units are decimal. The browser remembers the display unit and refresh interval when local storage is available.
 - **IPv4 and IPv6** — Switch the live results and the Latency, Jitter, Loss and DNS charts together. DNS switches between A and AAAA records. The optional LAN access point supports either or both address families.
-- **Investigate a problem** — Select a metric tile or an incident time to open its history. Compare two metrics with a synchronized cursor. The 15-minute and 1-hour views show minute buckets. The 24-hour, 7-day and 30-day views show 5-minute, hourly and 3-hour buckets. Peaks refer to the largest bucket means. Charts refresh every two minutes.
+- **Investigate a problem** — Select a metric tile or a linked incident time to open its history. Compare two metrics with a synchronized cursor. The 15-minute and 1-hour views show minute buckets. The 24-hour, 7-day and 30-day views show 5-minute, hourly and 3-hour buckets. Charts update after each completed minute of measurements.
 - **Incident alerts** — Send openings and recoveries to [ntfy.sh](#incident-alerts) with an ordered RAM queue that retries through outages.
 - **Router health** — Inspect CPU, available RAM, root storage, connection tracking and supported temperature sensors. An optional integration reads results from an existing speed-test collector.
 
@@ -29,17 +29,19 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading from v0.1.x, v0.2.x or v0.3.x** — Install the new APK in place and reopen the dashboard. From v0.3.1 both views request a fresh stylesheet whenever its contents change. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.4.1** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+
+- The collector rebuilds recent summaries from compatible saved data. Older versions did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
 - v0.1.x profiles replace the free-space setting with 8 MiB and two days for RAM, or 30 days and no size cap for disk. v0.2.x and v0.3.x profiles keep their existing limits.
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.4.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.4.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.4.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.4.1.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -67,7 +69,11 @@ The dashboard combines LuCI host hints and DHCP names with local neighbor and br
 
 At full coverage the defaults send 120 WAN pings per minute per routed family, plus 60 LAN pings per configured access point address. DNS sends 36 local queries per minute, including both A and AAAA even on IPv4-only WANs. These measure the local resolver including cache hits. A successful response with no AAAA record is shown separately and excluded from the success rate.
 
-The collector takes a quick reading when it starts. Full minute batches then replace that initial reading in the live window. Restarting the collector resets the live window. **Last 10 pings** shows the five most recent outcomes from each WAN target for the selected family. The loss tile uses all measured attempts in the chosen window. For example, at the defaults five full minutes can include 600 WAN pings and 90 DNS queries for one family. Jitter is the mean absolute difference between consecutive reply times within each target's batch.
+After an upgrade, a settings change or a restart, the collector restores up to one hour of compatible measurements from the selected history location. A quick startup reading fills an empty window until its first scheduled result. Older releases did not mark startup readings, so their recorded attempts still count. Missing data, time corrections and retention limits can reduce coverage. Cards flag incomplete minutes for the selected protocol.
+
+The rolling window and chart range are independent. **Packet loss** combines Cloudflare and Google for the selected protocol. It divides missing replies by actual pings sent. **Loss** shows the rate per target in each time bucket, plus a **WAN total** for the chart range. The LAN access point is separate. A WAN check loses all replies only when both targets were probed and neither replied. A single missed ping out of 60 produces a 1.67% spike for that target, yet just 0.014% across an hour with 7,200 WAN pings.
+
+**Last 10 pings** shows the five most recent outcomes from each WAN target for the selected family. At the defaults five full minutes can include 600 WAN pings and 90 DNS queries for one family. Jitter is the mean absolute difference between consecutive reply times within each target's batch.
 
 ## Incident alerts
 
@@ -94,7 +100,7 @@ Choose RAM or persistent disk in **Settings**. Set either or both limits, or lea
 
 **Settings → History by measurement** lets you enter separate maximum ages in whole days for latency, jitter, packet loss and DNS. Blank fields follow the shared limits above. For example, set the shared maximum age to three months and DNS to seven days to keep longer traffic and ping history. A shared size or age limit can remove a reading sooner.
 
-History contains the startup sample and minute summaries. Individual ping outcomes and DNS replies stay out of those files. The collector checks measurement ages hourly, removing only expired fields from both families. A shorter limit can permanently delete those measurements. This leaves unrelated values in the same minute intact, subject to the shared limits. The chart shows means of retained samples in each time bucket. Incident history is separate.
+History contains scheduled minute summaries. Startup readings, individual ping outcomes and DNS replies stay out of those files. The collector checks measurement ages hourly, removing only expired fields from both families. A shorter limit can permanently delete those measurements. This leaves unrelated values in the same minute intact, subject to the shared limits. Chart sample counts include only retained measurements for the selected metric. Timing averages use the available reply or jitter-pair counts. Incident history is separate.
 
 - The size budget covers daily JSONL files. If a single reading exceeds the whole budget, the dashboard still shows it live. The collector skips that write and leaves existing history untouched. Raise or clear the size limit to resume recording larger readings.
 - Age uses UTC days, calendar months or calendar years. The collector keeps the newest timestamps even if the clock moves backward. It removes fully expired files before trimming partial days. Trimming still needs temporary room for the retained portion of a file.

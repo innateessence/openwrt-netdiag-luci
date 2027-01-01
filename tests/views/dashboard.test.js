@@ -549,7 +549,9 @@ test('partial live counter pairs preserve prior rates on other ports and keep re
   assert.deepEqual(rates(), [['80 Mb/s', '8 Mb/s'], ['—', '—']]);
 });
 
-test('identical automatic chart refreshes retain the legend buttons and active tooltip', async () => {
+test('identical automatic chart refreshes retain the legend buttons and active tooltip', async t => {
+  let now = timestamp;
+  t.mock.method(Date, 'now', () => now * 1000);
   const row = Array(36).fill(null);
   Object.assign(row, {0:timestamp, 1:1, 4:10, 5:11});
   const chart = {version:3, start:timestamp - 300, at:timestamp - 120, slots:2, step:300, rows:[row], profile};
@@ -562,6 +564,10 @@ test('identical automatic chart refreshes retain the legend buttons and active t
   plot.onkeydown({key:'End', preventDefault() {}});
   const tooltip = plot.walk().find(node => node.className === 'tip');
   const reads = view.calls.length;
+  now += 1;
+  await view.tick();
+  assert.ok(!view.calls.slice(reads).some(([, path]) => path === paths.chart));
+  now += 4;
   await view.tick();
   assert.ok(view.calls.slice(reads).some(([, path]) => path === paths.chart));
   assert.equal(legend.children[0], focused);
@@ -736,4 +742,188 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
   const withLink=await createView('dashboard-native',{...files,[paths.status]:updated}).render();
   await withLink.walk().find(n=>n.className==='event-time').listeners.click();
   assert.match(withLink.walk().find(n=>n.className==='plot port-plot').visibleText,/RX\s+3 count\s+TX\s+4 count/);
+});
+
+function measuredRow(ts, n=1) {
+  const row=Array(42).fill(null);
+  return Object.assign(row,{0:ts,1:n,2:0,3:0,4:5,5:6,10:0,11:0,26:0,27:0,
+    31:0,32:0,33:n,34:n,35:n,39:n,
+    40:Array(12).fill(n*60),41:Array(11).fill(n)});
+}
+
+test('matching hour views show the same WAN loss and exclude the LAN AP from both totals',async()=>{
+  const config={...profile,access_point_ipv4:'192.0.2.5',rolling_minutes:60};
+  const status={...report(),profile:config};
+  const pair={sent:3600,received:3599};
+  const coverage={loss:60,dns:60,latency:60,jitter:60};
+  status.windows={60:{minutes:60,coverage:{4:coverage},probes:{cf:pair,google:pair}}};
+  status.sample.probes.ap=probe();
+  const start=timestamp-3540;
+  const rows=Array.from({length:60},(_,i)=>measuredRow(start+i*60));
+  rows[6][40][3]--;
+  rows[45][40][1]--;
+  rows[45][40][5]-=4;
+  const chart={version:3,profile:config,step:60,slots:60,start,at:timestamp,rows,probes4:60};
+  const root=await createView('dashboard-native',{[paths.config]:config,
+    [paths.service]:{...running,profile:config},[paths.status]:status,
+    '/tmp/netdiag-app/charts/hour.json':chart}).render();
+  const range=key=>root.walk().find(n=>n.dataset.id===key).listeners.click();
+  const totals=()=>root.walk().find(n=>n.className==='tblwrap loss-summary');
+  await range('hour');
+  action(root,'Loss').listeners.click();
+  assert.match(root.visibleText,/Packet loss\s+0.028\s+%\s+7,198 of 7,200 WAN replies\s+· 2 lost/);
+  assert.match(totals().visibleText,/Cloudflare\s+3,599 \/ 3,600\s+1\s+0.028%/);
+  assert.match(totals().visibleText,/WAN total\s+7,198 \/ 7,200\s+2\s+0.028%/);
+  assert.match(totals().visibleText,/AP · LAN\s+3,596 \/ 3,600\s+4\s+0.11%/);
+  assert.match(root.visibleText,/All WAN pings lost · 0 of 60 checks/);
+  assert.match(root.visibleText,/Peak loss · Cloudflare 1.67 % · Google 1.67 %/);
+  await range('quarter');
+  assert.match(totals().visibleText,/WAN total\s+1,799 \/ 1,800\s+1\s+0.056%/);
+  action(root,'IPv6').listeners.click();
+  assert.match(totals().visibleText,/WAN total\s+1,800 \/ 1,800\s+0\s+0%/);
+  assert.doesNotMatch(totals().visibleText,/AP · LAN/);
+});
+
+test('loss totals distinguish tiny, unavailable, failed and expired measurements',async()=>{
+  const expired=measuredRow(timestamp-300,5);
+  expired[10]=expired[11]=null;
+  expired[39]=expired[41][2]=0;
+  expired[40].fill(0,0,6);
+  const live=measuredRow(timestamp,5);
+  live[40].splice(0,6,200000,199999,0,0,0,0);
+  live[39]=0;
+  live[41][2]=4;
+  const chart={version:3,profile,step:300,slots:2,start:timestamp-300,at:timestamp,
+    rows:[expired,live],probes4:0};
+  const root=await createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,
+    [paths.status]:report(),[paths.chart]:chart}).render();
+  action(root,'Loss').listeners.click();
+  const plot=root.walk().find(n=>n.className==='plot');
+  assert.match(root.visibleText,/4 samples\s+· Local time/);
+  assert.match(root.visibleText,/Google\s+—\s+—\s+—/);
+  assert.match(root.visibleText,/WAN total\s+Partial\s+199,999 \/ 200,000\s+1\s+<0.001%/);
+  plot.onkeydown({key:'Home',preventDefault(){}});
+  assert.match(plot.visibleText,/No sample/);
+  assert.doesNotMatch(plot.visibleText,/5 samples/);
+  plot.onkeydown({key:'End',preventDefault(){}});
+  assert.match(plot.visibleText,/Cloudflare\s+<0.001 %/);
+  assert.match(plot.visibleText,/4 samples/);
+  action(root,'Latency').listeners.click();
+  assert.match(root.visibleText,/10 samples\s+· Local time/);
+});
+
+test('coverage uses measured minutes per family and metric, warnings name the affected targets',async()=>{
+  const config={...profile,access_point_ipv4:'192.0.2.5'};
+  const status={...report(),profile:config};
+  status.sample.route6=true;
+  status.sample.probes={cf:probe(),google:probe(),cf6:probe(),google6:probe(),ap:probe()};
+  status.windows={5:{minutes:5,probes:status.sample.probes,
+    coverage:{4:{loss:1,latency:2,jitter:3,dns:4},6:{loss:5,latency:5,jitter:5,dns:5}}}};
+  const view=createView('dashboard-native',{[paths.config]:config,[paths.status]:status,
+    [paths.service]:{...running,profile:config}});
+  const root=await view.render();
+  const gaps=()=>root.walk().filter(n=>n.className==='coverage-gap').map(n=>n.textContent);
+  assert.equal(dashboardLabel(root),'Partial coverage');
+  assert.deepEqual(gaps(),[2,3,1,4].map(n=>n+' of 5 min complete'));
+  action(root,'IPv6').listeners.click();
+  assert.deepEqual(gaps(),[]);
+  assert.equal(dashboardLabel(root),'Operational');
+  action(root,'IPv4').listeners.click();
+  status.sample.probes.ap.received=3;
+  status.sample.probes.cf6.received=4;
+  status.ts++;
+  await view.tick();
+  assert.equal(dashboardLabel(root),'Degraded readings');
+  assert.match(root.visibleText,/Packet loss on AP IPv4, Cloudflare IPv6/);
+  assert.match(root.visibleText,/10 of 10 WAN replies\s+· 0 lost/);
+});
+
+test('incidents only link to relevant history and CRC events open the port fault series',async()=>{
+  const event=(key,since,message)=>({key,since,ts:since,action:'open',message});
+  const status={...report(),events:[
+    event('eth1_errors',timestamp-3660,'Old CRC Errors 4'),
+    event('eth1_errors',timestamp,'eth1 errors increasing (RX 0, CRC Errors 3, TX 0, missed 0)'),
+    event('memory',timestamp,'Low memory'),event('disk',timestamp,'Low disk'),
+    event('speedtest',timestamp,'No speed test'),event('eth5_drops',timestamp,'Former port')]};
+  const chart={version:3,profile,step:60,slots:60,start:timestamp-3540,at:timestamp,
+    rows:[measuredRow(timestamp)],ports:{eth1:[[timestamp,20,80,1,2,3,4,3,0,0,1000]]}};
+  const root=await createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,
+    [paths.status]:status,'/tmp/netdiag-app/charts/hour.json':chart}).render();
+  const jumps=root.walk().filter(n=>n.className==='event-time');
+  assert.equal(jumps.length,1);
+  await jumps[0].listeners.click();
+  assert.equal(action(root,'Faults').attributes['aria-pressed'],'true');
+  assert.match(root.walk().find(n=>n.className==='plot port-plot').visibleText,/CRC Errors\s+3 count/);
+});
+
+test('an incident newer than the chart is inspected once its sample arrives',async t=>{
+  let now=timestamp;
+  t.mock.method(Date,'now',()=>now*1000);
+  const status={...report(),events:[{key:'loss',since:timestamp,ts:timestamp,action:'open',message:'Loss'}]};
+  const chart={version:3,profile,step:60,slots:60,start:timestamp-3600,at:timestamp-60,
+    rows:[measuredRow(timestamp-60)]};
+  const view=createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,
+    [paths.status]:status,'/tmp/netdiag-app/charts/hour.json':chart});
+  const root=await view.render();
+  await root.walk().find(n=>n.className==='event-time').listeners.click();
+  assert.match(root.visibleText,/Waiting for the incident reading/);
+  const latest=measuredRow(timestamp);
+  latest[40][1]=48;
+  chart.start+=60;
+  chart.at=timestamp;
+  chart.rows.push(latest);
+  now+=5;
+  await view.tick();
+  assert.doesNotMatch(root.visibleText,/Waiting for the incident reading/);
+  assert.match(root.walk().find(n=>n.className==='plot').visibleText,/Cloudflare\s+20 %/);
+});
+
+test('future chart timestamps and browser clock corrections cannot freeze history',async t=>{
+  let now=timestamp;
+  t.mock.method(Date,'now',()=>now*1000);
+  const chart={version:3,profile,step:300,slots:2,start:timestamp-300,at:timestamp+3600,
+    rows:[measuredRow(timestamp)]};
+  const status=report();
+  const view=createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,
+    [paths.status]:status,[paths.chart]:chart});
+  const root=await view.render();
+  const reads=()=>view.calls.filter(([,path])=>path===paths.chart).length;
+  assert.match(root.visibleText,/Check chart freshness/);
+  chart.at=timestamp;
+  now+=5;
+  await view.tick();
+  assert.equal(reads(),2);
+  assert.doesNotMatch(root.visibleText,/Check chart freshness/);
+  now-=60;
+  await view.tick();
+  assert.equal(reads(),3);
+  status.ts++;
+  await view.tick();
+  assert.equal(reads(),4);
+  now+=60;
+  await view.tick();
+  assert.equal(reads(),5);
+});
+
+test('AP and WAN incident jumps respect the recorded measurement identity',async()=>{
+  const config={...profile,access_point_ipv4:'192.0.2.5',access_point_ipv6:'fe80::5'};
+  const ap={key:'ap',ts:timestamp,since:timestamp,action:'open',ap_id:'192.0.2.5',lan_bridge:'br-lan'};
+  const wan={key:'wan_v4',ts:timestamp,since:timestamp,action:'open',wan_interface:'eth0'};
+  const status={...report(),profile:config,events:[
+    {...ap,message:'Current AP'},
+    {...ap,ts:timestamp+1,action:'recovered',message:'AP restored'},
+    {...ap,since:timestamp-60,ap_id:'192.0.2.6',message:'Another AP'},
+    {...ap,since:timestamp-120,lan_bridge:'br-old',message:'Previous bridge'},
+    {...ap,since:timestamp-180,ap_id:undefined,lan_bridge:undefined,message:'Legacy AP'},
+    {...wan,message:'Current WAN'},
+    {...wan,since:timestamp-60,wan_interface:'eth2',message:'Previous WAN'}],
+    active:{ap6:{since:timestamp,ap_id:'fe80::5',lan_bridge:'br-lan',message:'Current AP6'}}};
+  const root=await createView('dashboard-native',{[paths.config]:config,[paths.status]:status,
+    [paths.service]:{...running,profile:config}}).render();
+  const events=root.walk().filter(n=>n.className==='event');
+  assert.equal(events.length,7);
+  for(const event of events){
+    const linked=event.walk().some(n=>n.className==='event-time');
+    assert.equal(linked,event.visibleText.includes('Current'),event.visibleText);
+  }
 });

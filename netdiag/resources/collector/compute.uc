@@ -93,8 +93,11 @@ let boot = text('/proc/sys/kernel/random/boot_id');
 let fresh = boot && prev.boot == boot && now - prev.ts >= 30 && now - prev.ts <= 150;
 let events = prev.events ?? [], seq = prev.seq ?? 0, active = prev.active ?? {};
 let streaks = {}, changes = [], alerts = [];
-function event(key, action, msg, started) {
-    let e = { seq: ++seq, ts: now, key, action, message: msg, since: started };
+function event(key, action) {
+    let incident = active[key];
+    let e = { seq: ++seq, ts: now, key, action, message: incident.message, since: incident.since };
+    for (let field in ['ap_id','lan_bridge','wan_interface'])
+        if (incident[field]!=null) e[field]=incident[field];
     push(events, e);
     push(alerts, e);
     if (length(events) > 40) shift(events);
@@ -106,9 +109,16 @@ function watch(key, bad, msg, limit, good) {
     streaks[key] = n;
     if (n >= limit && !active[key]) {
         active[key] = { since: now, message: msg };
-        event(key, 'open', msg, now);
+        // An incident can outlive its profile. Preserve its original target
+        // for the timeline without adding private addresses to alert text.
+        if (native && (key=='ap' || key=='ap6')) {
+            active[key].ap_id=key=='ap' ? '@ND_AP_IP@' : '@ND_AP_IPV6@';
+            active[key].lan_bridge='@ND_BRIDGE@';
+        } else if (native && index(['wan_v4','wan_v6','wan_route','latency','jitter','loss'],key)>=0)
+            active[key].wan_interface='@ND_WAN@';
+        event(key, 'open');
     } else if (n <= -(good ?? 2) && active[key]) {
-        event(key, 'recovered', active[key].message, active[key].since);
+        event(key, 'recovered');
         delete active[key];
     }
 }
@@ -135,6 +145,11 @@ function ping(name) {
         samples++;
     }
     let sent=summary ? +summary[1] : 0, received=summary ? +summary[2] : samples;
+    // A malformed summary cannot establish either a loss or a recovery.
+    if (summary && (sent>60 || received>sent || samples>received)) {
+        rttSamples[name]=0;
+        return {sent:0, received:0, loss_pct:null, avg_ms:null, jitter_ms:null};
+    }
     rttSamples[name]=samples;
     // Missing sequence information cannot reconstruct a mixed success/loss
     // pattern. In that case report the counts only, without inventing replies.
@@ -370,6 +385,15 @@ watch('speedtest',@ND_SPEEDTEST@ ? now-(lastSuccess ?? speedObservedSince)>=27*3
       'No new successful daily speed test recorded in 27 hours',2);
 let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy,
             ports, changes, probes, dns:checks, dns6:checks6, system:sys};
+if (native) {
+    // Record the scope of the LAN probes, including the bridge for
+    // link-local IPv6. A new AP must not inherit the previous one's data.
+    sample.lan_bridge='@ND_BRIDGE@';
+    sample.ap_id=@ND_AP_ENABLED@ ? '@ND_AP_IP@' : null;
+    sample.ap6_id=@ND_AP_IPV6_ENABLED@ ? '@ND_AP_IPV6@' : null;
+    sample.startup=!!fs.access(tmp+'startup');
+    for (let key, count in rttSamples) probes[key].rtt_samples=count;
+}
 if (speedNew) sample.speedtest=speed;
 if (length(alerts)) sample.events=alerts;
 // Replace an oversized current date with a suffix of complete records. Leave space
@@ -427,6 +451,9 @@ function appendHistory(data) {
         if (!space) return 'capacity_unknown';
         let reserve=(persistent ? @ND_MIN_DISK_MIB@ : 2)*mib;
         if (space.bavail*space.frsize < reserve+needed+65536) return 'storage_full';
+        // Keep a quick reading in status only. Even under a one-record cap
+        // restarting must never evict a scheduled sample for a preview.
+        if (sample.startup) return 'recording';
     } else if (persistent) {
         if (freeBytes==null) return 'capacity_unknown';
         let block=disk.frsize;
@@ -462,9 +489,11 @@ function appendHistory(data) {
     return f.close() && count==length(separator)+length(data) ? 'recording' : 'write_failed';
 }
 let historyStatus=appendHistory(sprintf('%J\n',sample));
-// Only live summaries need the last replies and precise RTT weights.
+// Individual reply outcomes are live-only. Retain timing weights natively
+// so restored summaries use the same denominators as the live collector.
 for (let key, replies in recentReplies) probes[key].last_replies=replies;
-for (let key, count in rttSamples) probes[key].rtt_samples=count;
+if (!native)
+    for (let key, count in rttSamples) probes[key].rtt_samples=count;
 let report={schema:1,host:'@ND_HOST@',ts:now,seq,active,events,latest_speedtest:speed,sample,
             history:{mode:persistent ? 'disk' : 'ram',status:historyStatus},state_recovered_at:recoveredAt};
 let state={ts:now,boot,running,totals,ports,seq,events,active,streaks,v6seen,speed,lastSuccess,
