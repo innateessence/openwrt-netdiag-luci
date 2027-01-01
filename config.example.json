@@ -1,0 +1,17 @@
+{
+  "target": "root@192.168.1.1",
+  "hostname": "OpenWrt",
+  "architecture": "x86_64",
+  "root_device": "sda2",
+  "root_filesystem": "ext4",
+  "wan_interface": "eth0",
+  "lan_bridge": "br-lan",
+  "lan_uplink": "eth1",
+  "monitored_interfaces": ["eth0", "eth1"],
+  "wan_expected_mbps": 1000,
+  "lan_expected_mbps": 1000,
+  "access_point_ipv4": null,
+  "min_free_mib": 4096,
+  "nvme_controller": "",
+  "speedtest_enabled": false
+}
