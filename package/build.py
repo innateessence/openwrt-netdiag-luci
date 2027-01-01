@@ -38,6 +38,7 @@ def native_view():
 
 def stage(dest):
     shutil.copytree(ROOT/'package/files',dest,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    (dest/'usr/share/netdiag').mkdir(parents=True,exist_ok=True)
     shutil.copyfile(ROOT/'openwrt-netdiag-luci.py',dest/'usr/share/netdiag/engine.py')
     shutil.copyfile(ROOT/'LICENSE',dest/'usr/share/netdiag/LICENSE')
     p=dest/'www/luci-static/resources/view/status/netdiag-app.js';p.write_text(native_view())
