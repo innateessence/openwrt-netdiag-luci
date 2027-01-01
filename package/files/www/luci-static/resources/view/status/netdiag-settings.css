@@ -1,0 +1,158 @@
+#nd-settings [hidden] {
+  display: none !important;
+}
+
+#nd-settings .nd-pair,
+#nd-settings .nd-toolbar,
+#nd-settings .nd-toolbar label,
+#nd-settings .nd-ports label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem;
+  margin: 0;
+}
+
+#nd-settings .nd-pair input {
+  width: 10rem;
+  min-width: 0;
+}
+
+#nd-settings .nd-pair select,
+#nd-settings .nd-toolbar select {
+  min-width: 0;
+  width: auto;
+}
+
+#nd-settings .nd-toolbar {
+  justify-content: space-between;
+  margin: 1rem 0;
+}
+
+#nd-settings .nd-ports {
+  overflow-x: auto;
+}
+
+#nd-settings .nd-ports table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+#nd-settings .nd-ports th,
+#nd-settings .nd-ports td {
+  padding: .65rem .6rem;
+  border-bottom: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 17%, transparent);
+  vertical-align: middle;
+  text-align: left;
+}
+
+#nd-settings .nd-ports label {
+  flex-wrap: nowrap;
+  font-weight: 600;
+}
+
+#nd-settings .nd-ports input[type="checkbox"] {
+  margin: 0;
+  width: 1rem;
+  height: 1rem;
+}
+
+#nd-settings .nd-ports small {
+  display: block;
+  opacity: .8;
+  padding-left: 1.65rem;
+}
+
+#nd-settings .nd-ports td:nth-child(2) {
+  white-space: nowrap;
+}
+
+#nd-settings .nd-ports td:nth-child(3) {
+  max-width: 18rem;
+  overflow-wrap: anywhere;
+}
+
+#nd-settings .nd-ports input[type="text"] {
+  box-sizing: border-box;
+  min-width: 9rem;
+  width: 100%;
+  max-width: 19rem;
+}
+
+#nd-settings .nd-ports button {
+  padding: .35rem .85rem;
+}
+
+#nd-settings .cbi-page-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+#nd-settings .nd-mobile-label {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  #nd-settings .nd-mobile-label {
+    display: inline;
+    opacity: .8;
+  }
+
+  #nd-settings .nd-ports input[type="text"] {
+    min-width: 0;
+  }
+
+  #nd-settings .nd-ports button {
+    padding: .45rem;
+    min-width: 6rem;
+  }
+
+  #nd-settings .cbi-value {
+    display: block;
+  }
+
+  #nd-settings .cbi-value-field {
+    margin-top: .5rem;
+    min-width: 0;
+  }
+
+  #nd-settings .nd-ports thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #nd-settings .nd-ports tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    padding: .6rem 0;
+    border-top: 1px solid color-mix(in srgb, currentColor 17%, transparent);
+  }
+
+  #nd-settings .nd-ports td {
+    border: 0;
+    padding: .35rem 0;
+  }
+
+  #nd-settings .nd-ports td:nth-child(3) {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+
+  #nd-settings .nd-ports td:nth-child(4) {
+    padding-right: .4rem;
+  }
+
+  #nd-settings .nd-ports td:nth-child(2),
+  #nd-settings .nd-ports td:nth-child(5) {
+    text-align: right;
+  }
+}

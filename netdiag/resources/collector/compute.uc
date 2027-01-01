@@ -3,6 +3,7 @@ import * as fs from 'fs';
 const tmp = ARGV[0] + '/';
 const history = (ARGV[1] ?? 'history') + '/';
 const persistent = @ND_DISK_ALERT@;
+const native = @ND_NATIVE@;
 const mib = 1048576;
 const ramLimit = 8 * mib;
 const historyName = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
@@ -138,13 +139,13 @@ function dns(name) {
 }
 function route(name) {
     for (let line in split(text(tmp+name),'\n'))
-        if (match(line,/^default .*dev @ND_WAN@( |$)/)) return true;
+        if (match(line,/^default .*dev @ND_WAN_PATTERN@( |$)/)) return true;
     return false;
 }
 let route4=route('r4'), route6=route('r6');
 let probes={ap:ping('ap'), cf:ping('cf'), google:ping('google')};
 if (route6) { probes.cf6=ping('cf6'); probes.google6=ping('google6'); }
-let dnsA=dns('dns1'), dnsB=dns('dns2');
+let checks={openwrt:dns('openwrt'), google:dns('google_dns'), cloudflare:dns('cloudflare')};
 let busy=fs.access(tmp+'busy');
 let ports={}, totals={};
 let errors=['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped','rx_missed_errors'];
@@ -161,7 +162,7 @@ for (let label in @ND_PORTS@) {
     }
     for (let side in ['rx','tx']) {
         let bytes=link.delta[side+'_bytes'];
-        link[side+'_mbps']=bytes!=null ? round(bytes/125000.0/(now-prev.ts)) : null;
+        link[side+'_mbps']=bytes!=null ? +sprintf('%.6f',bytes/125000.0/(now-prev.ts)) : null;
         delete link.delta[side+'_bytes'];
     }
     if (old && (old.up!=link.up || old.mbps!=link.mbps || old.duplex!=link.duplex))
@@ -176,6 +177,7 @@ for (let label in @ND_PORTS@) {
     totals[label]=total;
 }
 for (let key in ['@ND_WAN@','@ND_LAN@']) {
+    if (!key) continue;
     let p=ports[key], rate=key=='@ND_WAN@' ? @ND_WAN_RATE@ : @ND_LAN_RATE@;
     let role=key=='@ND_WAN@' ? 'WAN' : 'LAN uplink';
     watch(key+'_link', !p.up || ((rate>0 && p.mbps!=rate) || p.duplex!='full'),
@@ -192,13 +194,16 @@ let noPing=https==1 ? 'Both IPv4 ping targets failed but HTTPS worked. Check ICM
 watch('wan_route', ports['@ND_WAN@'].up ? !route4 : null, 'No IPv4 default route on @ND_WAN@',2);
 watch('wan_v4', testable ? !any4 : null,noPing,2);
 watch('wan_v6', v6seen && testable && any4 ? !any6 : null, 'IPv6 previously worked. Check route and both IPv6 probe targets.',5);
-watch('ap', @ND_AP_ENABLED@ && ports['@ND_LAN@'].up ? !probes.ap.received : null, 'Access point management address unreachable over @ND_BRIDGE@',3);
+watch('ap', @ND_AP_ENABLED@ && (!'@ND_LAN@' || ports['@ND_LAN@']?.up) ? !probes.ap.received : null, 'Access point management address unreachable over @ND_BRIDGE@',3);
 let both=testable && any4 && !busy;
 watch('loss',both ? (a.loss_pct>=20 && b.loss_pct>=20) : null,'Both IPv4 targets losing at least 20% of probes',3);
 watch('latency',both ? (a.avg_ms>50 && b.avg_ms>50) : null,'Both IPv4 targets averaging over 50 ms',3);
 watch('jitter',both ? (a.jitter_ms>20 && b.jitter_ms>20) : null,'Both IPv4 targets have over 20 ms jitter',3);
-watch('dns',any4 ? !dnsA.ok && !dnsB.ok : null, 'Both local DNS checks failed while IPv4 ping works',3);
-watch('slow_dns',any4 && dnsA.ok && dnsB.ok ? dnsA.elapsed_ms>=500 && dnsB.elapsed_ms>=500 : null,'Both local DNS checks taking at least 500 ms',3);
+let goodDNS=filter(values(checks), result=>result.ok);
+let slowDNS=filter(goodDNS, result=>result.elapsed_ms>=500);
+watch('dns',any4 ? !length(goodDNS) : null, 'All three local DNS checks failed while IPv4 ping works',3);
+watch('slow_dns',any4 && length(goodDNS)==3 ? length(slowDNS)==3 : null,
+      'All three local DNS checks taking at least 500 ms',3);
 let cpu=null, nvme=null;
 function celsius(f) {
     let n=value(f);
@@ -299,7 +304,7 @@ if (speedNew && speed.ok) {
 }
 watch('speedtest',@ND_SPEEDTEST@ ? now-(lastSuccess ?? speedObservedSince)>=27*3600 : null,
       'No new successful daily speed test recorded in 27 hours',2);
-let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy, ports, changes, probes, dns:{example:dnsA,openwrt:dnsB}, system:sys};
+let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy, ports, changes, probes, dns:checks, system:sys};
 if (speedNew) sample.speedtest=speed;
 if (length(alerts)) sample.events=alerts;
 // Replace an oversized current date with a suffix of complete records. Leave space
@@ -328,7 +333,8 @@ function compact(path, size, keep) {
 }
 function appendHistory(data) {
     if (suspended) return 'unavailable';
-    let names=fs.lsdir(history);
+    // Native retention runs under the worker lock after the sample is complete.
+    let names=native ? [] : fs.lsdir(history);
     if (!names) return 'write_failed';
     let cutoff=date(now-(@ND_HISTORY_DAYS@-1)*86400);
     let today=day+'.jsonl', path=history+today, total=0, sizes={};
@@ -345,7 +351,14 @@ function appendHistory(data) {
         total+=st.size;
     }
     let needed=length(data)+1; // Include a possible newline for the preceding record.
-    if (persistent) {
+    if (native) {
+        // Do not evict on an unset limit. Suspend writes before exhausting the
+        // filesystem needed by the router and the live report.
+        let space=persistent ? disk : fs.statvfs(history);
+        if (!space) return 'capacity_unknown';
+        let reserve=(persistent ? @ND_MIN_DISK_MIB@ : 2)*mib;
+        if (space.bavail*space.frsize < reserve+needed+65536) return 'storage_full';
+    } else if (persistent) {
         if (freeBytes==null) return 'capacity_unknown';
         let block=disk.frsize;
         let reserve=(int((needed+block-1)/block)+2)*block;

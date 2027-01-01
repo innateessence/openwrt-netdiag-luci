@@ -6,7 +6,7 @@ const profile = '@ND_PROFILE@';
 const now=time();
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
 const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
-const indexes=19;
+const indexes=20;
 function stamp(sec) {
     let d=gmtime(sec);
     return sprintf('%04d-%02d-%02d',d.year,d.mon,d.mday);
@@ -29,7 +29,7 @@ assert(root?.type=='directory' && root.uid==0 && root.mode==448,'Unsafe chart di
 let historyRoot=fs.lstat(history);
 let historyList=historyRoot?.type=='directory' ? fs.lsdir(history) : null;
 function identity(st) { return sprintf('%d:%d:%d',st.dev.major,st.dev.minor,st.inode); }
-const source={path:history,profile,identity:historyList ? identity(historyRoot) : null};
+const source={path:history,metrics:2,profile,identity:historyList ? identity(historyRoot) : null};
 function counter(n) { return type(n)=='int' && n>=0; }
 function number(n) { return (type(n)=='int' || type(n)=='double') && n>=-1e30 && n<=1e30; }
 function validIndex(c) {
@@ -96,7 +96,7 @@ function rebuild() {
             recoveredAt:cache?.recoveredAt ?? recoveredAt};
 }
 if (!cache || cache.version!=3 || cache.source.path!=source.path || cache.source.identity!=source.identity ||
-    cache.source.profile!=profile || cache.at>now || now-cache.at>31*86400)
+    cache.source.metrics!=source.metrics || cache.source.profile!=profile || cache.at>now || now-cache.at>31*86400)
     cache=rebuild();
 
 let edges={};
@@ -116,8 +116,9 @@ function accumulate(row, start) {
     let v=[p.cf.avg_ms,p.google.avg_ms,p.ap?.avg_ms,
            p.cf.jitter_ms,p.google.jitter_ms,p.ap?.jitter_ms,
            p.cf.loss_pct,p.google.loss_pct,p.ap?.loss_pct,
-           row.dns?.example?.ok ? row.dns.example.elapsed_ms : null,
            row.dns?.openwrt?.ok ? row.dns.openwrt.elapsed_ms : null,
+           row.dns?.google?.ok ? row.dns.google.elapsed_ms : null,
+           row.dns?.cloudflare?.ok ? row.dns.cloudflare.elapsed_ms : null,
            w?.rx_mbps,w?.tx_mbps,s.cpu_c,s.nvme_c,s.cpu_busy_pct,s.conntrack_pct,
            p.cf6?.avg_ms,p.google6?.avg_ms];
     for (let name,spec in spans) {
@@ -127,7 +128,10 @@ function accumulate(row, start) {
         if (!b) b=cache.series[name][key]={n:0,sums:[],counts:[],failed:0,dns:0};
         b.n++;
         if (!p.cf.received && !p.google.received) b.failed++;
-        if (!row.dns?.example?.ok && !row.dns?.openwrt?.ok) b.dns++;
+        // Earlier releases probed a different pair. Only count confirmed
+        // three-target failures and never reassign old timings to a new host.
+        if (row.dns?.openwrt?.ok===false && row.dns?.google?.ok===false &&
+            row.dns?.cloudflare?.ok===false) b.dns++;
         for (let i=0; i<length(v); i++) {
             if (!number(v[i]) || v[i]<-1e15 || v[i]>1e15) continue;
             b.sums[i]=(b.sums[i] ?? 0)+v[i];
@@ -194,10 +198,10 @@ for (let name, spec in spans) {
         if (!x) continue;
         let out=[t,x.n,x.failed,x.dns];
         for (let j=0; j<indexes; j++)
-            push(out,x.counts[j] ? +sprintf('%.2f',x.sums[j]*1.0/x.counts[j]) : null);
+            push(out,x.counts[j] ? +sprintf((j==12 || j==13) ? '%.6f' : '%.2f',x.sums[j]*1.0/x.counts[j]) : null);
         push(rows,out);
     }
-    write(name,{version:1,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,
+    write(name,{version:2,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,
                 index_recovered_at:cache.recoveredAt,history_available:!!historyList});
 }
 cache.at=now;

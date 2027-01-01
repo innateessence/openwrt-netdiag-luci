@@ -5,3 +5,6 @@ h2{font-size:24px;margin:0 0 12px}h3{margin:0 0 14px}.cbi-value{display:grid;gri
 .cbi-value-title{font-weight:600}.cbi-input-text,.cbi-input-select{background:#263447;color:#f0f5fd;border:1px solid #52627a;border-radius:5px;padding:8px;width: min(90%,370px);font:inherit}
 .cbi-value-description{color:#afbed1;font-size:12px;margin-top:5px}.btn{background:#245ba1;color:white;padding:10px 18px;border:0;border-radius:6px;font:inherit;font-weight:600}
 
+nav{display:flex;gap:22px;margin:0 0 18px;border-bottom:1px solid #39475a}
+nav a{padding:6px 4px 10px;text-decoration:none;color:#a4b8cc;font-weight:600}
+nav a[aria-current]{border-bottom:3px solid #66adff;color:#fff}

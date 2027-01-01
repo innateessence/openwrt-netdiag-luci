@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-INTERFACE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,14}")
+INTERFACE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
 PROFILE_KEYS = {
     "target", "hostname", "architecture", "root_device", "root_filesystem",
     "wan_interface", "lan_bridge", "lan_uplink", "monitored_interfaces",
@@ -21,7 +21,7 @@ def load_config(path):
     return validate_config(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
-def validate_config(config):
+def validate_config(config, *, native=False):
     if not isinstance(config, dict) or set(config) != PROFILE_KEYS:
         raise ValueError("Config must contain exactly the keys in config.example.json")
 
@@ -36,22 +36,28 @@ def validate_config(config):
     require_pattern("root_device", r"[A-Za-z0-9_]{1,32}")
     require_pattern("root_filesystem", r"(ext4|f2fs|btrfs)")
     for key in ("wan_interface", "lan_bridge", "lan_uplink"):
+        if native and config[key] == "":
+            if key == "lan_uplink":
+                continue
+            if key == "lan_bridge" and not config["lan_uplink"] and config["access_point_ipv4"] is None:
+                continue
         require_pattern(key, INTERFACE_NAME)
 
     ports = config["monitored_interfaces"]
-    if not isinstance(ports, list) or not 2 <= len(ports) <= 32:
-        raise ValueError("monitored_interfaces must contain 2–32 interface names")
+    minimum, maximum = (1, 128) if native else (2, 32)
+    if not isinstance(ports, list) or not minimum <= len(ports) <= maximum:
+        raise ValueError(f"Choose {minimum}–{maximum} monitored interfaces.")
     if not all(isinstance(p, str) and INTERFACE_NAME.fullmatch(p) for p in ports):
         raise ValueError("Invalid monitored interface name")
     wan, lan = config["wan_interface"], config["lan_uplink"]
-    if len(set(ports)) != len(ports) or wan == lan or not {wan, lan}.issubset(ports):
+    if len(set(ports)) != len(ports) or wan == lan or wan not in ports or (lan and lan not in ports):
         raise ValueError("Use unique interfaces including distinct WAN and LAN uplink")
 
     for key in ("wan_expected_mbps", "lan_expected_mbps"):
         if type(config[key]) is not int or not 0 <= config[key] <= 400000:
             raise ValueError(f"Invalid {key}")
     free_mib = config["min_free_mib"]
-    if type(free_mib) is not int or not 512 <= free_mib <= 1048576:
+    if not native and (type(free_mib) is not int or not 512 <= free_mib <= 1048576):
         raise ValueError("min_free_mib must be between 512 and 1048576")
 
     ap = config["access_point_ipv4"]
@@ -80,9 +86,9 @@ def substitute(text, values):
 
 
 def renderer(config, *, history_dir="/root/netdiag/history/",
-             chart_dir="/tmp/netdiag-luci/", history_days=30, disk_alert=True):
+             chart_dir="/tmp/netdiag-luci/", history_days=30, disk_alert=True, native=False):
     """Return a renderer for collector, chart and legacy installer templates."""
-    validate_config(config)
+    validate_config(config, native=native)
     profile = {key: value for key, value in config.items() if key != "target"}
     values = {
         "HOST": config["hostname"],
@@ -90,6 +96,8 @@ def renderer(config, *, history_dir="/root/netdiag/history/",
         "ROOT_DEVICE": config["root_device"],
         "ROOT_FS": config["root_filesystem"],
         "WAN": config["wan_interface"],
+        "WAN_PATTERN": config["wan_interface"].replace(".", "[.]"),
+        "NATIVE": json.dumps(native),
         "LAN": config["lan_uplink"],
         "BRIDGE": config["lan_bridge"],
         "PORTS": json.dumps(config["monitored_interfaces"]),

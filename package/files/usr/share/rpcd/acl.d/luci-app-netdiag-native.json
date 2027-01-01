@@ -25,6 +25,9 @@
         ],
         "/tmp/netdiag-app/service.json": [
           "read"
+        ],
+        "/tmp/netdiag-app/traffic.json": [
+          "read"
         ]
       }
     },

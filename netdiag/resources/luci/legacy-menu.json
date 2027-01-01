@@ -1,6 +1,6 @@
 {
  "admin/status/netdiag": {
-  "title": "Network Diagnostics",
+  "title": "Diagnostic Dashboard",
   "order": 9,
   "action": {"type":"view","path":"status/netdiag"},
   "depends": {"acl":["luci-app-netdiag"]}

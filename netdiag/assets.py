@@ -10,14 +10,12 @@ LEGACY_DASHBOARD = {
     "STATUS_FILE": "/root/netdiag/status.json",
     "CHART_DIR": "/tmp/netdiag-luci/",
     "DASHBOARD_CONFIG": "/root/netdiag/dashboard.json",
-    "SETTINGS_ROUTE": "admin/status/netdiag",
     "STYLESHEET": "netdiag.css",
 }
 NATIVE_DASHBOARD = {
     "STATUS_FILE": "/tmp/netdiag-app/status.json",
     "CHART_DIR": "/tmp/netdiag-app/charts/",
     "DASHBOARD_CONFIG": "/etc/netdiag/config.json",
-    "SETTINGS_ROUTE": "admin/status/netdiag-settings",
     "STYLESHEET": "netdiag-app.css",
 }
 
@@ -65,10 +63,10 @@ def legacy_assets(config):
 
 def collector_sources(config, *, history_dir="/root/netdiag/history/",
                       chart_dir="/tmp/netdiag-luci/", history_days=30,
-                      disk_alert=True):
+                      disk_alert=True, native=False):
     """Render each language-specific collector source independently."""
     render = renderer(config, history_dir=history_dir, chart_dir=chart_dir,
-                      history_days=history_days, disk_alert=disk_alert)
+                      history_days=history_days, disk_alert=disk_alert, native=native)
     return {
         "collect.sh": render(read_resource("collector/collect.sh")),
         "compute.uc": render(read_resource("collector/compute.uc")),

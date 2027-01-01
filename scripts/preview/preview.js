@@ -2,6 +2,8 @@
 
 // Offline LuCI shim. Real view sources and synthetic fixtures are loaded separately.
 async function renderPreview() {
+  const activeTab = new URLSearchParams(location.search).get('tab') === 'settings' ? 'settings' : 'dashboard';
+  document.getElementById(activeTab).setAttribute('aria-current','page');
   const [profile, fixtures, source] = await Promise.all([
     fetch('profile.json').then(r => r.json()),
     fetch('fixtures.json').then(r => r.json()),
@@ -18,12 +20,12 @@ async function renderPreview() {
     }
   };
   const view = {extend: value => value};
-  const poll = {add: () => {}};
+  const poll = {add: () => {}, remove: () => {}};
   const ui = {addNotification: () => {}};
   const translate = text => text;
   const L = {
-    url: route => '#' + route,
-    resource: () => 'dashboard.css',
+    url: (...parts) => '#' + parts.join('/'),
+    resource: path => path.endsWith('netdiag-settings.css') ? 'settings.css' : 'dashboard.css',
     hasViewPermission: () => true
   };
 

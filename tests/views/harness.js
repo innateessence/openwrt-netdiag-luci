@@ -60,6 +60,7 @@ const paths = {
   config: '/etc/netdiag/config.json',
   status: '/tmp/netdiag-app/status.json',
   service: '/tmp/netdiag-app/service.json',
+  traffic: '/tmp/netdiag-app/traffic.json',
   chart: '/tmp/netdiag-app/charts/day.json',
   legacyConfig: '/root/netdiag/dashboard.json',
   legacyStatus: '/root/netdiag/status.json',
@@ -77,7 +78,10 @@ const profile = {
   speedtest_enabled: false,
   nvme_controller: '',
   storage: 'ram',
-  min_free_mib: 4096,
+  retention_bytes: 8388608,
+  retention_count: 2,
+  retention_unit: 'days',
+  port_names: {},
 };
 
 function fsError(name) {
@@ -89,7 +93,7 @@ function fsError(name) {
 function createView(name, files, options = {}) {
   const calls = [];
   const notifications = [];
-  let tick;
+  const timers = new Map();
   const bindings = {
     view: {extend: value => value},
     fs: {
@@ -105,20 +109,31 @@ function createView(name, files, options = {}) {
         return options.exec?.(args) || {code: 1, stderr: 'Unexpected command'};
       },
     },
-    poll: {add(callback) { tick = callback; }},
+    poll: {
+      add(callback, seconds) {
+        if (timers.has(callback)) return false;
+        timers.set(callback, seconds);
+        return true;
+      },
+      remove(callback) { return timers.delete(callback); },
+    },
     ui: {addNotification(...args) { notifications.push(args); }},
-    L: {url: value => value, resource: value => value, hasViewPermission: () => options.write === true},
+    L: {url: (...parts) => parts.join('/'), resource: value => value, hasViewPermission: () => options.write === true},
     E: (tag, attributes, children) => new Element(tag, attributes,
       Array.isArray(children) ? children.map(child => child === null ? 'null' : child) : children),
     _: value => value,
     document: {body: {}, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)},
     getComputedStyle: () => ({backgroundColor: 'rgb(255, 255, 255)'}),
-    window: {},
+    window: {localStorage: options.storage},
   };
 
   const source = fs.readFileSync(path.join(process.env.NETDIAG_VIEW_DIR, name + '.js'), 'utf8');
   const app = new Function(...Object.keys(bindings), source)(...Object.values(bindings));
-  return {app, calls, notifications, tick: () => tick(), render: async () => app.render(await app.load())};
+  return {
+    app, calls, notifications, timers,
+    tick: () => Promise.all(Array.from(timers.keys(), tick => tick())),
+    render: async () => app.render(await app.load()),
+  };
 }
 
 module.exports = {createView, fsError, paths, profile};

@@ -28,16 +28,17 @@ dns() {
 if [ -n '@ND_AP_IP@' ]; then probe ap 4 @ND_BRIDGE@ @ND_AP_IP@ & fi
 probe cf 4 @ND_WAN@ 1.1.1.1 &
 probe google 4 @ND_WAN@ 8.8.8.8 &
-if grep -q '^default .*dev @ND_WAN@ ' "$t/r6" || grep -q '^default .*dev @ND_WAN@$' "$t/r6"; then
+if grep -q '^default .*dev @ND_WAN_PATTERN@ ' "$t/r6" || grep -q '^default .*dev @ND_WAN_PATTERN@$' "$t/r6"; then
     probe cf6 6 @ND_WAN@ 2606:4700:4700::1111 &
     probe google6 6 @ND_WAN@ 2001:4860:4860::8888 &
 fi
-dns dns1 example.com &
-dns dns2 openwrt.org &
+dns openwrt openwrt.org &
+dns google_dns google.com &
+dns cloudflare cloudflare.com &
 wait
 # A failed echo probe alone cannot identify an ISP outage.
 if ! grep -q 'bytes from' "$t/cf" "$t/google" && command -v uclient-fetch >/dev/null; then
-    if uclient-fetch -4 -q -T 5 --no-proxy -O - https://example.com/ >/dev/null 2>&1; then
+    if uclient-fetch -4 -q -T 5 --no-proxy -O - https://www.gstatic.com/generate_204 >/dev/null 2>&1; then
         echo 1 >"$t/https"
     else
         echo 0 >"$t/https"

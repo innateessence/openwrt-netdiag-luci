@@ -132,7 +132,7 @@ class ServiceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 controller.apply(native.DEFAULTS, repair=True)
 
-    def test_uplink_prefers_only_active_bridge_member(self):
+    def test_fresh_profile_does_not_assume_any_active_client_is_an_ap(self):
         for number in range(3):
             port = native.NETWORK / f"eth{number}"
             port.mkdir()
@@ -143,8 +143,8 @@ class ServiceTests(unittest.TestCase):
         with patch.object(native, "get_uci", return_value=""):
             discovery = native.interfaces()
             profile = native.suggested(discovery)
-        self.assertEqual(profile["lan_uplink"], "eth2")
-        self.assertEqual(set(profile["monitored_interfaces"]), {"eth0", "eth1", "eth2"})
+        self.assertEqual(profile["lan_uplink"], "")
+        self.assertEqual(set(profile["monitored_interfaces"]), {"br-lan", "eth0", "eth1", "eth2"})
         self.assertEqual(next(p["mbps"] for p in discovery if p["name"] == "eth2"), 2500)
 
     def test_baseline_reset_keeps_event_journal(self):

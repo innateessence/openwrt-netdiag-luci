@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install or remove the legacy LuCI network diagnostics dashboard over SSH."""
+"""Install or remove the legacy LuCI Diagnostic Dashboard over SSH."""
 
 from netdiag.installer import main
 

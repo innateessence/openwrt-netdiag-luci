@@ -17,7 +17,7 @@ function report() {
       route4: true,
       route6: false,
       probes: {cf: probe(), google: probe()},
-      dns: {example: {ok: true}, openwrt: {ok: true}},
+      dns: {openwrt: {ok: true}, google: {ok: true}, cloudflare: {ok: true}},
       system: {},
     },
   };
@@ -86,7 +86,7 @@ test('distinguishes malformed, missing, denied, and unreadable configurations', 
     const view = createView('dashboard-native', files);
     const root = await view.render();
     assert.equal(dashboardLabel(root), expected);
-    assert.match(root.visibleText, /Open Network Diagnostics Settings/);
+    assert.match(root.visibleText, /Open settings/);
     assert.doesNotMatch(root.visibleText, /Monitoring disabled/);
     files[paths.config] = profile;
     await view.tick();
@@ -95,7 +95,7 @@ test('distinguishes malformed, missing, denied, and unreadable configurations', 
 });
 
 test('waits for matching readings when the saved native profile changes', async () => {
-  const chart = {version: 1, start: timestamp, at: timestamp, slots: 288, step: 300, rows: [], profile};
+  const chart = {version: 2, start: timestamp, at: timestamp, slots: 288, step: 300, rows: [], profile};
   const files = {[paths.config]: profile, [paths.status]: report(), [paths.service]: running, [paths.chart]: chart};
   const view = createView('dashboard-native', files);
   const root = await view.render();
@@ -170,7 +170,7 @@ test('warns on isolated loss, half duplex and missing probe output before an inc
 
 test('surfaces derived state recovery and suspended history while displaying current readings', async () => {
   const reading = {...report(), history: {mode: 'disk', status: 'disk_floor'}, state_recovered_at: timestamp};
-  const chart = {version: 1, start: timestamp, at: timestamp, slots: 288, step: 300, rows: [], index_recovered_at: timestamp, profile};
+  const chart = {version: 2, start: timestamp, at: timestamp, slots: 288, step: 300, rows: [], index_recovered_at: timestamp, profile};
   const files = {[paths.config]: profile, [paths.status]: reading, [paths.service]: running, [paths.chart]: chart};
   const view = createView('dashboard-native', files);
   const root = await view.render();
@@ -200,5 +200,232 @@ test('legacy dashboard displays live status without the native service file or s
   files[paths.legacyConfig] = fsError('PermissionError');
   await view.tick();
   assert.equal(dashboardLabel(root), 'Configuration access denied');
-  assert.doesNotMatch(root.visibleText, /Open Network Diagnostics Settings/);
+  assert.doesNotMatch(root.visibleText, /Open settings/);
+});
+
+const select = (root, name) => root.walk().find(node =>
+  node.tagName === 'select' && node.attributes['aria-label'] === name);
+const action = (root, name) => root.walk().find(node => node.tagName === 'button' && node.textContent === name);
+const change = (field, value) => {
+  field.value = value;
+  field.listeners.change();
+};
+const firstPort = root => root.walk().find(node => node.tagName === 'tbody').children[0];
+const rateColumn = (root, index = 3) => firstPort(root).children[index].textContent;
+
+test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and tooltip values', async () => {
+  const config = {...profile, speedtest_enabled: true};
+  const reading = {...report(), profile: config, latest_speedtest: {ok: true, download_mbps: 80, upload_mbps: 8}};
+  Object.assign(reading.sample.ports.eth0, {mbps: 80, rx_mbps: 80, tx_mbps: 8});
+  reading.events = [{message: 'WAN eth0 expected 80 Mbps full duplex, observed 8 full', ts: timestamp, action: 'open'}];
+  const row = Array(24).fill(null);
+  Object.assign(row, {0: timestamp, 1: 1, 2: 0, 3: 0, 13: 9, 14: 15, 15: 11, 16: 80, 17: 8, 22: 3.5, 23: 4});
+  const chart = {version: 2, start: timestamp - 300, at: timestamp, slots: 2, step: 300, rows: [row], profile: config};
+  const files = {[paths.config]: config, [paths.status]: reading, [paths.service]: {...running, profile: config}, [paths.chart]: chart};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  assert.match(root.visibleText, /Diagnostic Dashboard/);
+  assert.equal(root.walk().find(node => node.tagName === 'a').href, 'admin/status/netdiag-app/settings');
+  const selector = select(root, 'Traffic unit');
+  const rates = {'Kb/s': '80,000', 'KB/s': '10,000', 'Mb/s': '80', 'MB/s': '10', 'Gb/s': '0.08', 'GB/s': '0.01'};
+  assert.deepEqual(selector.children.map(node => node.value), Object.keys(rates));
+  action(root, 'Traffic').listeners.click();
+  for (const [unit, expected] of Object.entries(rates)) {
+    change(selector, unit);
+    assert.equal(rateColumn(root), expected);
+    assert.equal(rateColumn(root, 2), expected + ' ' + unit);
+    assert.ok(root.visibleText.includes('RX ' + unit));
+    assert.ok(root.visibleText.includes('TX ' + unit));
+    assert.ok(root.visibleText.includes('expected ' + expected + ' ' + unit));
+    const metrics = root.walk().filter(node => node.className === 'metric');
+    assert.equal(metrics[0].textContent, expected + unit);
+    assert.equal(metrics[4].textContent, expected + unit);
+    const plot = root.walk().find(node => node.className === 'plot');
+    assert.equal(plot.children[0].attributes['aria-label'], 'Traffic bucket means in ' + unit);
+    plot.onkeydown({key: 'End', preventDefault() {}});
+    assert.ok(plot.visibleText.includes(expected + ' ' + unit));
+  }
+  assert.equal(rateColumn(root, 4), '0.001');
+  action(root, 'DNS').listeners.click();
+  const dns = root.walk().find(node => node.className === 'plot');
+  dns.onkeydown({key: 'End', preventDefault() {}});
+  for (const [target, time] of [['openwrt.org', 9], ['google.com', 15], ['cloudflare.com', 11]]) {
+    assert.ok(dns.visibleText.includes(target));
+    assert.ok(dns.visibleText.includes(time + ' ms'));
+  }
+  action(root, 'Latency IPv6').listeners.click();
+  const plot = root.walk().find(node => node.className === 'plot');
+  assert.equal(plot.children[0].attributes['aria-label'], 'Latency IPv6 bucket means in ms');
+  plot.onkeydown({key: 'End', preventDefault() {}});
+  assert.match(plot.visibleText, /3.5 ms/);
+});
+
+test('automatic refresh changes cadence without duplicating polls and supports manual refresh while off', async () => {
+  const saved = new Map();
+  const storage = {setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k)};
+  const files = {[paths.config]: profile, [paths.status]: report(), [paths.service]: running};
+  const view = createView('dashboard-native', files, {storage});
+  const root = await view.render();
+  assert.deepEqual([...view.timers.values()], [30]);
+  const field = select(root, 'Live refresh interval');
+  assert.deepEqual(field.children.map(node => node.textContent), ['Off', '5s', '10s', '30s', '60s']);
+  for (const seconds of ['5', '10', '60', '30', '5']) {
+    change(field, seconds);
+    assert.deepEqual([...view.timers.values()], [+seconds]);
+  }
+  change(field, '0');
+  const calls = view.calls.length;
+  await view.tick();
+  assert.equal(view.calls.length, calls);
+  await action(root, 'Refresh').listeners.click();
+  assert.ok(view.calls.length > calls);
+  change(select(root, 'Traffic unit'), 'GB/s');
+  const next = createView('dashboard-native', files, {storage});
+  const again = await next.render();
+  assert.equal(select(again, 'Traffic unit').value, 'GB/s');
+  assert.equal(next.timers.size, 0);
+});
+
+test('short live intervals use successive byte counters safely while the probe report stays unchanged', async () => {
+  const reading = report();
+  reading.sample.ports.eth0.rx_mbps = 2;
+  const counters = (ts, rx, tx) => ({ts, ports: {eth0: {rx_bytes: rx, tx_bytes: tx}}, profile});
+  const files = {[paths.config]: profile, [paths.status]: reading, [paths.service]: running,
+    [paths.traffic]: counters(timestamp - 10, 1000, 2000)};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  change(select(root, 'Live refresh interval'), '5');
+  assert.equal(rateColumn(root), '2');
+  const firstRow = firstPort(root);
+  files[paths.traffic] = counters(timestamp - 5, 5001000, 627000);
+  await view.tick();
+  assert.equal(firstPort(root), firstRow);
+  assert.equal(rateColumn(root), '8');
+  assert.equal(rateColumn(root, 4), '1');
+  assert.match(root.visibleText, /RX\/TX over the last 5 s/);
+  await view.tick();
+  assert.equal(rateColumn(root), '8');
+  files[paths.traffic] = counters(timestamp, 0, 627000);
+  await view.tick();
+  assert.equal(rateColumn(root), '—');
+  assert.equal(rateColumn(root, 4), '0');
+  files[paths.traffic] = {...counters(timestamp + 5, 5000000, 627000), profile: {...profile, storage: 'disk'}};
+  await view.tick();
+  assert.equal(rateColumn(root), '2');
+  assert.doesNotMatch(root.visibleText, /RX\/TX over the last/);
+});
+
+test('optional uplink, virtual interfaces, detected hosts and per-port overrides coexist', async () => {
+  const config = {...profile, lan_uplink: '', lan_bridge: '', retention_bytes: null, retention_count: null,
+    monitored_interfaces: ['eth0', 'br-lan', 'eth0.10', 'lo', 'phy0-ap0'],
+    port_names: {'br-lan': 'Kitchen switch', eth0: 'ISP cable'}};
+  const reported = {...config, port_names: {eth0: 'ISP cable', 'br-lan': 'Kitchen switch'}};
+  const reading = {...report(), profile: reported,
+    port_hosts: {eth0: ['provider'], 'br-lan': ['router'], 'eth0.10': ['tv', 'soundbar']}};
+  reading.sample.ports['br-lan'] = {up: true, mbps: null, duplex: null};
+  const files = {[paths.config]: config, [paths.status]: reading, [paths.service]: {...running, profile: reported}};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  assert.equal(dashboardLabel(root), 'Operational');
+  assert.doesNotMatch(root.visibleText, /LAN uplink|provider|Speed unavailable|No link reading/);
+  assert.match(root.visibleText, /Kitchen switch/);
+  assert.match(root.visibleText, /ISP cable/);
+  assert.match(root.visibleText, /tv, soundbar/);
+  assert.match(root.visibleText, /lo\s+Unknown/);
+  assert.match(root.visibleText, /phy0-ap0/);
+  files[paths.config] = {...config, monitored_interfaces: ['eth0'], port_names: {}};
+  files[paths.status] = {...reading, profile: files[paths.config]};
+  files[paths.service] = {...running, profile: files[paths.config]};
+  await view.tick();
+  assert.equal(dashboardLabel(root), 'Operational');
+  assert.match(root.visibleText, /provider/);
+  assert.doesNotMatch(root.visibleText, /Kitchen switch/);
+});
+
+test('small traffic values remain measurable and blocked browser storage does not block refresh', async () => {
+  const blocked = () => { throw new Error('Storage disabled'); };
+  const reading = report();
+  Object.assign(reading.sample.ports.eth0, {rx_mbps: 0.000008, tx_mbps: null});
+  const files = {[paths.config]: profile, [paths.service]: running, [paths.status]: reading};
+  const view = createView('dashboard-native', files, {storage: {getItem: blocked, setItem: blocked}});
+  const root = await view.render();
+  change(select(root, 'Traffic unit'), 'GB/s');
+  change(select(root, 'Live refresh interval'), '10');
+  await view.tick();
+  assert.deepEqual([...view.timers.values()], [10]);
+  assert.equal(rateColumn(root), '0.000000001');
+  assert.equal(rateColumn(root, 4), '—');
+});
+
+test('retention warnings identify a paused or rejected write without hiding live readings', async () => {
+  const reading = report();
+  const files = {[paths.config]: profile, [paths.service]: running, [paths.status]: reading};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  for (const [status, text] of [
+    ['storage_full', /available storage is low/],
+    ['retention_error', /retention policy could not be applied/],
+    ['sample_too_large', /exceeds the history size limit/],
+  ]) {
+    reading.history = {status};
+    await view.tick();
+    assert.match(root.visibleText, text);
+    assert.match(root.visibleText, /WAN link/);
+  }
+});
+
+test('live rates tolerate 30s router clock skew and expire frozen snapshots at every cadence', async t => {
+  let now = timestamp;
+  t.mock.method(Date, 'now', () => now * 1000);
+  for (const interval of [5, 10, 30, 60, 0]) {
+    now = timestamp;
+    const reading = {...report(), ts: now - 30};
+    reading.sample.ports.eth0.rx_mbps = 3;
+    const counters = {ts: now - 30, profile, ports: {eth0: {rx_bytes: 0, tx_bytes: 0}}};
+    const files = {[paths.config]: profile, [paths.status]: reading, [paths.service]: running,
+      [paths.traffic]: counters};
+    const view = createView('dashboard-native', files);
+    const root = await view.render();
+    change(select(root, 'Live refresh interval'), String(interval));
+    const refresh = () => interval ? view.tick() : action(root, 'Refresh').listeners.click();
+    if (!interval) await refresh();
+    const elapsed = interval || 5;
+    now += elapsed;
+    counters.ts += elapsed;
+    counters.ports.eth0.rx_bytes += elapsed * 1000000;
+    await refresh();
+    assert.equal(rateColumn(root), '8');
+    assert.equal(dashboardLabel(root), 'Operational');
+    now += Math.max(15, elapsed);
+    await refresh();
+    assert.equal(rateColumn(root), '3');
+    assert.doesNotMatch(root.visibleText, /RX\/TX over the last/);
+  }
+});
+
+test('turning off refresh immediately retires the live rate and a long pause invalidates its baseline', async t => {
+  let now = timestamp;
+  t.mock.method(Date, 'now', () => now * 1000);
+  const reading = report();
+  reading.sample.ports.eth0.rx_mbps = 2;
+  const counters = {ts: now, profile, ports: {eth0: {rx_bytes: 0, tx_bytes: 0}}};
+  const files = {[paths.config]: profile, [paths.status]: reading, [paths.service]: running,
+    [paths.traffic]: counters};
+  const view = createView('dashboard-native', files);
+  const root = await view.render();
+  async function advance(seconds) {
+    now += seconds;
+    counters.ts += 5;
+    counters.ports.eth0.rx_bytes += 5000000;
+    await view.tick();
+  }
+  await advance(5);
+  assert.equal(rateColumn(root), '8');
+  await advance(95);
+  assert.equal(rateColumn(root), '2');
+  await advance(5);
+  assert.equal(rateColumn(root), '8');
+  change(select(root, 'Live refresh interval'), '0');
+  assert.equal(rateColumn(root), '2');
+  assert.equal(view.timers.size, 0);
 });

@@ -1,6 +1,6 @@
 {
   "luci-app-netdiag": {
-    "description": "Read network diagnostics snapshots and chart summaries",
+    "description": "Read Diagnostic Dashboard snapshots and chart summaries",
     "read": {
       "ubus": {
         "file": [

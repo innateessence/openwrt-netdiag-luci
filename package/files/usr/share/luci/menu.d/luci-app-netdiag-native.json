@@ -1,14 +1,20 @@
 {
   "admin/status/netdiag-app": {
-    "title": "Network Diagnostics",
+    "title": "Diagnostic Dashboard",
     "order": 9,
-    "action": {"type":"view","path":"status/netdiag-app"},
-    "depends": {"acl":["luci-app-netdiag-native"]}
+    "action": {"type": "firstchild", "preferred": "dashboard"},
+    "depends": {"acl": ["luci-app-netdiag-native"]}
   },
-  "admin/status/netdiag-settings": {
-    "title": "Network Diagnostics Settings",
-    "order": 10,
-    "action": {"type":"view","path":"status/netdiag-settings"},
-    "depends": {"acl":["luci-app-netdiag-native"]}
+  "admin/status/netdiag-app/dashboard": {
+    "title": "Dashboard",
+    "order": 1,
+    "action": {"type": "view", "path": "status/netdiag-app"},
+    "depends": {"acl": ["luci-app-netdiag-native"]}
+  },
+  "admin/status/netdiag-app/settings": {
+    "title": "Settings",
+    "order": 2,
+    "action": {"type": "view", "path": "status/netdiag-settings"},
+    "depends": {"acl": ["luci-app-netdiag-native"]}
   }
 }

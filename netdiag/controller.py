@@ -43,13 +43,19 @@ def service(action, deadline):
             raise subprocess.CalledProcessError(code, argv)
 
 
-def running_pids(deadline):
+def registered_services(deadline):
     result = subprocess.run(
         ["ubus", "call", "service", "list", json.dumps({"name": "netdiag"})],
         capture_output=True, check=True, text=True, timeout=min(2, remaining(deadline)),
     )
     services = json.loads(result.stdout)
-    instances = services.get("netdiag", {}).get("instances", {})
+    if not isinstance(services, dict):
+        raise ValueError("Unexpected service list from procd.")
+    return services
+
+
+def running_pids(deadline):
+    instances = registered_services(deadline).get("netdiag", {}).get("instances", {})
     return {item["pid"] for item in instances.values() if item.get("running") and item.get("pid")}
 
 
@@ -76,8 +82,11 @@ def wait_for_service(deadline, profile=None):
 
 
 def stop(deadline):
-    service("stop", deadline)
-    wait_for_service(deadline)
+    # A fresh install or a disabled profile may have no service to delete.
+    # Check registration, not the PID alone. A respawning service can lack a PID.
+    if "netdiag" in registered_services(deadline):
+        service("stop", deadline)
+        wait_for_service(deadline)
     (router.RUNTIME / "ready.json").unlink(missing_ok=True)
 
 
@@ -89,7 +98,7 @@ def start(profile, deadline):
 def retire_reports():
     """Hide previous readings only after successful activation. Roll back on error."""
     root = router.RUNTIME
-    paths = [root / "status.json"]
+    paths = [root / "status.json", root / "traffic.json"]
     paths.extend(root / "charts" / f"{name}.json" for name in ("day", "week", "month", "index"))
     with tempfile.TemporaryDirectory(dir=root) as directory:
         moved = []
@@ -213,16 +222,16 @@ def restart():
 def dispatch(args):
     if args == ["init"]:
         router.secure_config_dir()
-        if not router.CONFIG.exists():
-            profile = router.suggested(router.interfaces())
-            router.atomic(router.CONFIG, json.dumps(profile, indent=2) + "\n")
+        router.private_dir(router.RUNTIME)
+        with router.locked("config.lock"):
+            router.initialize_profile()
     elif args == ["restart"]:
         restart()
     elif args == ["suggest"]:
         links = router.interfaces()
         print(json.dumps({"profile": router.suggested(links), "interfaces": links}))
     elif len(args) == 2 and args[0] in ("apply", "repair"):
-        if len(args[1]) > 16384:
+        if len(args[1].encode()) > 65536:
             raise ValueError("Profile too large.")
         profile = json.loads(args[1])
         apply(profile, repair=args[0] == "repair")

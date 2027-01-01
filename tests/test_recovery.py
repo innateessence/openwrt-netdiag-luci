@@ -32,8 +32,8 @@ class RecoveryTests(unittest.TestCase):
     def test_migration_with_old_ram_and_matching_disk_state(self):
         disk = dict(self.profile, storage="disk")
         self.state.write_text(json.dumps(snapshot(1)))
-        (self.data / "profile.sha256").write_text(native.fingerprint(self.profile))
-        (native.DISK / "profile.sha256").write_text(native.fingerprint(disk))
+        (self.data / "profile.sha256").write_text(native.measurement_id(self.profile))
+        (native.DISK / "profile.sha256").write_text(native.measurement_id(disk))
         (native.DISK / "state.json").write_text(json.dumps(snapshot(3)))
         worker.prepare_state(disk, self.data)
         self.assertEqual(worker.read_object(self.state), snapshot(3))
@@ -47,7 +47,7 @@ class RecoveryTests(unittest.TestCase):
         profile = dict(self.profile, storage="disk")
         worker.prepare_state(profile, self.data)
         self.assertEqual(worker.read_object(self.state), worker.journal(snapshot(9)))
-        self.assertTrue(worker.matches(self.data / "profile.sha256", native.fingerprint(profile)))
+        self.assertTrue(worker.matches(self.data / "profile.sha256", native.measurement_id(profile)))
 
     def test_missing_storage_does_not_prevent_live_updates(self):
         profile = dict(self.profile, storage="disk")
@@ -70,7 +70,7 @@ class RecoveryTests(unittest.TestCase):
         worker.prepare_state(profile, self.data)
         self.assertEqual(worker.read_object(self.state), snapshot(1))
 
-    def test_ignore_wireless_and_tolerate_missing_optional_ports(self):
+    def test_offer_wireless_counters_without_suggesting_wireless_uplink(self):
         for name in ("eth0", "lan1", "phy0-ap0"):
             port = native.NETWORK / name
             port.mkdir()
@@ -82,18 +82,21 @@ class RecoveryTests(unittest.TestCase):
         (native.NETWORK / "lan1/dsa").mkdir()
         with patch.object(native, "get_uci", side_effect=["eth0", "br-lan", "eth0"]), \
                 patch.object(native.shutil, "which", return_value="/bin/busybox"):
-            profile = native.suggested(native.interfaces())
-            self.assertEqual(profile["monitored_interfaces"], ["eth0", "lan1"])
+            interfaces = native.interfaces()
+            self.assertFalse(next(port for port in interfaces if port["name"] == "phy0-ap0")["wired"])
+            profile = native.suggested(interfaces)
+            self.assertEqual(set(profile["monitored_interfaces"]), {"eth0", "lan1", "br-lan", "phy0-ap0"})
+            profile["lan_uplink"] = "lan1"
             profile["monitored_interfaces"].append("absent")
             native.check_device(profile)
 
     def test_integer_shaped_json_and_repair_status(self):
-        profile = dict(self.profile, wan_expected_mbps=1000.0, min_free_mib=1e3)
+        profile = dict(self.profile, wan_expected_mbps=1000.0, retention_count=1e3)
         validated = native.validate(profile)
         self.assertIs(type(validated["wan_expected_mbps"]), int)
-        self.assertIs(type(validated["min_free_mib"]), int)
+        self.assertIs(type(validated["retention_count"]), int)
         with self.assertRaises(ValueError):
-            native.validate(dict(profile, min_free_mib=1000.5))
+            native.validate(dict(profile, retention_count=1000.5))
         native.CONFIG.write_bytes(b"broken")
         native.service_status("error", "Repair the profile")
         self.assertIsNone(worker.read_object(native.RUNTIME / "service.json")["profile"])

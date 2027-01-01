@@ -15,25 +15,30 @@ import tempfile
 import time
 
 from .assets import collector_sources
-from .config import INTERFACE_NAME, validate_config
+from .hosts import port_hostnames
+from .config import INTERFACE_NAME, PROFILE_KEYS, validate_config
 
 CONFIG = Path("/etc/netdiag/config.json")
 RUNTIME = Path("/tmp/netdiag-app")
 DISK = Path("/root/netdiag-app")
 NETWORK = Path("/sys/class/net")
+DISK_RESERVE_MIB = 16
 DEFAULTS = {
     "enabled": False,
     "wan_interface": "eth0",
     "lan_bridge": "br-lan",
-    "lan_uplink": "eth1",
-    "monitored_interfaces": ["eth0", "eth1"],
+    "lan_uplink": "",
+    "monitored_interfaces": ["eth0"],
     "wan_expected_mbps": 0,
     "lan_expected_mbps": 0,
     "access_point_ipv4": None,
     "speedtest_enabled": False,
     "nvme_controller": "",
     "storage": "ram",
-    "min_free_mib": 4096,
+    "retention_bytes": 8 * 1024 * 1024,
+    "retention_count": 2,
+    "retention_unit": "days",
+    "port_names": {},
 }
 
 
@@ -133,8 +138,8 @@ def wired_port(port):
     return "virtual" not in port.resolve().parts
 
 
-def interfaces():
-    """Expose physical names, bridge membership and current link readings."""
+def interfaces(*, resolve=True):
+    """Show all counters, keeping wired uplink candidates distinct from virtual links."""
     names = sorted(p for p in NETWORK.iterdir() if INTERFACE_NAME.fullmatch(p.name))
     members = {}
     for bridge in names:
@@ -144,14 +149,15 @@ def interfaces():
         except OSError:
             continue
 
+    hosts = port_hostnames(NETWORK, [p.name for p in names]) if resolve else {}
     result = []
     for port in names:
-        if port.name == "lo" or not wired_port(port):
-            continue
         carrier = {"1": True, "0": False}.get(_reading(port / "carrier"))
         speed = _reading(port / "speed")
         result.append({
             "name": port.name,
+            "wired": port.name != "lo" and wired_port(port),
+            "hostnames": hosts.get(port.name, []),
             "bridge": members.get(port.name),
             "carrier": carrier,
             "mbps": int(speed) if carrier and speed.isdecimal() and int(speed) > 0 else None,
@@ -167,21 +173,51 @@ def suggested(links):
             profile[key] = device
 
     wan = profile["wan_interface"]
-    candidates = [p for p in links if p["bridge"] == profile["lan_bridge"] and p["name"] != wan]
-    active = [p["name"] for p in candidates if p["carrier"]]
-    ports = [p["name"] for p in candidates]
-    # This is a suggestion. LuCI shows all candidates so ambiguous links can be reviewed.
-    lan = (active or ports or ["eth1" if wan != "eth1" else "eth0"])[0]
-    profile["lan_uplink"] = lan
-    profile["monitored_interfaces"] = list(dict.fromkeys([wan, lan, *ports]))[:32]
+    # Clients, switches and APs can all have carrier. Do not guess the role.
+    profile["lan_uplink"] = ""
+    profile["monitored_interfaces"] = list(dict.fromkeys([wan, *(p["name"] for p in links)]))[:128]
+    profile["port_names"] = {}
     return profile
+
+
+RETENTION_FIELDS = {"retention_bytes", "retention_count", "retention_unit", "port_names"}
+OLD_FIELDS = (DEFAULTS.keys() - RETENTION_FIELDS) | {"min_free_mib"}
+
+
+def initialize_profile():
+    """Initialize once or upgrade a known v0.1.x profile, preserving custom ports."""
+    if not CONFIG.exists():
+        profile = suggested(interfaces(resolve=False))
+    else:
+        try:
+            profile = json.loads(CONFIG.read_bytes())
+            if not isinstance(profile, dict) or profile.keys() != OLD_FIELDS:
+                return
+            old_identity = fingerprint(profile)
+            floor = profile.pop("min_free_mib")
+            if type(floor) not in (int, float) or not 512 <= floor <= 1048576 or int(floor) != floor:
+                return
+            disk = profile["storage"] == "disk"
+            profile.update(retention_bytes=None if disk else DEFAULTS["retention_bytes"],
+                           retention_count=30 if disk else 2, retention_unit="days", port_names={})
+            validate(profile)
+            # Recognize the running v0.1.x collector's state through the first
+            # sample without rewriting its disk checkpoint during installation.
+            atomic(RUNTIME / "migration.json", json.dumps({
+                "old": old_identity, "new": measurement_id(profile),
+            }))
+        except (ValueError, RecursionError):
+            # Preserve invalid bytes for explicit repair from the settings tab.
+            return
+    atomic(CONFIG, json.dumps(profile, indent=2) + "\n")
 
 
 def collector_profile(profile):
     host = re.sub("[^A-Za-z0-9_-]", "-", socket.gethostname())[:63]
     if not host or not host[0].isalnum():
         host = "OpenWrt"
-    values = {k: v for k, v in profile.items() if k not in ("enabled", "storage")}
+    values = {k: v for k, v in profile.items() if k in PROFILE_KEYS}
+    values["min_free_mib"] = DISK_RESERVE_MIB
     values.update(target="root@localhost", hostname=host, architecture=platform.machine(),
                   root_device="unused", root_filesystem="ext4")
     return values
@@ -195,11 +231,25 @@ def validate(profile):
     if profile["storage"] not in ("ram", "disk"):
         raise ValueError("Invalid storage mode.")
     # JavaScript reads 1000, 1000.0 and 1e3 as the same integer.
-    for key in ("wan_expected_mbps", "lan_expected_mbps", "min_free_mib"):
+    for key in ("wan_expected_mbps", "lan_expected_mbps", "retention_bytes", "retention_count"):
         value = profile[key]
         if type(value) is float and value.is_integer():
             profile[key] = int(value)
-    validate_config(collector_profile(profile))
+    for key, maximum in (("retention_bytes", 2**53 - 1), ("retention_count", 365000)):
+        value = profile[key]
+        if value is not None and (type(value) is not int or not 1 <= value <= maximum):
+            raise ValueError(f"Invalid {key}. Use a positive whole number or leave it blank.")
+    if profile["retention_unit"] not in ("days", "months", "years"):
+        raise ValueError("Choose days, months or years.")
+    labels = profile["port_names"]
+    if not isinstance(labels, dict) or len(labels) > 128:
+        raise ValueError("Expected a map of up to 128 port names.")
+    for port, label in labels.items():
+        if (not isinstance(port, str) or not INTERFACE_NAME.fullmatch(port)
+                or not isinstance(label, str) or not 1 <= len(label) <= 64
+                or label != label.strip() or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", label)):
+            raise ValueError("Each port name must contain 1–64 printable characters.")
+    validate_config(collector_profile(profile), native=True)
     return profile
 
 
@@ -211,15 +261,20 @@ def read_config():
 
 def check_device(profile, *, require_storage=True):
     """Check dynamic conditions. A booting worker retries these checks."""
-    # Optional counters may disappear independently of the two required links.
+    # Missing optional interfaces must not interrupt WAN monitoring.
     for name in (profile["wan_interface"], profile["lan_uplink"]):
+        if not name:
+            continue
         if not (NETWORK / name).is_dir():
             raise ValueError(f"Interface {name} is missing.")
         if not wired_port(NETWORK / name):
             raise ValueError(f"Interface {name} must be a wired Ethernet port.")
     if get_uci("network.wan.device") != profile["wan_interface"]:
         raise ValueError("WAN must match network.wan.device (direct Ethernet).")
-    if not (NETWORK / profile["lan_bridge"] / "brif" / profile["lan_uplink"]).is_dir():
+    bridge = NETWORK / profile["lan_bridge"]
+    if profile["access_point_ipv4"] and not bridge.is_dir():
+        raise ValueError("Choose an existing LAN bridge for access point probes.")
+    if profile["lan_uplink"] and not (bridge / "brif" / profile["lan_uplink"]).is_dir():
         raise ValueError("LAN uplink must belong to the selected bridge.")
     for command in ("ip", "ping", "nslookup", "ucode", "flock"):
         if not shutil.which(command):
@@ -248,6 +303,11 @@ def fingerprint(profile):
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
 
 
+def measurement_id(profile):
+    """Renaming a port or changing retention does not reset active incidents."""
+    return fingerprint({k: v for k, v in profile.items() if k not in RETENTION_FIELDS})
+
+
 def history_path(profile):
     root = DISK if profile["storage"] == "disk" else RUNTIME / "data"
     return root / "history"
@@ -259,6 +319,6 @@ def templates(profile):
         collector_profile(profile),
         history_dir=str(history_path(profile)) + "/",
         chart_dir=str(RUNTIME / "charts") + "/",
-        history_days=30 if persistent else 2,
+        native=True,
         disk_alert=persistent,
     )

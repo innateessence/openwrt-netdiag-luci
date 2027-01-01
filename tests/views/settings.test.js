@@ -8,9 +8,9 @@ const timestamp = Math.floor(Date.now() / 1000);
 const defaults = {...profile, enabled: false};
 const disabled = {state: 'disabled', ts: timestamp, message: '', profile: defaults};
 const members = [
-  {name: 'eth1', bridge: 'br-lan', carrier: false, mbps: null},
-  {name: 'eth2', bridge: 'br-lan', carrier: true, mbps: 2500},
-  {name: 'eth3', bridge: 'br-guest', carrier: true, mbps: 1000},
+  {name: 'eth1', bridge: 'br-lan', wired: true, carrier: false, mbps: null},
+  {name: 'eth2', bridge: 'br-lan', wired: true, carrier: true, mbps: 2500},
+  {name: 'eth3', bridge: 'br-guest', wired: true, carrier: true, mbps: 1000},
 ];
 const button = (root, label) => root.walk().find(node => node.tagName === 'button' && node.textContent === label);
 const field = (root, key) => root.walk().find(node => node.attributes.id === 'nd-setting-' + key);
@@ -146,7 +146,7 @@ test('can show a collector failure when the saved profile cannot be loaded', asy
   assert.doesNotMatch(root.visibleText, /Collector failed/);
 });
 
-test('shows current bridge members and asks for manual selection when no or multiple links have carrier', async () => {
+test('uplink can stay blank regardless of how many wired bridge members have carrier', async () => {
   for (const [count, expected] of [
     [0, /No bridge member reports carrier/],
     [1, /One bridge member has carrier/],
@@ -157,7 +157,7 @@ test('shows current bridge members and asks for manual selection when no or mult
       {...members[1], carrier: count > 0, mbps: count > 0 ? 2500 : null},
       members[2],
     ];
-    const suggested = count === 1 ? {...defaults, lan_uplink: 'eth2', monitored_interfaces: ['eth0', 'eth2']} : defaults;
+    const suggested = {...defaults, lan_uplink: '', monitored_interfaces: ['eth0', ...links.map(port => port.name)]};
     const view = createView('settings', {[paths.config]: '{'}, {
       write: true,
       exec: () => suggestions(links, suggested),
@@ -166,21 +166,28 @@ test('shows current bridge members and asks for manual selection when no or mult
     assert.match(root.visibleText, expected);
     assert.match(root.visibleText, /eth1/);
     assert.match(root.visibleText, /eth2/);
-    assert.doesNotMatch(root.visibleText, /eth3/);
-    if (count > 0) assert.match(root.visibleText, /2500 Mbps/);
+    assert.ok(byId(root, 'nd-monitor-eth3'));
+    assert.ok(!root.walk().some(node => node.attributes['aria-label'] === 'Select eth3'));
+    if (count > 0) assert.match(root.visibleText, /2,?500 Mb\/s/);
     if (count < 2) assert.match(root.visibleText, /Down/);
 
     const uplink = field(root, 'lan_uplink');
-    assert.equal(uplink.value, count === 1 ? 'eth2' : '');
-    if (count === 1) continue;
+    assert.equal(uplink.value, '');
+    assert.equal(field(root, 'lan_expected_mbps').disabled, true);
     const confirm = byId(root, 'nd-confirm-repair');
     confirm.checked = true;
     confirm.listeners.change();
-    assert.equal(button(root, 'Repair & Apply').disabled, true);
+    assert.equal(button(root, 'Repair & Apply').disabled, false);
+    byId(root, 'nd-monitor-eth2').checked = false;
     const selection = root.walk().find(node => node.attributes['aria-label'] === 'Select eth2');
     selection.listeners.click();
     assert.equal(uplink.value, 'eth2');
-    assert.match(field(root, 'monitored_interfaces').value, /eth2/);
+    assert.equal(byId(root, 'nd-monitor-eth2').checked, true);
+    assert.equal(byId(root, 'nd-monitor-eth2').disabled, true);
+    assert.equal(field(root, 'lan_expected_mbps').disabled, false);
+    root.walk().find(node => node.attributes['aria-label'] === 'Clear eth2').listeners.click();
+    assert.equal(uplink.value, '');
+    assert.equal(byId(root, 'nd-monitor-eth2').disabled, false);
     assert.equal(button(root, 'Repair & Apply').disabled, false);
   }
 });
@@ -197,4 +204,139 @@ test('a read-only session disables every editing control and makes no exec reque
     if (save) await save.listeners.click();
     assert.ok(!view.calls.some(call => call[0] === 'exec'));
   }
+});
+
+function editView(config, links = members, storage) {
+  const files = {[paths.config]: config};
+  return createView('settings', files, {
+    write: true, storage,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(links, defaults);
+      const saved = JSON.parse(args[1]);
+      files[paths.config] = saved;
+      files[paths.service] = {...disabled, profile: saved};
+      return {code: 0};
+    },
+  });
+}
+
+test('all interfaces are selectable including bridges, VLANs, radios and loopback', async () => {
+  const links = [...members,
+    {name: 'lo', wired: false}, {name: 'eth0', wired: true}, {name: 'br-lan', wired: false},
+    {name: 'br-lan.20', wired: false}, {name: 'phy0-ap0', bridge: 'br-lan', wired: false}];
+  const config = {...defaults, lan_uplink: '', monitored_interfaces: links.map(port => port.name)};
+  const view = editView(config, links);
+  const root = await view.render();
+  assert.ok(!field(root, 'monitored_interfaces'));
+  for (const {name} of links) {
+    const control = byId(root, 'nd-monitor-' + name);
+    assert.equal(control.checked, true);
+    assert.equal(control.disabled, name === 'eth0');
+    control.checked = false;
+  }
+  assert.ok(!root.walk().some(node => node.attributes['aria-label'] === 'Select phy0-ap0'));
+  field(root, 'lan_bridge').value = '';
+  await button(root, 'Save & Apply').listeners.click();
+  const saved = JSON.parse(writes(view)[0][2][1]);
+  assert.deepEqual(saved.monitored_interfaces, ['eth0']);
+  assert.equal(saved.lan_bridge, '');
+  assert.equal(saved.lan_uplink, '');
+});
+
+test('preserves absent and unchecked ports, detected names and edited aliases after refresh', async () => {
+  const links = [...members, {name: 'eth4', hostnames: ['cloud', 'desk']}];
+  const config = {...defaults, monitored_interfaces: ['eth0', 'eth1', 'eth9'],
+    port_names: {eth9: 'Offline', eth4: 'Router'}};
+  const view = editView(config, links);
+  const root = await view.render();
+  assert.match(root.visibleText, /cloud, desk/);
+  assert.equal(byId(root, 'nd-monitor-eth9').checked, true);
+  assert.equal(byId(root, 'nd-monitor-eth4').checked, false);
+  assert.equal(byId(root, 'nd-name-eth4').value, 'Router');
+  byId(root, 'nd-monitor-eth4').checked = true;
+  byId(root, 'nd-name-eth4').value = '  Office switch  ';
+  byId(root, 'nd-name-eth9').value = '';
+  byId(root, 'nd-name-eth2').value = 'Workstation';
+  links.push({name: 'eth10'});
+  await button(root, 'Refresh interfaces').listeners.click();
+  assert.equal(byId(root, 'nd-monitor-eth10').checked, false);
+  assert.equal(byId(root, 'nd-monitor-eth4').checked, true);
+  await button(root, 'Save & Apply').listeners.click();
+  const saved = JSON.parse(writes(view)[0][2][1]);
+  assert.deepEqual(saved.monitored_interfaces, ['eth0', 'eth1', 'eth9', 'eth4']);
+  assert.deepEqual(saved.port_names, {eth2: 'Workstation', eth4: 'Office switch'});
+});
+
+test('retention round-trips byte counts and supports independent decimal size and age limits', async () => {
+  for (const bytes of [null, 1, 500, 8388608, 10000000000, Number.MAX_SAFE_INTEGER]) {
+    const view = editView({...defaults, retention_bytes: bytes});
+    const root = await view.render();
+    assert.ok(!field(root, 'min_free_mib'));
+    await button(root, 'Save & Apply').listeners.click();
+    assert.equal(JSON.parse(writes(view)[0][2][1]).retention_bytes, bytes);
+  }
+  const view = editView(defaults);
+  const root = await view.render();
+  for (const [size, unit, age, duration, bytes] of [
+    ['', 'GB', '', 'days', null], ['10', 'GB', '', 'months', 10000000000],
+    ['', 'MB', '1', 'years', null], ['0.25', 'TB', '3', 'months', 250000000000],
+  ]) {
+    field(root, 'retention_bytes').value = size;
+    field(root, 'size_unit').value = unit;
+    field(root, 'retention_count').value = age;
+    field(root, 'retention_unit').value = duration;
+    field(root, 'storage').value = 'disk';
+    field(root, 'storage').listeners.change();
+    if (!size && !age) assert.match(root.visibleText, /Both limits are off/);
+    await button(root, 'Save & Apply').listeners.click();
+    const saved = JSON.parse(writes(view).at(-1)[2][1]);
+    assert.equal(saved.retention_bytes, bytes);
+    assert.equal(saved.retention_count, age ? Number(age) : null);
+    assert.equal(saved.retention_unit, duration);
+  }
+});
+
+test('invalid retention and name fields never silently disable a limit or save', async () => {
+  const view = editView(defaults);
+  const root = await view.render();
+  for (const [size, age, alias] of [['0', '3', ''], ['-1', '', ''], ['0.0000001', '', ''],
+    ['', '1.5', ''], ['', '0', ''], ['', '365001', ''], ['', '', 'A'.repeat(65)]]) {
+    field(root, 'retention_bytes').value = size;
+    field(root, 'retention_count').value = age;
+    byId(root, 'nd-name-eth1').value = alias;
+    await button(root, 'Save & Apply').listeners.click();
+    assert.equal(writes(view).length, 0);
+    assert.equal(view.notifications.at(-1)[2], 'error');
+    assert.equal(button(root, 'Save & Apply').disabled, false);
+  }
+});
+
+test('settings use the dashboard link unit without modifying the speed in the profile', async () => {
+  const store = new Map([['netdiag.trafficUnit', 'GB/s']]);
+  const view = editView(defaults, members, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
+  const root = await view.render();
+  assert.match(root.visibleText, /0\.3125 GB\/s/);
+  field(root, 'traffic_unit').value = 'MB/s';
+  field(root, 'traffic_unit').listeners.change();
+  assert.match(root.visibleText, /312\.5 MB\/s/);
+  assert.equal(store.get('netdiag.trafficUnit'), 'MB/s');
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+});
+
+test('typing an uplink name never adds a port that merely matches its prefix', async () => {
+  const view = editView({...defaults, lan_uplink: '', monitored_interfaces: ['eth0']});
+  const root = await view.render();
+  const lan = field(root, 'lan_uplink');
+  lan.value = 'eth1';
+  lan.listeners.input();
+  assert.equal(byId(root, 'nd-monitor-eth1').checked, true);
+  lan.value = 'eth10';
+  lan.listeners.input();
+  lan.listeners.change();
+  assert.equal(byId(root, 'nd-monitor-eth1').checked, false);
+  assert.equal(byId(root, 'nd-monitor-eth10').checked, true);
+  await button(root, 'Save & Apply').listeners.click();
+  const saved = JSON.parse(writes(view)[0][2][1]);
+  assert.deepEqual(saved.monitored_interfaces, ['eth0', 'eth10']);
 });

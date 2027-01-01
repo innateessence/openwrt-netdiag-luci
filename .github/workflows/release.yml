@@ -1,4 +1,4 @@
-name: Test, build and release OpenWrt APK
+name: Diagnostic Dashboard checks and APK release
 on:
   pull_request:
     branches: [main]
@@ -130,12 +130,16 @@ jobs:
 
           Verify the APK and public PEM with SHA256SUMS. See the README for adding the
           verified key to OpenWrt's trust store and installing through LuCI.
-          Configure under **Status → Network Diagnostics Settings**. Monitoring is
+          Configure under **Status → Diagnostic Dashboard → Settings**. Monitoring is
           disabled by default on a new install.
           EOF
+          if [[ -f "docs/releases/$VERSION.md" ]]; then
+            printf '\n' >> "$notes"
+            cat "docs/releases/$VERSION.md" >> "$notes"
+          fi
           gh release create "v$VERSION" \
             "dist/luci-app-netdiag-$VERSION-r1.apk" "dist/netdiag-$VERSION.pem" dist/SHA256SUMS \
-            --target "$GITHUB_SHA" --title "OpenWrt Network Diagnostics $VERSION" \
+            --target "$GITHUB_SHA" --title "OpenWrt Diagnostic Dashboard $VERSION" \
             --prerelease --notes-file "$notes"
 
   screenshots:

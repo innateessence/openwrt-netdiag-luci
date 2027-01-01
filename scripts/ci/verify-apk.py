@@ -43,9 +43,9 @@ def inspect_package(package, apk):
         'arch': 'noarch',
         'license': 'MIT',
         'origin': NAME,
-        'description': 'Configurable network diagnostics dashboard for LuCI',
+        'description': 'Diagnostic Dashboard for LuCI',
         'url': 'https://github.com/innateessence/openwrt-netdiag-luci',
-        'maintainer': 'OpenWrt Network Diagnostics contributors',
+        'maintainer': 'OpenWrt Diagnostic Dashboard contributors',
     }
     for key, value in expected.items():
         expect(info.get(key) == value, f'{key} must be {value!r}')
@@ -103,9 +103,12 @@ def check_payload(package, apk, archive_files):
         'usr/share/netdiag/netdiag/controller.py',
         'usr/share/netdiag/netdiag/native.py',
         'usr/share/netdiag/netdiag/worker.py',
+        'usr/share/netdiag/netdiag/hosts.py',
+        'usr/share/netdiag/netdiag/retention.py',
         'usr/share/netdiag/netdiag/resources/collector/compute.uc',
         'usr/share/netdiag/netdiag/resources/charts/rollup.uc',
         f'{view_base}/netdiag-settings.js',
+        f'{view_base}/netdiag-settings.css',
     }
     expect(required.issubset(archive_files), f'missing required files: {sorted(required - archive_files.keys())}')
     expect(archive_files.keys() == expected,

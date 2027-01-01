@@ -11,6 +11,8 @@ import threading
 import time
 
 from . import native as router
+from . import retention
+from .hosts import port_hostnames
 
 STOP = threading.Event()
 ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
@@ -82,31 +84,39 @@ def matches(path, identity):
         return False
 
 
-def disk_baseline(identity):
+def disk_baseline(identities):
     checkpoint = read_object(router.DISK / "checkpoint.json")
     if checkpoint:
         state = checkpoint.get("state")
-        return (state if isinstance(state, dict) else {}, checkpoint.get("profile") == identity)
+        return (state if isinstance(state, dict) else {}, checkpoint.get("profile") in identities)
     # v0.1.1 maintained independent state directories for RAM and disk.
-    return read_object(router.DISK / "state.json"), matches(router.DISK / "profile.sha256", identity)
+    marker = router.DISK / "profile.sha256"
+    return read_object(router.DISK / "state.json"), any(matches(marker, key) for key in identities)
 
 
 def prepare_state(profile, data, disk_available=True):
     """Restore matching counters and keep the newest valid incident transitions."""
     state_file = data / "state.json"
     marker = data / "profile.sha256"
-    identity = router.fingerprint(profile)
+    identity = router.measurement_id(profile)
     if not disk_available and matches(marker, "pending-" + identity) and state_file.is_file():
         return
     if matches(marker, identity) and state_file.is_file():
         return
 
+    identities = [identity]
+    migration = read_object(router.RUNTIME / "migration.json")
+    if migration.get("new") == identity and isinstance(migration.get("old"), str):
+        old = migration["old"]
+        if old.isascii() and len(old) == 64:
+            identities.append(old)
     previous = read_object(state_file)
     candidates = [previous, read_object(router.RUNTIME / "events.json"),
                   read_object(data / "status.json")]
-    saved = previous if matches(marker, "pending-" + identity) else {}
+    resume = matches(marker, "pending-" + identity) or any(matches(marker, key) for key in identities)
+    saved = previous if resume else {}
     if profile["storage"] == "disk" and disk_available:
-        persisted, same_profile = disk_baseline(identity)
+        persisted, same_profile = disk_baseline(identities)
         candidates.append(persisted)
         if same_profile and journal(persisted) and not saved:
             saved = persisted
@@ -134,12 +144,57 @@ def persist(profile, state, report):
     if profile["storage"] != "disk" or report.get("history", {}).get("status") != "recording":
         return
     try:
-        payload = json.dumps({"profile": router.fingerprint(profile), "state": state})
+        payload = json.dumps({"profile": router.measurement_id(profile), "state": state})
         usage = os.statvfs(router.DISK)
-        if usage.f_bavail * usage.f_frsize > profile["min_free_mib"] * 1048576 + len(payload) + 65536:
+        if usage.f_bavail * usage.f_frsize > router.DISK_RESERVE_MIB * 1048576 + len(payload) + 65536:
             router.atomic(router.DISK / "checkpoint.json", payload)
     except OSError as exc:
         print(f"Could not save disk checkpoint: {exc}", file=sys.stderr, flush=True)
+
+
+def counters(profile, source=Path("/proc/net/dev")):
+    """Read only selected byte counters. No probes or history writes."""
+    selected = set(profile["monitored_interfaces"])
+    ports = {}
+    with source.open(encoding="ascii", errors="replace") as stream:
+        for line in stream:
+            name, _, values = line.partition(":")
+            name = name.strip()
+            if name not in selected:
+                continue
+            fields = values.split()
+            if len(fields) >= 9 and fields[0].isdigit() and fields[8].isdigit():
+                ports[name] = {"rx_bytes": int(fields[0]), "tx_bytes": int(fields[8])}
+    return {"ts": time.time(), "ports": ports, "profile": profile}
+
+
+def stream_traffic(profile, identity):
+    """Refresh the latest RAM snapshot while slower checks run independently."""
+    while not STOP.is_set():
+        try:
+            if read_object(router.RUNTIME / "ready.json") != identity:
+                return
+            snapshot = counters(profile)
+            router.atomic(router.RUNTIME / "traffic.json", json.dumps(snapshot))
+        except ERRORS:
+            # LuCI falls back to minute samples if a live counter is unavailable.
+            pass
+        STOP.wait(5)
+
+
+def apply_retention(history, profile, report):
+    """Allow an updated policy to free space even after writes have paused."""
+    if history is None or report["history"]["status"] not in ("recording", "storage_full"):
+        return
+    try:
+        changed = retention.enforce(history, profile, report["ts"])
+        if changed and report["history"]["status"] == "recording":
+            today = time.strftime("%Y-%m-%d.jsonl", time.gmtime(report["ts"]))
+            if not (history / today).exists():
+                report["history"]["status"] = "sample_too_large"
+    except (OSError, ValueError, OverflowError) as exc:
+        report["history"]["status"] = "retention_error"
+        print(f"History retention failed: {exc}", file=sys.stderr, flush=True)
 
 
 def sample(profile, scripts, lock_fd, refresh):
@@ -162,7 +217,9 @@ def sample(profile, scripts, lock_fd, refresh):
     report = read_object(data / "status.json")
     if not report.get("ts") or report.get("sample", {}).get("wan_interface") != profile["wan_interface"]:
         raise ValueError("Collector returned an incomplete or mismatched sample.")
+    apply_retention(history, profile, report)
     report["profile"] = profile
+    report["port_hosts"] = port_hostnames(router.NETWORK, profile["monitored_interfaces"])
     router.atomic(router.RUNTIME / "status.json", json.dumps(report))
     persist(profile, read_object(data / "state.json"), report)
     router.service_status("running", "Monitoring active.")
@@ -172,7 +229,7 @@ def sample(profile, scripts, lock_fd, refresh):
                   lock_fd, timeout=120)
 
 
-def loop(profile, scripts, identity):
+def loop(profile, scripts, identity, traffic=None):
     retry = 2
     next_chart = 0
     while not STOP.is_set():
@@ -182,6 +239,10 @@ def loop(profile, scripts, identity):
                 raise Stopping()
             if router.read_config() != profile:
                 raise Stopping()
+            # The controller retires the old reports while holding this lock.
+            # Start publishing counters only after this profile has committed.
+            if traffic is not None and traffic.ident is None:
+                traffic.start()
             try:
                 router.check_device(profile, require_storage=False)
             except ERRORS as exc:
@@ -219,7 +280,13 @@ def main():
                 router.atomic(scripts / name, content)
             identity = {"pid": os.getpid(), "profile": router.fingerprint(profile)}
             router.atomic(router.RUNTIME / "ready.json", json.dumps(identity))
-            loop(profile, scripts, identity)
+            traffic = threading.Thread(target=stream_traffic, args=(profile, identity), daemon=True)
+            try:
+                loop(profile, scripts, identity, traffic)
+            finally:
+                STOP.set()
+                if traffic.is_alive():
+                    traffic.join(timeout=1)
     except (Stopping, InterruptedError):
         return 0
     except ERRORS as exc:

@@ -1,49 +1,65 @@
-# OpenWrt Network Diagnostics for LuCI
+# Diagnostic Dashboard for OpenWrt
 
-A self-hosted diagnostic dashboard under **Status → Network Diagnostics** in LuCI. The native OpenWrt APK includes a LuCI configuration page and a supervised collector; no SSH is required to configure or operate the installed app. A separate workstation-based installer remains available for legacy deployments.
+Open **Status → Diagnostic Dashboard** in LuCI. The **Dashboard** tab shows live interface rates, link health, latency, packet loss, DNS timing and incident history. Use **Settings** to change monitoring without SSH. The [prebuilt package](https://github.com/innateessence/openwrt-netdiag-luci/releases) retains the name `luci-app-netdiag` so existing installations can upgrade in place.
 
-- Per-minute WAN/LAN link status, utilization, Ethernet errors, CRC errors, drops, and carrier changes.
-- IPv4/IPv6 reachability, packet loss, latency, jitter, local DNS timing, and optional LAN access-point probes.
-- CPU, temperature (where exposed by the kernel), RAM, root storage, and conntrack utilization.
-- Debounced incident detection and recovery history; day/week/month charts refreshed every two minutes.
-- Up to 30 UTC dates of local JSONL history, with bounded-size chart summaries in RAM.
-- Optional integration with an existing compatible speed-test collector (not installed by this project).
+- **Live traffic** — Use the arrow next to **Refresh** to choose 5, 10, 30 or 60 seconds, or **Off** for manual refresh. The default is 30 seconds. The worker reads byte counters into RAM every five seconds. After two readings the interface table shows rates over the observed interval.
+- **Traffic units** — Select Kb/s, KB/s, Mb/s, MB/s, Gb/s or GB/s. Lowercase b denotes bits and uppercase B denotes bytes. Units are decimal. The browser remembers the unit and refresh interval when local storage is available.
+- **Probes** — Once a minute the router checks IPv4, IPv6 when routed, and local DNS. The **DNS** chart shows `openwrt.org`, `google.com` and `cloudflare.com`. **Latency IPv6** measures ICMP round-trip time. Charts refresh every two minutes and cover 24 hours, 7 days or 30 days.
+- **Router health** — Inspect CPU, available RAM, root storage, connection tracking and supported temperature sensors. An optional integration reads results from an existing speed-test collector.
 
 ## Screenshots (dark mode)
 
 The screenshots show the actual application views with simulated data.
 
-![Network Diagnostics dashboard in dark mode](docs/screenshots/dashboard-dark.png)
+![Diagnostic Dashboard in dark mode](docs/screenshots/dashboard-dark.png)
 
-![Network Diagnostics settings in dark mode](docs/screenshots/settings-dark.png)
+![Diagnostic Dashboard settings in dark mode](docs/screenshots/settings-dark.png)
 
 ## Install through LuCI
 
-Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag-luci/releases) on OpenWrt 25.12 with LuCI and APK. The package is architecture-independent. Allow room for Python 3 and the other dependencies from your OpenWrt feeds. Use a directly connected Ethernet WAN and a bridged LAN. The project has not yet been tested on a physical router.
+Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag-luci/releases) on OpenWrt 25.12 with LuCI and APK. The package is architecture-independent. Allow room for Python 3 and the other dependencies from your OpenWrt feeds. Use a directly connected Ethernet WAN. A LAN uplink and external access point are optional.
 
 1. Download the APK, its matching `netdiag-<version>.pem` **public** key and `SHA256SUMS`. Choose the release assets. The build artifact in GitHub Actions is unsigned.
 2. Verify both files on a trusted computer. Check the public key fingerprint against an independently trusted copy before granting package trust. The release notes give the SHA-256 fingerprint of the DER-encoded public key. Checksums downloaded from the same location alone do not authenticate a publisher.
 3. In **System → Software**, update the package lists. If the key is not already trusted, install `luci-app-filemanager` from the official feeds and refresh LuCI. As an administrator, open **System → File Manager**, browse to `/etc/apk/keys/` and upload the verified PEM using its unique filename. Never overwrite OpenWrt's keys. Skip this step if your router already trusts this key.
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
-5. Go to **Status → Network Diagnostics Settings**. Confirm WAN, LAN bridge, the actual LAN uplink and monitored ports. The form shows bridge members and carrier readings. Choose **Enable monitoring → Save & Apply**. A registered worker may still be waiting for network readiness. Check for a fresh sample under **Status → Network Diagnostics**.
+5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-To check the v0.1.2 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+**Upgrading from v0.1.x** — Install the new APK over the existing version, then hard-refresh LuCI. Your enabled state, selected interfaces and existing history are preserved. The old disk free-space setting is retired. Existing RAM profiles start with 8 MiB and two days, while disk profiles start with 30 days and no size cap. The new DNS series begin with the first new observations. Earlier OpenWrt DNS timings remain available.
+
+To check the v0.2.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.1.2.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.2.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
 
-### Storage, recovery and upgrades
+## Choosing interfaces and names
 
-- The app starts disabled. The private profile at `/etc/netdiag/config.json` is editable in LuCI. A damaged or missing profile can be explicitly repaired from suggested settings. The controller backs up invalid bytes under `/etc/netdiag/config.broken-*` before replacing them.
-- Live readings and chart summaries use RAM. RAM history is limited to two UTC dates and 8 MiB of JSONL, whichever is reached first. Old rows may be discarded earlier on routers with many ports. The default memory alert threshold is 10% of detected RAM, rounded up and capped at 256 MiB.
-- Disk history uses `/root/netdiag-app/history` on a writable, native ext4, f2fs or btrfs block-device root. It keeps up to 30 UTC dates. The free-space floor pauses history writes and disk checkpoints while current readings continue. History resumes when capacity recovers. The optional speed-test CSV timestamps use the router's local time.
-- Changing settings resets counters as needed and preserves recent incident transitions. Each storage location has its own history. Invalid collector state or chart indexes are isolated where possible and rebuilt automatically.
-- Install a newer signed APK through the same LuCI flow. Package removal retains the profile and disk history. The package registers the profile in the standard sysupgrade backup list. Back up any history you want separately. Reinstall the package and its dependencies after a firmware upgrade if they are missing.
-- Stop legacy collection and remove its dashboard before enabling the native service to avoid duplicate probes and menu entries. Legacy history is not migrated automatically.
+New profiles select all discovered interfaces by default. Uncheck interfaces you do not want to track, including virtual devices. The WAN and any explicitly selected uplink stay checked. A bridge and its members may count the same traffic, so avoid adding their rates together.
+
+Leave **LAN uplink** blank if you do not want a dedicated LAN link check. Otherwise select the physical bridge member connected to your AP or switch. **Access point IPv4** is a separate, optional ping through the LAN bridge. Setting an expected link speed of zero accepts any negotiated speed.
+
+The dashboard combines LuCI host hints and DHCP names with local neighbor and bridge forwarding tables. A port behind a switch or AP may show several devices, up to eight names per port. Silent devices and peers without a known name may appear as **Unknown**. Set a **Display name** beside any interface to override the detected names. Clear it and save to restore automatic labeling. These names only affect this app.
+
+## History and recovery
+
+Choose RAM or persistent disk in **Settings**. Set either or both limits, or leave both blank for no automatic eviction. **Save & Apply** takes effect on the next collection. A lower limit can permanently remove old samples from the selected location.
+
+| Maximum size | Maximum age | What the worker keeps |
+| --- | --- | --- |
+| 10 GB | 1 year | Newest complete records within both limits |
+| 10 GB | Blank | Up to 10 billion bytes of history |
+| Blank | 3 months | A rolling three calendar months |
+| Blank | Blank | All recorded history until you remove it or storage is exhausted |
+
+- The size budget covers daily JSONL files. Age uses UTC days, calendar months or calendar years. The worker evicts the oldest data first. Trimming part of a day needs temporary room for the retained portion of that file.
+- RAM history disappears on reboot. New installations default to a two-day, 8 MiB RAM history. Disk mode uses `/root/netdiag-app/history` on a writable ext4, f2fs or btrfs block-device root. Review the limits when switching locations. Existing history stays in its original location.
+- To protect the router, the collector pauses writes near filesystem exhaustion (2 MiB reserve for RAM, 16 MiB for disk, plus write headroom). This does not delete data when limits are blank. Current readings continue in RAM when disk history is unavailable. The chart window remains 30 days even if raw history is retained longer.
+- The private profile at `/etc/netdiag/config.json` is included in sysupgrade backups. Repair a damaged profile in **Settings**. Invalid originals are backed up under `/etc/netdiag/config.broken-*`. Package removal preserves the profile and disk history. Back up history separately before firmware upgrades.
+- Stop any legacy collector and remove its dashboard before enabling the native app to avoid duplicate probes and menu entries. The native package does not import the older SSH installer's history.
 
 ## Building an APK locally
 
@@ -114,7 +130,7 @@ python3 openwrt-netdiag-luci.py --config config.json --check
 python3 openwrt-netdiag-luci.py --config config.json --install
 ```
 
-Sign in to LuCI again if necessary, then open **Status → Network Diagnostics**. Install verifies asset hashes and refuses to overwrite conflicting files. It reloads rpcd and modifies the root crontab; it attempts rollback on interrupted installation. It does not change WAN/LAN configuration or firewall rules. 
+Sign in to LuCI again if necessary, then open **Status → Diagnostic Dashboard**. Install verifies asset hashes and refuses to overwrite conflicting files. It reloads rpcd and modifies the root crontab; it attempts rollback on interrupted installation. It does not change WAN/LAN configuration or firewall rules. 
 
 To remove just the dashboard and chart cron job, using the original profile:
 
@@ -126,7 +142,9 @@ The collector, its per-minute job, and history remain in `/root/netdiag`. To sto
 
 ## Privacy and safety
 
-The router initiates periodic small pings to Cloudflare and Google, sends local resolver queries for example.com and openwrt.org, and may try an HTTPS fallback to example.com if both IPv4 probes fail. Optional AP probes stay on the LAN. No traffic payloads, raw DNS responses or client identities are retained; diagnostic history contains timestamps, aggregated counters, and host/interface labels. History is stored locally and the authenticated LuCI status view receives read-only access to the report and chart summaries. Do not expose LuCI directly to the internet. Keep SSH host-key verification enabled.
+The router sends small ICMP probes to Cloudflare and Google and asks its local DNS resolver for A records for `openwrt.org`, `google.com` and `cloudflare.com`. A failed lookup appears individually. The DNS outage alert requires all three checks to fail repeatedly while IPv4 ping works. If neither IPv4 echo target responds, the collector also tries `https://www.gstatic.com/generate_204`. AP probes use the selected bridge.
+
+Detected hostnames appear in the current LuCI report. The worker keeps packet contents, raw DNS replies and client names out of the daily history. Saved display names are part of the private configuration. Only grant dashboard access to users who should see those details.
 
 ## Source layout
 
@@ -138,7 +156,9 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `netdiag/config.py` | Profile validation and template data |
 | `netdiag/native.py` | Router profile checks, interface discovery and filesystem operations |
 | `netdiag/controller.py` | LuCI apply, repair and service registration |
-| `netdiag/worker.py` | Supervised collection, retries, cancellation and checkpoints |
+| `netdiag/worker.py` | Supervised collection, counter snapshots, retries, cancellation and checkpoints |
+| `netdiag/hosts.py` | Local hostname and bridge-port matching |
+| `netdiag/retention.py` | Calendar and size limits for native history |
 | `netdiag/installer.py` | Tar archive transport and CLI logic |
 | `netdiag/assets.py` | Shared resource loader |
 | `netdiag/resources/collector/` | Separate shell sampler and ucode report computation |
@@ -149,7 +169,7 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `scripts/preview/` | Separate HTML, CSS and JavaScript offline preview harness |
 | `tests/` | Python tests and source syntax checks |
 
-The native package uses the same collector and dashboard sources. The legacy installer still refuses to overwrite existing differing assets: if upgrading a legacy deployment from v0.1.1 or earlier, remove the old dashboard with that exact older installer/profile before installing this version. This updates only the dashboard and chart code. The old legacy collector and history are retained, so the updated sampling and storage safeguards require a fresh collector installation. To migrate, stop its cron job, back up and move the old collector directory out of the way, then run preview before a fresh install or switch to the native APK. Upgrade an existing native APK normally.
+The legacy installer refuses to reuse a collector with different probes. To migrate from an older SSH installation, remove its dashboard using the matching old installer and profile, stop its marked cron job, then back up and move the old collector directory before running a fresh preview. Native APK upgrades do not require those steps.
 
 ## Development
 

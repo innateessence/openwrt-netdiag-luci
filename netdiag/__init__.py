@@ -1,1 +1,1 @@
-"""Shared OpenWrt network diagnostics code and resources."""
+"""Shared Diagnostic Dashboard code and resources for OpenWrt."""

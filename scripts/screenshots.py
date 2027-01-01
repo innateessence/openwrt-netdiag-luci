@@ -16,7 +16,8 @@ from netdiag.assets import dashboard_source, dashboard_styles
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
              lan_expected_mbps=2500,access_point_ipv4='192.0.2.10',storage='disk',
-             min_free_mib=4096,nvme_controller='nvme0',speedtest_enabled=True)
+             retention_bytes=10000000000,retention_count=3,retention_unit='months',
+             port_names={'eth2':'Media server'},nvme_controller='nvme0',speedtest_enabled=True)
 now=int(time.time())
 def port(speed,rx,tx):
     return dict(up=bool(speed),mbps=speed,duplex='full' if speed else None,rx_mbps=rx,tx_mbps=tx,
@@ -27,11 +28,13 @@ sample=dict(ts=now,route4=True,route6=True,speedtest_running=False,https_fallbac
             wan_interface=PROFILE['wan_interface'],
             ports={'eth0':port(10000,126.4,18.3),'eth1':port(2500,18,80),'eth2':port(1000,1,2),'eth3':port(None,0,0)},
             changes=[],probes={k:probe(v) for k,v in [('cf',5.4),('google',6.7),('ap',.4),('cf6',5.8),('google6',7.5)]},
-            dns={'example':dict(ok=True,elapsed_ms=10),'openwrt':dict(ok=True,elapsed_ms=20)},
+            dns={'openwrt':dict(ok=True,elapsed_ms=20),'google':dict(ok=True,elapsed_ms=10),
+                 'cloudflare':dict(ok=True,elapsed_ms=12)},
             system=dict(cpu_c=44,nvme_c=37,ram_available_mib=7000,disk_free_mib=480000,conntrack=4488,conntrack_max=262144,conntrack_pct=1.71,cpu_busy_pct=3.2))
-status=dict(schema=1,host='demo-router',ts=now,seq=2,active={},profile=PROFILE,events=[
-    dict(seq=1,ts=now-1600,since=now-1600,key='lan_link',action='open',message='LAN uplink link renegotiated'),
-    dict(seq=2,ts=now-1500,since=now-1600,key='lan_link',action='recovered',message='LAN uplink link recovered')],
+hosts = {'eth0': ['gateway'], 'eth1': ['living-room-ap', 'laptop'], 'eth2': ['nas']}
+status=dict(schema=1,port_hosts=hosts,host='demo-router',ts=now,seq=2,active={},profile=PROFILE,events=[
+    dict(seq=1,ts=now-1600,since=now-1600,key='lan_link',action='open',message='LAN uplink renegotiated'),
+    dict(seq=2,ts=now-1500,since=now-1600,key='lan_link',action='recovered',message='LAN uplink recovered')],
     latest_speedtest=dict(local_time='Demo result',ok=True,idle_ms=4.45,jitter_ms=.2,loss_pct=0,download_mbps=4899,upload_mbps=4590,down_added_ms=.8,up_added_ms=.2),sample=sample)
 charts={}
 for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
@@ -40,9 +43,9 @@ for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
     for i in range(slots):
         w=.7*math.sin(i/13)+.2*math.sin(i*1.9)
         spike=max(0,1-abs(i-110)/10)*3
-        metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,10,20,102,20,44,37,3.2,1.71,5.8,7.5]
+        metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,20,10,12,102,20,44,37,3.2,1.71,5.8,7.5]
         rows.append([start+i*step,step//60,0,0,*metrics])
-    charts[k]=dict(version=1,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
+    charts[k]=dict(version=2,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, _format, *args):
         pass
@@ -61,6 +64,8 @@ def main():
         directory = Path(temp)
         shutil.copytree(ROOT / 'scripts/preview', directory, dirs_exist_ok=True)
         (directory / 'dashboard.css').write_text(dashboard_styles(), encoding='utf-8')
+        styles = ROOT / 'package/files/www/luci-static/resources/view/status/netdiag-settings.css'
+        shutil.copyfile(styles, directory / 'settings.css')
         (directory / 'profile.json').write_text(json.dumps(PROFILE), encoding='utf-8')
         interfaces = [
             dict(name='eth0', bridge=None, carrier=True, mbps=10000),
@@ -68,7 +73,10 @@ def main():
             dict(name='eth2', bridge='br-lan', carrier=True, mbps=1000),
             dict(name='eth3', bridge='br-lan', carrier=False, mbps=None),
         ]
+        for item in interfaces:
+            item.update(wired=True, hostnames=hosts.get(item['name'], []))
         fixtures = dict(
+            traffic=dict(ts=now, ports={}, profile=PROFILE),
             status=status,
             service=dict(state='running', ts=now, message='', profile=PROFILE),
             suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces),
@@ -87,7 +95,8 @@ def main():
                                         color_scheme='dark')
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                page.goto(f'http://127.0.0.1:{server.server_port}/index.html')
+                tab = name.split('-')[0]
+                page.goto(f'http://127.0.0.1:{server.server_port}/index.html?tab={tab}')
                 page.locator('#site > *').first.wait_for()
                 if name == 'dashboard-dark':
                     page.get_by_text('Operational', exact=True).wait_for()

@@ -72,7 +72,7 @@ def main(argv=None):
 
     mode = "install" if args.install else "remove" if args.remove else "check"
     target = config["target"]
-    print(f"OpenWrt Network Diagnostics | {target} | {mode}", flush=True)
+    print(f"OpenWrt Diagnostic Dashboard | {target} | {mode}", flush=True)
     if mode == "install":
         print("Install or reuse the collector and read-only LuCI dashboard.", flush=True)
     elif mode == "remove":
@@ -89,4 +89,4 @@ def main(argv=None):
         parser.exit(1, f"STOP: SSH or setup exited with code {result.returncode}. Review the output above.\n")
     if mode == "install":
         host = target.split("@", 1)[1]
-        print(f"Open Status > Network Diagnostics\nhttps://{host}/cgi-bin/luci/admin/status/netdiag")
+        print(f"Open Status > Diagnostic Dashboard\nhttps://{host}/cgi-bin/luci/admin/status/netdiag")

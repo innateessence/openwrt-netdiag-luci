@@ -335,6 +335,58 @@ class DataTests(unittest.TestCase):
         self.assertEqual(json.loads(self.state_path.read_text())["lastSuccess"], fresh)
         self.assertNotIn("speedtest", self.collect()["active"])
 
+    def test_three_dns_targets_and_failure_threshold(self):
+        targets = {"openwrt": "openwrt.org", "google_dns": "google.com", "cloudflare": "cloudflare.com"}
+        script = collector_sources(self.config)["collect.sh"]
+        checks = [line.split()[1:3] for line in script.splitlines() if line.startswith("dns ")]
+        self.assertEqual(checks, [list(pair) for pair in targets.items()])
+        self.assertIn("https://www.gstatic.com/generate_204", script)
+        (self.probes / "cf").write_text("5 packets transmitted, 5 packets received\n")
+        for index, (probe, domain) in enumerate(targets.items(), start=1):
+            (self.probes / probe).write_text(f"0 10.00 10.0{index}")
+            (self.probes / (probe + ".txt")).write_text(f"Name: {domain}\nAddress: 192.0.2.{index}\n")
+        first = self.collect()
+        self.assertEqual({key: value["elapsed_ms"] for key, value in first["sample"]["dns"].items()},
+                         {"openwrt": 10, "google": 20, "cloudflare": 30})
+        self.assertEqual(self.rollup()["day"]["rows"][-1][13:16], [10, 20, 30])
+        (self.probes / "openwrt").write_text("1 10 11")
+        (self.probes / "google_dns").write_text("1 10 11")
+        for _ in range(4):
+            partial = self.collect()
+            self.assertNotIn("dns", partial["active"])
+        (self.probes / "cloudflare").write_text("1 10 11")
+        for _ in range(3):
+            failed = self.collect()
+        self.assertIn("dns", failed["active"])
+        self.assertEqual(sum(row[3] for row in self.rollup()["day"]["rows"]), 3)
+        (self.probes / "openwrt").write_text("0 10 10.25")
+        self.collect()
+        self.assertNotIn("dns", self.collect()["active"])
+
+    def test_older_dns_data_keeps_only_matching_domains(self):
+        row = self.row(NOW)
+        row.update(ports={"eth0": {"rx_mbps": 0.000032, "tx_mbps": 8}}, wan_interface="eth0",
+                   dns={"previous": {"ok": True, "elapsed_ms": 50}, "openwrt": {"ok": True, "elapsed_ms": 10}})
+        self.day.write_text(json.dumps(row) + "\n")
+        chart = self.rollup()["day"]
+        self.assertEqual(chart["version"], 2)
+        self.assertEqual(chart["rows"][0][13:18], [10, None, None, 0.000032, 8])
+
+    def test_native_blank_limits_do_not_apply_legacy_cutoffs_or_require_a_lan(self):
+        from netdiag import native, worker
+        profile = dict(native.DEFAULTS, retention_bytes=None, retention_count=None, lan_bridge="")
+        previous = self.history_row(NOW - 400 * 86400)
+        source = native.templates(profile)["compute.uc"]
+        source = replace_once(source, "let now = time(),", f"let now = {NOW},")
+        self.execute("compute.uc", source, [self.probes, self.history])
+        report = json.loads((self.data / "status.json").read_text())
+        self.assertEqual(report["history"]["status"], "recording")
+        worker.apply_retention(self.history, profile, report)
+        self.assertTrue(previous.is_file())
+        self.assertEqual(list(report["sample"]["ports"]), ["eth0"])
+        self.assertNotIn("_link", report["active"])
+        self.assertNotIn("ap", report["active"])
+
 
 if __name__ == "__main__":
     unittest.main()
