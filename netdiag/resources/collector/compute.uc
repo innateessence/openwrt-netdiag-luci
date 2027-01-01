@@ -189,6 +189,7 @@ function route(name) {
 }
 let route4=route('r4'), route6=route('r6');
 let probes={ap:ping('ap'), cf:ping('cf'), google:ping('google')};
+if (@ND_AP_IPV6_ENABLED@) probes.ap6=ping('ap6');
 if (route6) { probes.cf6=ping('cf6'); probes.google6=ping('google6'); }
 let checks={openwrt:dns('openwrt'), google:dns('google_dns'), cloudflare:dns('cloudflare')};
 let checks6={openwrt:dns('openwrt6',true), google:dns('google_dns6',true), cloudflare:dns('cloudflare6',true)};
@@ -216,7 +217,7 @@ for (let label in @ND_PORTS@) {
     let d=link.delta;
     let bad=max(d.rx_errors ?? 0,d.rx_crc_errors ?? 0,d.rx_missed_errors ?? 0)+(d.tx_errors ?? 0);
     let drops=(d.rx_dropped ?? 0)+(d.tx_dropped ?? 0);
-    watch(label+'_errors',fresh ? bad>=3 : null,label+' errors increasing (RX '+d.rx_errors+', CRC '+d.rx_crc_errors+', TX '+d.tx_errors+', missed '+d.rx_missed_errors+')',2,3);
+    watch(label+'_errors',fresh ? bad>=3 : null,label+' errors increasing (RX '+d.rx_errors+', CRC Errors '+d.rx_crc_errors+', TX '+d.tx_errors+', missed '+d.rx_missed_errors+')',2,3);
     watch(label+'_drops',fresh ? drops>=100 : null,label+' dropping packets ('+drops+' in last interval)',3,3);
     watch(label+'_flaps',fresh ? d.carrier_changes>=4 : null,label+' repeated carrier changes ('+d.carrier_changes+')',1,3);
     ports[label]=link;
@@ -238,13 +239,29 @@ let noPing=https==1 ? 'Both IPv4 ping targets failed but HTTPS worked. Check ICM
            (https==0 ? 'Both WAN IPv4 ping targets and a fallback HTTPS request failed.' :
                        'Neither WAN IPv4 ping target replied.');
 watch('wan_route', ports['@ND_WAN@'].up ? !route4 : null, 'No IPv4 default route on @ND_WAN@',2);
-watch('wan_v4', testable ? !any4 : null,noPing,2);
-watch('wan_v6', v6seen && testable && any4 ? !any6 : null, 'IPv6 previously worked. Check route and both IPv6 probe targets.',5);
-watch('ap', @ND_AP_ENABLED@ && (!'@ND_LAN@' || ports['@ND_LAN@']?.up) ? !probes.ap.received : null, 'Access point management address unreachable over @ND_BRIDGE@',3);
-let both=testable && any4 && !busy;
-watch('loss',both ? (a.loss_pct>=20 && b.loss_pct>=20) : null,'Both IPv4 targets losing at least 20% of probes',3);
-watch('latency',both ? (a.avg_ms>50 && b.avg_ms>50) : null,'Both IPv4 targets averaging over 50 ms',3);
-watch('jitter',both ? (a.jitter_ms>20 && b.jitter_ms>20) : null,'Both IPv4 targets have over 20 ms jitter',3);
+// One reply disproves a two-target outage. Silence is only evidence when
+// both commands actually sent packets, or a known IPv6 route disappeared.
+let failed4=any4 ? false : (a.sent && b.sent ? true : null);
+let failed6=!route6 ? true : (any6 ? false : (probes.cf6.sent && probes.google6.sent ? true : null));
+watch('wan_v4', testable ? failed4 : null,noPing,2);
+watch('wan_v6', v6seen && testable && any4 ? failed6 : null, 'IPv6 previously worked. Check route and both IPv6 probe targets.',5);
+let lanAvailable=!'@ND_LAN@' || ports['@ND_LAN@']?.up;
+watch('ap', @ND_AP_ENABLED@ && lanAvailable && probes.ap.sent ? !probes.ap.received : null,
+      'Access point IPv4 address unreachable over @ND_BRIDGE@',3);
+watch('ap6', lanAvailable && probes.ap6?.sent ? !probes.ap6.received : null,
+      'Access point IPv6 address unreachable over @ND_BRIDGE@',3);
+function bothBad(field, threshold, inclusive) {
+    if (!testable || !any4 || busy) return null;
+    let unknown=false;
+    for (let v in [a[field],b[field]]) {
+        if (v==null) unknown=true;
+        else if (inclusive ? v<threshold : v<=threshold) return false;
+    }
+    return unknown ? null : true;
+}
+watch('loss',bothBad('loss_pct',20,true),'Both IPv4 targets losing at least 20% of probes',3);
+watch('latency',bothBad('avg_ms',50,false),'Both IPv4 targets averaging over 50 ms',3);
+watch('jitter',bothBad('jitter_ms',20,false),'Both IPv4 targets have over 20 ms jitter',3);
 let goodDNS=filter(values(checks), result=>result.ok);
 let slowDNS=filter(goodDNS, result=>result.elapsed_ms>=500);
 let attemptedDNS=filter(values(checks), result=>result.sent>0);
@@ -452,6 +469,9 @@ let report={schema:1,host:'@ND_HOST@',ts:now,seq,active,events,latest_speedtest:
             history:{mode:persistent ? 'disk' : 'ram',status:historyStatus},state_recovered_at:recoveredAt};
 let state={ts:now,boot,running,totals,ports,seq,events,active,streaks,v6seen,speed,lastSuccess,
            speedObservedSince,day,recoveredAt};
+// A restart after committing the state must not strand a notification.
+if (native && length(alerts))
+    write('alerts.pending.json',{host:'@ND_HOST@',events:alerts});
 write('state.json',state);
 write('status.json',report);
 for (let e in alerts) printf('netdiag %s %s %s\n',e.action,e.key,e.message);

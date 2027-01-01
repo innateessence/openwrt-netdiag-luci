@@ -23,6 +23,11 @@ RUNTIME = Path("/tmp/netdiag-app")
 DISK = Path("/root/netdiag-app")
 NETWORK = Path("/sys/class/net")
 DISK_RESERVE_MIB = 16
+V04_DEFAULTS = {
+    "access_point_ipv6": None,
+    "wan_download_mbps": 0,
+    "wan_upload_mbps": 0,
+}
 V03_DEFAULTS = {
     "traffic_auto_base": "bits",
     "ping_interval": 1,
@@ -53,6 +58,7 @@ DEFAULTS = {
     "retention_unit": "days",
     "port_names": {},
     **V03_DEFAULTS,
+    **V04_DEFAULTS,
 }
 
 
@@ -195,8 +201,10 @@ def suggested(links):
     return profile
 
 
-NON_MEASUREMENT_FIELDS = {"retention_bytes", "retention_count", "retention_unit", "port_names", *V03_DEFAULTS}
-V02_FIELDS = DEFAULTS.keys() - V03_DEFAULTS.keys()
+NON_MEASUREMENT_FIELDS = {"retention_bytes", "retention_count", "retention_unit", "port_names",
+                          *V03_DEFAULTS, *V04_DEFAULTS}
+V03_FIELDS = DEFAULTS.keys() - V04_DEFAULTS.keys()
+V02_FIELDS = V03_FIELDS - V03_DEFAULTS.keys()
 OLD_FIELDS = (DEFAULTS.keys() - NON_MEASUREMENT_FIELDS) | {"min_free_mib"}
 LEGACY_DEFAULT_FREE_MIB = 4096
 
@@ -257,7 +265,7 @@ def upgrade_v01(profile):
 
 
 def initialize_profile():
-    """Initialize once or migrate an exact v0.1.x or v0.2.x profile."""
+    """Migrate only exact, recognized profile versions."""
     if not CONFIG.exists():
         profile = suggested(interfaces(resolve=False))
     else:
@@ -266,10 +274,12 @@ def initialize_profile():
             if not isinstance(profile, dict):
                 return
             legacy = profile.keys() == OLD_FIELDS
-            if not legacy and profile.keys() != V02_FIELDS:
+            if not legacy and profile.keys() not in (V02_FIELDS, V03_FIELDS):
                 preserve_migration(validate(profile))
                 return
-            profile.update(V03_DEFAULTS)
+            if legacy or profile.keys() == V02_FIELDS:
+                profile.update(V03_DEFAULTS)
+            profile.update(V04_DEFAULTS)
             if legacy:
                 upgrade_v01(profile)
             else:
@@ -286,6 +296,7 @@ def collector_profile(profile):
     if not host or not host[0].isalnum():
         host = "OpenWrt"
     values = {k: v for k, v in profile.items() if k in PROFILE_KEYS}
+    values["access_point_ipv6"] = profile["access_point_ipv6"]
     values["min_free_mib"] = DISK_RESERVE_MIB
     values.update(target="root@localhost", hostname=host, architecture=platform.machine(),
                   root_device="unused", root_filesystem="ext4")
@@ -308,6 +319,10 @@ def validate(profile):
         raise ValueError("Choose bits or bytes for automatic traffic units.")
     for key in ("wan_expected_mbps", "lan_expected_mbps", "retention_bytes", "retention_count", *INTERVAL_CHOICES):
         profile[key] = normalize_integer(profile[key])
+    for key in ("wan_download_mbps", "wan_upload_mbps"):
+        value = profile[key] = normalize_integer(profile[key])
+        if type(value) is not int or not 0 <= value <= 400000:
+            raise ValueError(f"Invalid {key}. Enter a whole number between 0 and 400000.")
     for key, choices in INTERVAL_CHOICES.items():
         value = profile[key]
         if type(value) is not int or value not in choices:
@@ -356,7 +371,7 @@ def check_device(profile, *, require_storage=True):
     if get_uci("network.wan.device") != profile["wan_interface"]:
         raise ValueError("WAN must match network.wan.device (direct Ethernet).")
     bridge = NETWORK / profile["lan_bridge"]
-    if profile["access_point_ipv4"] and not bridge.is_dir():
+    if (profile["access_point_ipv4"] or profile["access_point_ipv6"]) and not bridge.is_dir():
         raise ValueError("Choose an existing LAN bridge for access point probes.")
     if profile["lan_uplink"] and not (bridge / "brif" / profile["lan_uplink"]).is_dir():
         raise ValueError("LAN uplink must belong to the selected bridge.")
@@ -389,7 +404,10 @@ def fingerprint(profile):
 
 def measurement_id(profile):
     """Changing display, sampling or retention options keeps active incidents."""
-    return fingerprint({k: v for k, v in profile.items() if k not in NON_MEASUREMENT_FIELDS})
+    fields = {k: v for k, v in profile.items() if k not in NON_MEASUREMENT_FIELDS}
+    if profile.get("access_point_ipv6"):
+        fields["access_point_ipv6"] = profile["access_point_ipv6"]
+    return fingerprint(fields)
 
 
 def history_path(profile):

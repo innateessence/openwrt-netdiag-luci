@@ -1,124 +1,316 @@
+#nd-settings {
+  --paper: #fff;
+  --ink: #16263c;
+  --muted: #53687f;
+  --line: #dce3ea;
+  --control: #f5f8fb;
+  --edge: #bcccdc;
+  --blue: #1b65dc;
+  --green: #087557;
+  --healthy: #e8f8ef;
+  --amber: #99560e;
+  --red: #b2393f;
+  container: settings / inline-size;
+  color: var(--ink);
+  font: 14px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  max-width: 1320px;
+  min-width: 0;
+  margin: 6px auto 32px;
+  text-align: left;
+}
+
+#nd-settings.nd-dark {
+  color-scheme: dark;
+  --paper: #1f2936;
+  --ink: #f0f5fd;
+  --muted: #b2c2d6;
+  --line: #39475a;
+  --control: #192330;
+  --edge: #4e627a;
+  --blue: #83bbff;
+  --green: #73dcb1;
+  --healthy: #153f34;
+  --amber: #ffce87;
+  --red: #ff938f;
+}
+
+#nd-settings * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
 #nd-settings [hidden] {
   display: none !important;
 }
 
-#nd-settings {
-  max-width: 1320px;
-  margin-inline: auto;
-}
-
-#nd-settings .cbi-section {
-  margin: 1.25rem 0 0;
-}
-
-#nd-settings .cbi-section + .cbi-section {
-  border-top: 1px solid var(--border-color-medium, #8885);
-  padding-top: 1.1rem;
-}
-
-#nd-settings .cbi-section > h3 {
-  margin: 0 0 .85rem;
-  line-height: 1.35;
-}
-
-#nd-settings .cbi-section > p {
-  line-height: 1.48;
-  margin-block: .5rem .85rem;
-}
-
-#nd-settings .cbi-section > :last-child {
-  margin-bottom: 0;
-}
-
-#nd-settings .cbi-value-description {
-  margin-top: .35rem;
-  line-height: 1.45;
-}
-
-#nd-settings .cbi-value-field > :is(select, input:not([type="checkbox"])) {
-  width: min(100%, 17rem);
-  min-width: 0;
-  box-sizing: border-box;
-}
-
-#nd-settings .nd-pair,
+#nd-settings .nd-heading,
 #nd-settings .nd-toolbar,
-#nd-settings .nd-toolbar label,
-#nd-settings .nd-ports label {
+#nd-settings .nd-disable,
+#nd-settings .nd-ports label,
+#nd-settings .cbi-page-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: .65rem;
+  flex-wrap: wrap;
+  gap: 10px;
   margin: 0;
 }
 
-#nd-settings .nd-pair input {
-  width: 10rem;
-  min-width: 0;
+#nd-settings .nd-heading {
+  gap: 14px;
+  margin-bottom: 16px;
 }
 
-#nd-settings .nd-pair select,
-#nd-settings .nd-toolbar select {
-  min-width: 0;
+#nd-settings h2,
+#nd-settings h3,
+#nd-settings h4 {
+  padding: 0;
+  margin: 0;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -.26px;
+}
+
+#nd-settings h2 {
+  font-size: 24px;
+  letter-spacing: -.65px;
+}
+
+#nd-settings h3 {
+  font-size: 16px;
+  padding: 13px 18px;
+}
+
+#nd-settings .nd-help,
+#nd-settings .nd-note,
+#nd-settings .nd-service,
+#nd-settings .nd-queue,
+#nd-settings .nd-toolbar,
+#nd-settings p {
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#nd-settings .nd-service {
+  background: var(--control);
+  border-radius: 16px;
+  font-weight: 600;
+  padding: 4px 10px;
+}
+
+#nd-settings .nd-service[data-running="true"] {
+  color: var(--green);
+  background: var(--healthy);
+}
+
+#nd-settings .nd-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+#nd-settings .cbi-section {
+  display: block;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#nd-settings > .cbi-section,
+#nd-settings .cbi-page-actions {
+  margin: 16px 0 0;
+}
+
+#nd-settings .cbi-value,
+#nd-settings .nd-note,
+#nd-settings .nd-disable,
+#nd-settings .nd-queue,
+#nd-settings .nd-toolbar,
+#nd-settings h4 {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 0;
+  padding: 10px 18px;
+}
+
+#nd-settings .cbi-section > p {
+  margin: 0;
+  padding: 0 18px 12px;
+}
+
+#nd-settings h4 {
+  padding-bottom: 4px;
+}
+
+#nd-settings .cbi-value,
+#nd-settings .nd-disable {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(230px, 42%);
+  gap: 16px;
+}
+
+#nd-settings .nd-columns .cbi-value {
+  grid-template-columns: minmax(0, 1fr) minmax(154px, 48%);
+}
+
+#nd-settings .cbi-value-title,
+#nd-settings .nd-metric-days label,
+#nd-settings .nd-ports label,
+#nd-settings .nd-disable {
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+#nd-settings .cbi-value-title,
+#nd-settings .nd-metric-days label {
+  display: block;
+  float: none;
   width: auto;
+  padding: 0;
+  margin: 0;
 }
 
-#nd-settings .nd-toolbar {
-  justify-content: space-between;
-  margin: 1rem 0;
+#nd-settings .nd-help {
+  margin-top: 2px;
+}
+
+#nd-settings .cbi-value-field {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  margin: 0;
+  padding: 0;
+}
+
+#nd-settings :is(input:not([type="checkbox"]), select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 5px 10px;
+  margin: 0;
+  color: var(--ink);
+  background-color: var(--control);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  box-shadow: none;
+}
+
+#nd-settings input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+#nd-settings input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--blue);
+}
+
+#nd-settings :is(select, input):disabled {
+  opacity: .7;
+}
+
+#nd-settings :is(select, input, button):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+#nd-settings .nd-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(94px, 30%);
+  gap: 10px;
+  width: 100%;
 }
 
 #nd-settings .nd-metric-days {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  max-width: 64rem;
-  gap: 1rem 1.25rem;
-  margin: 1rem 0 1.1rem;
+  gap: 12px 16px;
+  padding: 2px 18px 14px;
 }
 
-#nd-settings .nd-metric-days label {
-  display: block;
-  margin: 0 0 .5rem;
-  line-height: 1.4;
+#nd-settings .nd-metric-days > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+#nd-settings .nd-queue {
   font-weight: 600;
 }
 
-#nd-settings .nd-metric-days input {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  margin: 0;
+#nd-settings .nd-queue[data-state="retrying"],
+#nd-settings .nd-queue[data-state="paused"] {
+  color: var(--amber);
+}
+
+#nd-settings .nd-queue[data-state="error"],
+#nd-settings .nd-error {
+  color: var(--red);
+}
+
+#nd-settings .nd-toolbar {
+  justify-content: space-between;
 }
 
 #nd-settings .nd-ports {
   overflow-x: auto;
+  border-radius: 0 0 12px 12px;
 }
 
 #nd-settings .nd-ports table {
   width: 100%;
+  margin: 0;
   border-collapse: collapse;
   text-align: left;
-  font-variant-numeric: tabular-nums;
+  font: inherit;
+  font-size: 13px;
 }
 
 #nd-settings .nd-ports th,
 #nd-settings .nd-ports td {
-  padding: .65rem .6rem;
-  border-bottom: 1px solid currentColor;
-  border-color: color-mix(in srgb, currentColor 17%, transparent);
+  padding: 10px 12px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
   vertical-align: middle;
   text-align: left;
 }
 
-#nd-settings .nd-ports label {
-  flex-wrap: nowrap;
-  font-weight: 600;
+#nd-settings .nd-ports th {
+  font-size: 12px;
+  background: var(--control);
+  color: var(--muted);
 }
 
-#nd-settings .nd-ports input[type="checkbox"] {
-  margin: 0;
-  width: 1rem;
-  height: 1rem;
+#nd-settings .nd-ports :is(td, th):first-child {
+  padding-left: 18px;
+}
+
+#nd-settings .nd-ports :is(td, th):last-child {
+  padding-right: 18px;
+}
+
+#nd-settings .nd-ports label {
+  flex-wrap: nowrap;
 }
 
 #nd-settings .nd-ports input:checked:disabled {
@@ -127,8 +319,9 @@
 
 #nd-settings .nd-ports small {
   display: block;
-  opacity: .8;
-  padding-left: 1.65rem;
+  color: var(--muted);
+  padding-left: 27px;
+  font-size: 12px;
 }
 
 #nd-settings .nd-ports td:nth-child(2) {
@@ -141,21 +334,64 @@
 }
 
 #nd-settings .nd-ports input[type="text"] {
-  box-sizing: border-box;
   min-width: 9rem;
-  width: 100%;
   max-width: 19rem;
 }
 
-#nd-settings .nd-ports button {
-  padding: .35rem .85rem;
+#nd-settings button {
+  height: auto;
+  min-height: 34px;
+  padding: 6px 12px;
+  color: var(--ink);
+  background: var(--control);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: none;
+  text-shadow: none;
+  white-space: normal;
+}
+
+#nd-settings button:hover {
+  border-color: var(--blue);
+}
+
+#nd-settings .cbi-button-apply {
+  color: var(--paper);
+  background: var(--blue);
+  border-color: var(--blue);
 }
 
 #nd-settings .cbi-page-actions {
+  justify-content: flex-start;
+  flex-direction: row-reverse;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+#nd-settings .cbi-page-actions button {
+  margin: 0;
+}
+
+#nd-settings .cbi-page-actions [role="status"]:empty {
+  display: none;
+}
+
+#nd-settings .cbi-page-actions .cbi-section {
+  padding: 14px;
+  flex-basis: 100%;
+}
+
+#nd-settings .cbi-page-actions .cbi-section > p {
+  padding-inline: 0;
+}
+
+#nd-settings .cbi-page-actions .cbi-section > label {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 1rem;
+  gap: 8px;
 }
 
 #nd-settings .nd-mobile-label {
@@ -164,103 +400,36 @@
 
 @media (max-width: 854px) {
   #nd-settings {
-    padding-inline: .6rem;
+    padding-inline: 8px;
   }
 }
 
-@media (max-width: 760px) {
+@container settings (max-width: 850px) {
+  #nd-settings .nd-columns {
+    grid-template-columns: 1fr;
+  }
+
+  #nd-settings .nd-columns .cbi-value {
+    grid-template-columns: minmax(0, 1fr) minmax(230px, 42%);
+  }
+}
+
+@container settings (max-width: 740px) {
   #nd-settings .nd-metric-days {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: .75rem;
+    gap: 10px;
   }
-}
 
-@media (max-width: 720px) {
   #nd-settings .nd-mobile-label {
     display: inline;
-    opacity: .8;
+    color: var(--muted);
   }
 
   #nd-settings .nd-alias-label {
     display: block;
-    margin-bottom: .35rem;
+    margin-bottom: 5px;
   }
 
-  #nd-settings .nd-ports td:nth-child(5) {
-    align-self: end;
-  }
-
-  #nd-settings .nd-ports input[type="text"] {
-    min-width: 0;
-  }
-
-  #nd-settings .nd-ports button {
-    padding: .45rem;
-    min-width: 6rem;
-  }
-
-  #nd-settings .nd-ports input[type="text"] {
-    max-width: none;
-  }
-}
-
-@media (max-width: 600px) {
-  #nd-settings .cbi-value {
-    display: block;
-  }
-
-  #nd-settings .cbi-value:last-child {
-    border-bottom: 0;
-    padding-bottom: 0;
-  }
-
-  #nd-settings .cbi-value-title {
-    display: block;
-    float: none;
-    text-align: left;
-    width: auto;
-    padding: 0;
-    margin: 0;
-  }
-
-  #nd-settings .cbi-value-field {
-    margin: .5rem 0 0;
-    min-width: 0;
-  }
-
-  #nd-settings .cbi-value-field > :is(select, input:not([type="checkbox"])) {
-    width: 100%;
-  }
-
-  #nd-settings .nd-toggle {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: .6rem;
-    align-items: center;
-  }
-
-  #nd-settings .nd-toggle .cbi-value-field {
-    display: contents;
-  }
-
-  #nd-settings .nd-toggle input {
-    grid-area: 1 / 1;
-    width: 1rem;
-    height: 1rem;
-    margin: 0;
-  }
-
-  #nd-settings .nd-toggle .cbi-value-title {
-    grid-area: 1 / 2;
-  }
-
-  #nd-settings .nd-toggle .cbi-value-description {
-    grid-column: 1 / -1;
-  }
-
-}
-
-@media (max-width: 720px) {
   #nd-settings .nd-ports thead {
     position: absolute;
     width: 1px;
@@ -271,15 +440,18 @@
 
   #nd-settings .nd-ports tr {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 42%);
     align-items: center;
-    padding: .6rem 0;
-    border-top: 1px solid color-mix(in srgb, currentColor 17%, transparent);
+    padding: 8px 14px;
+    gap: 4px 8px;
+    border-top: 1px solid var(--line);
   }
 
-  #nd-settings .nd-ports td {
+  #nd-settings .nd-ports tr td,
+  #nd-settings .nd-ports tr td:first-child,
+  #nd-settings .nd-ports tr td:last-child {
     border: 0;
-    padding: .35rem 0;
+    padding: 4px 0;
   }
 
   #nd-settings .nd-ports td:nth-child(3) {
@@ -287,18 +459,76 @@
     max-width: none;
   }
 
-  #nd-settings .nd-ports td:nth-child(4) {
-    padding-right: .4rem;
+  #nd-settings .nd-ports td:nth-child(5) {
+    align-self: end;
+  }
+
+  #nd-settings .nd-ports td:nth-child(5):empty {
+    display: none;
+  }
+
+  #nd-settings .nd-ports td:nth-child(4):last-child,
+  #nd-settings .nd-ports td:nth-child(4):has(+ td:empty) {
+    grid-column: 1 / -1;
+  }
+
+  #nd-settings .nd-ports button {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   #nd-settings .nd-ports td:nth-child(2),
   #nd-settings .nd-ports td:nth-child(5) {
     text-align: right;
   }
+
+  #nd-settings .nd-ports input[type="text"] {
+    min-width: 0;
+    max-width: none;
+  }
 }
 
-@media (max-width: 315px) {
+@container settings (max-width: 540px) {
+  #nd-settings h3,
+  #nd-settings h4,
+  #nd-settings .cbi-value,
+  #nd-settings .nd-note,
+  #nd-settings .nd-disable,
+  #nd-settings .nd-queue,
+  #nd-settings .nd-toolbar,
+  #nd-settings .cbi-section > p,
+  #nd-settings .nd-metric-days {
+    padding-inline: 12px;
+  }
+
+  #nd-settings .cbi-value,
+  #nd-settings .nd-columns .cbi-value {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+
+  #nd-settings .nd-columns .nd-toggle,
+  #nd-settings .nd-toggle,
+  #nd-settings .nd-disable {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+  }
+
+  #nd-settings .nd-pair {
+    gap: 6px;
+  }
+}
+
+@container settings (max-width: 330px) {
   #nd-settings .nd-metric-days {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (pointer: coarse) {
+  #nd-settings :is(input:not([type="checkbox"]), select),
+  #nd-settings button {
+    min-height: 42px;
+    font-size: 16px;
   }
 }

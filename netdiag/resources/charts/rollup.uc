@@ -3,12 +3,17 @@ import * as fs from 'fs';
 const history = replace(ARGV[0] ?? '@ND_HISTORY_DIR@', /\/+$/, '');
 const dir = replace(ARGV[1] ?? '@ND_CHART_DIR@', /\/+$/, '');
 const profile = '@ND_PROFILE@';
+const native = @ND_NATIVE@;
+const interfaces = @ND_PORTS@;
 const now=time();
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
+if (native) spans.hour=[60,60];
 const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
 // Row columns 4–23 retain the v2 layout. The next seven are IPv6 jitter,
 // loss and AAAA query times. Columns 31–35 hold failures and sample counts.
-const indexes=27;
+// Native charts append AP IPv6 latency, jitter and loss at 36–38 and the
+// IPv4 sample count at 39 so subranges can use their own denominator.
+const indexes=native ? 30 : 27;
 function stamp(sec) {
     let d=gmtime(sec);
     return sprintf('%04d-%02d-%02d',d.year,d.mon,d.mday);
@@ -31,9 +36,20 @@ assert(root?.type=='directory' && root.uid==0 && root.mode==448,'Unsafe chart di
 let historyRoot=fs.lstat(history);
 let historyList=historyRoot?.type=='directory' ? fs.lsdir(history) : null;
 function identity(st) { return sprintf('%d:%d:%d',st.dev.major,st.dev.minor,st.inode); }
-const source={path:history,metrics:3,profile,identity:historyList ? identity(historyRoot) : null};
+const source={path:history,metrics:native ? 4 : 3,profile,identity:historyList ? identity(historyRoot) : null};
 function counter(n) { return type(n)=='int' && n>=0; }
 function number(n) { return (type(n)=='int' || type(n)=='double') && n>=-1e30 && n<=1e30; }
+function validPorts(links, minute) {
+    if (type(links)!='object' || length(keys(links))>128) return false;
+    for (let port, point in links) {
+        if (!match(port,/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/) ||
+            type(point)!='array' || length(point)!=11 || point[0]!=minute)
+            return false;
+        for (let v in point)
+            if (v!=null && (!number(v) || v<0)) return false;
+    }
+    return true;
+}
 function validIndex(c) {
     if (type(c)!='object' || type(c.version)!='int' || c.version<1 || c.version>3 ||
         !counter(c.at) || (c.version<3 && !counter(c.skipped)) ||
@@ -62,6 +78,7 @@ function validIndex(c) {
     }
     for (let name, spec in spans) {
         let series=c.series[name];
+        if (name=='hour' && c.source?.metrics!=4) continue; // Pre-hour cache, rebuilt below.
         if (type(series)!='object' || length(keys(series))>spec[1]+1) return false;
         for (let key, b in series) {
             if (!match(key,/^[0-9]+$/) || +key%spec[0] || type(b)!='object' || !counter(b.n) || !b.n ||
@@ -69,7 +86,9 @@ function validIndex(c) {
                 type(b.sums)!='array' || type(b.counts)!='array' ||
                 length(b.sums)!=length(b.counts) || length(b.sums)>indexes)
                 return false;
-            if (c.source?.metrics==3 &&
+            if (name=='hour' && b.links!=null && !validPorts(b.links,+key)) return false;
+            if (b.trimmed!=null && type(b.trimmed)!='bool') return false;
+            if (c.source?.metrics>=3 &&
                 (!counter(b.probes4) || b.probes4>b.n || b.failed>b.probes4 ||
                  !counter(b.probes6) || b.probes6>b.n || !counter(b.failed6) || b.failed6>b.probes6 ||
                  !counter(b.queries6) || b.queries6>b.n || !counter(b.dns6) || b.dns6>b.queries6 ||
@@ -99,8 +118,12 @@ if (!validIndex(cache)) {
     cache=null;
 }
 function rebuild() {
-    for (let name in keys(spans)) fs.unlink(dir+'/'+name+'.json');
-    return {version:3,source,files:{},series:{day:{},week:{},month:{}},
+    let series={};
+    for (let name in keys(spans)) {
+        fs.unlink(dir+'/'+name+'.json');
+        series[name]={};
+    }
+    return {version:3,source,files:{},series,
             recoveredAt:cache?.recoveredAt ?? recoveredAt};
 }
 if (!cache || cache.version!=3 || cache.source.path!=source.path || cache.source.identity!=source.identity ||
@@ -123,6 +146,26 @@ function dnsFailure(checks) {
     if (type(checks?.openwrt?.ok)!='bool' || type(checks?.google?.ok)!='bool' ||
         type(checks?.cloudflare?.ok)!='bool') return null;
     return !checks.openwrt.ok && !checks.google.ok && !checks.cloudflare.ok;
+}
+// Port history only needs one point per minute. A quick startup sample
+// should not erase deltas already measured within the same minute.
+function collectPorts(bucket, ports, minute) {
+    if (type(ports)!='object') return;
+    if (!bucket.links) bucket.links={};
+    for (let name in interfaces) {
+        let p=ports[name];
+        if (type(p)!='object') continue;
+        let d=p.delta, point=[minute,p.rx_mbps,p.tx_mbps,d?.rx_errors,d?.tx_errors,
+            d?.rx_dropped,d?.tx_dropped,d?.rx_crc_errors,d?.rx_missed_errors,
+            d?.carrier_changes,p.mbps];
+        let old=bucket.links[name];
+        for (let i=1; i<length(point); i++) {
+            let value=point[i];
+            if (!number(value) || value<0) point[i]=i==10 ? null : old?.[i];
+            else if (i>=3 && i<=9) point[i]+=(old?.[i] ?? 0);
+        }
+        bucket.links[name]=point;
+    }
 }
 function accumulate(row, start) {
     let t=row.ts, p=row.probes, s=row.system, w=row.ports ? row.ports[row.wan_interface ?? '@ND_WAN@'] : null;
@@ -147,6 +190,7 @@ function accumulate(row, start) {
            row.dns6?.openwrt?.ok ? row.dns6.openwrt.elapsed_ms : null,
            row.dns6?.google?.ok ? row.dns6.google.elapsed_ms : null,
            row.dns6?.cloudflare?.ok ? row.dns6.cloudflare.elapsed_ms : null];
+    if (native) push(v,p.ap6?.avg_ms,p.ap6?.jitter_ms,p.ap6?.loss_pct);
     for (let name,spec in spans) {
         if (t<edges[name]) continue;
         let key=''+(int(t/spec[0])*spec[0]);
@@ -154,6 +198,7 @@ function accumulate(row, start) {
         if (!b) b=cache.series[name][key]={n:0,sums:[],counts:[],failed:0,dns:0,
                                            failed6:0,dns6:0,probes4:0,probes6:0,queries6:0,queries4:0};
         b.n++;
+        if (name=='hour') collectPorts(b,row.ports,+key);
         if (ping4) {
             b.probes4++;
             if (!p.cf.received && !p.google.received) b.failed++;
@@ -225,6 +270,31 @@ for (let name in files) {
 }
 let skipped=0;
 for (let info in values(cache.files)) skipped+=info.skipped;
+// The rpcd file reader has a fixed response budget. Keep whole minutes,
+// newest first, and give every port the same cutoff. The raw history and
+// the other hourly curves are untouched, even on a 128-interface router.
+function attachPorts(chart) {
+    chart.ports={};
+    chart.port_slots=60;
+    let budget=246000-length(sprintf('%J',chart));
+    for (let i=59; i>=0; i--) {
+        let bucket=cache.series.hour[''+(edges.hour+i*60)];
+        if (!bucket) continue;
+        if (bucket.trimmed) budget=-1;
+        else if (!bucket.links) continue;
+        else budget-=length(sprintf('%J',bucket.links));
+        if (budget<0) {
+            delete bucket.links;
+            bucket.trimmed=true;
+            chart.port_slots=min(chart.port_slots,59-i);
+            continue;
+        }
+        for (let name, point in bucket.links) {
+            if (!chart.ports[name]) chart.ports[name]=[];
+            unshift(chart.ports[name],point);
+        }
+    }
+}
 for (let name, spec in spans) {
     let rows=[], probes4=0;
     for (let i=0; i<spec[1]; i++) {
@@ -232,13 +302,18 @@ for (let name, spec in spans) {
         if (!x) continue;
         probes4+=x.probes4;
         let out=[t,x.n,x.failed,x.dns];
-        for (let j=0; j<indexes; j++)
+        for (let j=0; j<27; j++)
             push(out,x.counts[j] ? +sprintf((j==12 || j==13) ? '%.6f' : '%.2f',x.sums[j]*1.0/x.counts[j]) : null);
         push(out,x.failed6,x.dns6,x.probes6,x.queries6,x.queries4);
+        for (let j=27; j<indexes; j++)
+            push(out,x.counts[j] ? +sprintf('%.2f',x.sums[j]*1.0/x.counts[j]) : null);
+        if (native) push(out,x.probes4);
         push(rows,out);
     }
-    write(name,{version:3,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,probes4,
-                index_recovered_at:cache.recoveredAt,history_available:!!historyList});
+    let chart={version:3,profile:ARGV[2] ? json(ARGV[2]) : null,at:now,start:edges[name],step:spec[0],slots:spec[1],rows,skipped,probes4,
+               index_recovered_at:cache.recoveredAt,history_available:!!historyList};
+    if (name=='hour') attachPorts(chart);
+    write(name,chart);
 }
 cache.at=now;
 write('index',cache);

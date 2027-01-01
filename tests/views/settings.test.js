@@ -17,8 +17,10 @@ const field = (root, key) => root.walk().find(node => node.attributes.id === 'nd
 const byId = (root, id) => root.walk().find(node => node.attributes.id === id);
 const writes = view => view.calls.filter(call => call[0] === 'exec' && ['repair', 'apply'].includes(call[2][0]));
 
-function suggestions(interfaces = members, suggested = defaults) {
-  return {code: 0, stdout: JSON.stringify({profile: suggested, interfaces})};
+const noAlerts = {configured: false, pending: 0, capacity: 1024, state: 'idle', overflow: 0, retry_seconds: 0};
+
+function suggestions(interfaces = members, suggested = defaults, alerts = noAlerts) {
+  return {code: 0, stdout: JSON.stringify({profile: suggested, interfaces, alerts})};
 }
 
 test('shows disabled configuration without claiming collection and handles save failures', async () => {
@@ -33,12 +35,12 @@ test('shows disabled configuration without claiming collection and handles save 
     },
   });
   const root = await view.render();
-  assert.match(root.visibleText, /Monitoring is disabled in the saved profile/);
+  assert.equal(field(root, 'enabled').checked, false);
   assert.match(root.visibleText, /Collector stopped/);
   assert.doesNotMatch(root.visibleText, /stale/);
   field(root, 'enabled').checked = true;
   await button(root, 'Save & Apply').listeners.click();
-  assert.match(root.visibleText, /Monitoring is disabled in the saved profile/);
+  assert.equal(files[paths.config].enabled, false);
   assert.match(root.visibleText, /Collector failed/);
   assert.match(root.visibleText, /Failed to start monitoring/);
   assert.doesNotMatch(root.visibleText, /Configuration saved/);
@@ -59,7 +61,7 @@ test('successful save reports configured and waiting states, then reflects live 
   const root = await view.render();
   field(root, 'enabled').checked = true;
   await button(root, 'Save & Apply').listeners.click();
-  assert.match(root.visibleText, /Monitoring is enabled in the saved profile/);
+  assert.equal(files[paths.config].enabled, true);
   assert.match(root.visibleText, /Configuration saved\. Waiting for the first heartbeat/);
   assert.match(root.visibleText, /Collector status is unavailable/);
   assert.doesNotMatch(root.visibleText, /Monitoring is running|Collector running/);
@@ -112,7 +114,7 @@ test('repairs malformed, empty, missing and structurally invalid profiles only a
     await repair.listeners.click();
     assert.equal(writes(view).length, 1);
     assert.match(root.visibleText, /Configuration saved/);
-    assert.match(root.visibleText, /Monitoring is disabled in the saved profile/);
+    assert.equal(field(root, 'enabled').checked, false);
     assert.equal(button(root, 'Save & Apply').disabled, false);
     assert.doesNotMatch(root.visibleText, /Use these settings to repair the profile/);
   }
@@ -198,11 +200,15 @@ test('a read-only session disables every editing control and makes no exec reque
     const root = await view.render();
     assert.match(root.visibleText, /This view is read-only/);
     assert.doesNotMatch(root.visibleText, /\bnull\b/);
+    assert.equal(field(root, 'ntfy_url'), undefined);
+    assert.equal(field(root, 'ntfy_disable'), undefined);
     for (const element of root.walk().filter(node => ['input', 'select', 'button'].includes(node.tagName)))
       assert.equal(element.disabled, true);
     const save = button(root, 'Save & Apply');
     if (save) await save.listeners.click();
+    await view.tick();
     assert.ok(!view.calls.some(call => call[0] === 'exec'));
+    assert.ok(!view.calls.some(call => call[0] === 'write'));
   }
 });
 
@@ -420,4 +426,287 @@ test('typing an uplink name never adds a port that merely matches its prefix', a
   await button(root, 'Save & Apply').listeners.click();
   const saved = JSON.parse(writes(view)[0][2][1]);
   assert.deepEqual(saved.monitored_interfaces, ['eth0', 'eth10']);
+});
+
+test('legacy profiles keep old choices and initialize optional IPv6 and plan speeds on save', async () => {
+  const old = {...defaults, rolling_minutes: 15, metric_days: {loss: 7}};
+  for (const key of ['access_point_ipv6', 'wan_download_mbps', 'wan_upload_mbps']) delete old[key];
+  const files = {[paths.config]: old, [paths.service]: {...disabled, profile: old}};
+  const view = createView('settings', files, {write: true, exec: args => args[0] === 'suggest'
+    ? suggestions(members, old) : {code: 0}});
+  const root = await view.render();
+  assert.match(root.visibleText, /Collector stopped/);
+  assert.equal(field(root, 'access_point_ipv6').value, '');
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, ...old});
+});
+
+test('IPv6-only AP and utilization speeds round-trip with valid unicast addresses', async () => {
+  const view = editView(defaults);
+  const root = await view.render();
+  for (const address of ['fe80::1', 'fd00:0:0:1::10', '2001:db8::42', '::ffff:0:ab:cd', '']) {
+    field(root, 'access_point_ipv6').value = address;
+    field(root, 'wan_download_mbps').value = '5000';
+    field(root, 'wan_upload_mbps').value = '1000';
+    await button(root, 'Save & Apply').listeners.click();
+    const saved = JSON.parse(writes(view).at(-1)[2][1]);
+    assert.equal(saved.access_point_ipv4, null);
+    assert.equal(saved.access_point_ipv6, address || null);
+    assert.equal(saved.wan_download_mbps, 5000);
+    assert.equal(saved.wan_upload_mbps, 1000);
+    assert.match(root.visibleText, /Collector stopped/);
+    assert.equal(field(await view.render(), 'access_point_ipv6').value, address);
+  }
+});
+
+test('rejects unusable AP addresses and invalid WAN speeds before applying', async () => {
+  const view = editView(defaults);
+  const root = await view.render();
+  const save = button(root, 'Save & Apply');
+  for (const address of ['::', '::1', '0:0:0:0:0:0:0:1', '::ffff:192.0.2.2', 'fe80::1%br-lan', 'ff02::1',
+    '1:::2', '192.0.2.1', '[fe80::1]', '2001:db8::1/64']) {
+    field(root, 'access_point_ipv6').value = address;
+    await save.listeners.click();
+    assert.match(root.visibleText, /unicast IPv6 address/);
+  }
+  field(root, 'access_point_ipv6').value = 'fe80::2';
+  field(root, 'lan_bridge').value = '';
+  await save.listeners.click();
+  assert.match(root.visibleText, /Set the LAN bridge/);
+  field(root, 'lan_bridge').value = 'br-lan';
+  for (const value of ['-1', '1.5', '400001', 'unknown']) {
+    field(root, 'wan_download_mbps').value = value;
+    await save.listeners.click();
+    assert.match(root.visibleText, /whole speeds/);
+  }
+  assert.equal(writes(view).length, 0);
+});
+
+test('dashboard and interface refresh choices are independent per browser', async () => {
+  const store = new Map([['netdiag.refreshSeconds', '30'], ['netdiag.interfaceRefreshSeconds', '0']]);
+  const view = editView(defaults, members, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
+  const root = await view.render();
+  const page = field(root, 'refreshSeconds');
+  const ports = field(root, 'interfaceRefreshSeconds');
+  for (const choice of [page, ports])
+    assert.deepEqual(choice.children.map(option => Number(option.attributes.value)), [0, 1, 2, 3, 5, 10, 15, 30, 60]);
+  assert.equal(page.value, '30');
+  assert.equal(ports.value, '0');
+  ports.value = '1';
+  ports.listeners.change();
+  assert.equal(store.get('netdiag.refreshSeconds'), '30');
+  page.value = '60';
+  page.listeners.change();
+  assert.equal(store.get('netdiag.interfaceRefreshSeconds'), '1');
+  assert.equal(store.get('netdiag.refreshSeconds'), '60');
+  assert.equal(writes(view).length, 0);
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+});
+
+test('a masked ntfy topic is staged privately, never stored in command arguments, and blank preserves it', async () => {
+  const secret = 'https://ntfy.sh/this-is-only-a-fixture';
+  const files = {[paths.config]: defaults};
+  let info = {...noAlerts};
+  const view = createView('settings', files, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, defaults, info);
+      if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(info)};
+      const {ntfy_change, ...profile} = JSON.parse(args[1]);
+      if (ntfy_change) info.configured = ntfy_change !== 'disable';
+      files[paths.service] = {...disabled, profile};
+      return {code: 0};
+    },
+  });
+  const root = await view.render();
+  const topic = field(root, 'ntfy_url');
+  const save = button(root, 'Save & Apply');
+  assert.equal(topic.attributes.type, 'password');
+  topic.value = secret;
+  await save.listeners.click();
+  const [, path, data, mode] = view.calls.find(call => call[0] === 'write');
+  const staged = JSON.parse(data);
+  assert.equal(path, '/tmp/netdiag-app/ntfy.input');
+  assert.equal(mode, 0o600);
+  assert.equal(staged.url, secret);
+  assert.match(staged.id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, ntfy_change: staged.id});
+  assert.equal(topic.value, '');
+  assert.match(topic.placeholder, /Saved/);
+  assert.match(root.visibleText, /Collector stopped/);
+  assert.match(root.visibleText, /Disable alerts/);
+  info = {...info, pending: 2, state: 'retrying', retry_seconds: 20, http_status: 403, overflow: 3};
+  await view.tick();
+  assert.match(root.visibleText, /Next retry in 20s · HTTP 403 · 2 \/ 1024 queued · 3 over capacity/);
+  await save.listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[1][2][1]), defaults);
+  const disable = field(root, 'ntfy_disable');
+  disable.checked = true;
+  disable.listeners.change();
+  assert.equal(topic.disabled, true);
+  info.state = 'paused';
+  await save.listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[2][2][1]), {...defaults, ntfy_change: 'disable'});
+  assert.equal(view.calls.filter(call => call[0] === 'write').length, 1);
+  assert.match(root.visibleText, /Re-enter the same topic URL/);
+  assert.equal(topic.disabled, false);
+  assert.ok(!JSON.stringify(writes(view)).includes(secret));
+  assert.ok(!root.textContent.includes(secret));
+});
+
+test('ntfy URL validation and failed secret writes leave the configuration unchanged', async () => {
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec: () => suggestions(),
+    writeFile(path, data) { throw new Error(data); },
+  });
+  const root = await view.render();
+  const topic = field(root, 'ntfy_url');
+  const save = button(root, 'Save & Apply');
+  for (const url of ['https://ntfy.sh', 'http://ntfy.sh/topic', 'https://ntfy.sh/topic/',
+    'https://ntfy.sh/app?x=1', 'https://ntfy.sh/topic#extra', 'https://ntfy.sh@host/topic',
+    'https://ntfy.sh/' + 'A'.repeat(65), 'https://ntfy.sh/one/two']) {
+    topic.value = url;
+    await save.listeners.click();
+    assert.match(root.visibleText, /single topic name/);
+  }
+  assert.ok(!view.calls.some(call => call[0] === 'write'));
+  topic.value = 'https://ntfy.sh/do-not-echo';
+  await save.listeners.click();
+  assert.match(root.visibleText, /Could not save the ntfy topic/);
+  assert.doesNotMatch(root.visibleText, /do-not-echo/);
+  assert.equal(writes(view).length, 0);
+});
+
+test('a temporary alerts status failure does not disable saving other settings', async () => {
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, defaults, {...noAlerts, configured: true});
+      if (args[0] === 'alerts') throw fsError('TimeoutError');
+      return {code: 0};
+    },
+  });
+  const root = await view.render();
+  await view.tick();
+  assert.match(root.visibleText, /Queue status unavailable/);
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+  assert.match(root.visibleText, /Configuration saved/);
+});
+
+test('queue errors stay visible even when the configured topic could not be read', async () => {
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, defaults, {...noAlerts, state: 'error'});
+      return {code: 0, stdout: JSON.stringify({...noAlerts, configured: true, state: 'paused', pending: 3})};
+    },
+  });
+  const root = await view.render();
+  assert.match(root.visibleText, /Delivery error/);
+  await view.tick();
+  assert.match(root.visibleText, /Paused · 3 \/ 1024 queued · Enable monitoring to resume/);
+});
+
+test('late status polling cannot restore stale topic state after a successful save', async () => {
+  let resolvePoll;
+  let polling = true;
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, defaults, {...noAlerts, configured: true});
+      if (args[0] === 'apply') return {code: 0};
+      if (polling) return new Promise(resolve => { resolvePoll = resolve; });
+      return {code: 0, stdout: JSON.stringify(noAlerts)};
+    },
+  });
+  const root = await view.render();
+  const tick = view.tick();
+  polling = false;
+  field(root, 'ntfy_disable').checked = true;
+  await button(root, 'Save & Apply').listeners.click();
+  resolvePoll({code: 0, stdout: JSON.stringify({...noAlerts, configured: true, pending: 7})});
+  await tick;
+  assert.doesNotMatch(root.visibleText, /Disable alerts|7 \/ 1024 queued/);
+  assert.match(root.visibleText, /Off · 0 \/ 1024 queued/);
+});
+
+test('redirecting a pending queue requires separate consent tied to the exact typed topic', async () => {
+  let info = {...noAlerts, configured: true, pending: 3, state: 'retrying', retry_seconds: 10};
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, defaults, info);
+      if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(info)};
+      return {code: 0};
+    },
+  });
+  const root = await view.render();
+  const topic = field(root, 'ntfy_url');
+  const redirect = field(root, 'ntfy_redirect');
+  const disable = field(root, 'ntfy_disable');
+  const save = button(root, 'Save & Apply');
+  function type(url) {
+    topic.value = url;
+    topic.listeners.input();
+  }
+  function approve() {
+    redirect.checked = true;
+    redirect.listeners.change();
+  }
+  assert.doesNotMatch(root.visibleText, /Send queued alerts/);
+  type('https://ntfy.sh/first-topic');
+  assert.match(root.visibleText, /Send queued alerts/);
+  assert.equal(redirect.checked, false);
+  approve();
+  type('https://ntfy.sh/second-topic');
+  assert.equal(redirect.checked, false);
+  await save.listeners.click();
+  assert.equal(JSON.parse(writes(view)[0][2][1]).ntfy_redirect, undefined);
+  assert.doesNotMatch(root.visibleText, /Send queued alerts/);
+  type('https://ntfy.sh/third-topic');
+  approve();
+  disable.checked = true;
+  disable.listeners.change();
+  assert.doesNotMatch(root.visibleText, /Send queued alerts/);
+  disable.checked = false;
+  disable.listeners.change();
+  assert.equal(redirect.checked, false);
+  approve();
+  await save.listeners.click();
+  const request = JSON.parse(writes(view)[1][2][1]);
+  assert.equal(request.ntfy_redirect, true);
+  assert.match(request.ntfy_change, /^[a-f0-9]{32}$/);
+  assert.ok(!JSON.stringify(writes(view)).includes('https://ntfy.sh/'));
+  type('https://ntfy.sh/fourth-topic');
+  approve();
+  info = {...noAlerts, configured: true};
+  await view.tick();
+  assert.doesNotMatch(root.visibleText, /Send queued alerts/);
+  assert.equal(redirect.checked, false);
+});
+
+test('a malformed saved topic can be replaced or explicitly removed', async () => {
+  const info = {...noAlerts, configured: true, state: 'error'};
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, defaults, info);
+      if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(info)};
+      return {code: 0};
+    },
+  });
+  const root = await view.render();
+  assert.match(root.visibleText, /Delivery error/);
+  assert.match(root.visibleText, /Disable alerts/);
+  const topic = field(root, 'ntfy_url');
+  assert.equal(topic.disabled, false);
+  topic.value = 'https://ntfy.sh/valid';
+  await button(root, 'Save & Apply').listeners.click();
+  assert.match(JSON.parse(writes(view)[0][2][1]).ntfy_change, /^[a-f0-9]{32}$/);
+  field(root, 'ntfy_disable').checked = true;
+  await button(root, 'Save & Apply').listeners.click();
+  assert.equal(JSON.parse(writes(view)[1][2][1]).ntfy_change, 'disable');
 });

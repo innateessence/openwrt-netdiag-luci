@@ -57,6 +57,21 @@ class InstallerTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.validate(changes)
 
+    def test_native_ap6_accepts_unicast_addresses_with_a_separate_bridge(self):
+        from netdiag import native
+        for address in ("fe80::1", "2001:db8::456", "fc00::8"):
+            with self.subTest(address=address):
+                profile = dict(native.DEFAULTS, access_point_ipv6=address)
+                self.assertEqual(native.validate(profile)["access_point_ipv6"], address)
+                with self.assertRaises(ValueError):
+                    native.validate(dict(profile, lan_bridge=""))
+        for address in ("", 10, "127.0.0.1", "::", "::1", "::ffff:192.0.2.12", "ff02::1",
+                        "fe80::1%br-lan", "fd01::1/64", "fe80::12\n", "fe80::1%a b"):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                native.validate(dict(native.DEFAULTS, access_point_ipv6=address))
+        with self.assertRaises(ValueError):
+            self.validate({"access_point_ipv6": "2001:db8::1"})
+
     def test_archive_and_checksums(self):
         expected = bundle_files(self.config)
         with tarfile.open(fileobj=io.BytesIO(bundle(self.config)), mode="r:") as archive:

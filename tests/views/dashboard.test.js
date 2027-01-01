@@ -30,7 +30,7 @@ test('states report configuration, registration, sample freshness, and recovery 
   const files = {[paths.config]: profile, [paths.service]: {...running, state: 'starting'}};
   const view = createView('dashboard-native', files);
   const root = await view.render();
-  assert.match(root.visibleText, /Monitoring enabled in settings/);
+  assert.doesNotMatch(root.visibleText, /Monitoring enabled in settings|Open settings/);
   assert.equal(dashboardLabel(root), 'Collector starting');
 
   files[paths.service] = {...running, state: 'waiting', message: 'Waiting for eth1 to join br-lan.'};
@@ -67,7 +67,7 @@ test('states report configuration, registration, sample freshness, and recovery 
   files[paths.service] = {...running, state: 'disabled', ts: timestamp - 240, profile: files[paths.config]};
   await view.tick();
   assert.equal(dashboardLabel(root), 'Monitoring disabled');
-  assert.match(root.visibleText, /Collector stopped/);
+  assert.doesNotMatch(root.visibleText, /Collector stopped/);
   assert.doesNotMatch(root.visibleText, /WAN link|status stale/);
 });
 
@@ -86,7 +86,7 @@ test('distinguishes malformed, missing, denied, and unreadable configurations', 
     const view = createView('dashboard-native', files);
     const root = await view.render();
     assert.equal(dashboardLabel(root), expected);
-    assert.match(root.visibleText, /Open settings/);
+    assert.doesNotMatch(root.visibleText, /Open settings/);
     assert.doesNotMatch(root.visibleText, /Monitoring disabled/);
     files[paths.config] = profile;
     await view.tick();
@@ -228,7 +228,7 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   const view = createView('dashboard-native', files);
   const root = await view.render();
   assert.match(root.visibleText, /Diagnostic Dashboard/);
-  assert.equal(root.walk().find(node => node.tagName === 'a').href, 'admin/status/netdiag-app/settings');
+  assert.equal(root.walk().find(node => node.tagName === 'a'), undefined);
   const selector = select(root, 'Traffic unit');
   const rates = {'Kb/s': '80,000', 'KB/s': '10,000', 'Mb/s': '80', 'MB/s': '10', 'Gb/s': '0.08', 'GB/s': '0.01'};
   assert.deepEqual(selector.children.map(node => node.value), ['Auto', ...Object.keys(rates)]);
@@ -271,14 +271,23 @@ test('automatic refresh changes cadence without duplicating polls and supports m
   const files = {[paths.config]: profile, [paths.status]: report(), [paths.service]: running};
   const view = createView('dashboard-native', files, {storage});
   const root = await view.render();
-  assert.deepEqual([...view.timers.values()], [30]);
+  assert.deepEqual([...view.timers.values()], [30,2]);
   const field = select(root, 'Live refresh interval');
-  assert.deepEqual(field.children.map(node => node.textContent), ['Off', '5s', '10s', '30s', '60s']);
-  for (const seconds of ['5', '10', '60', '30', '5']) {
+  const ports = select(root, 'Interface refresh interval');
+  const intervals = ['Off', '1s', '2s', '3s', '5s', '10s', '15s', '30s', '60s'];
+  assert.deepEqual(field.children.map(node => node.textContent), intervals);
+  assert.deepEqual(ports.children.map(node => node.textContent), intervals);
+  for (const seconds of ['1', '5', '10', '60', '30', '5']) {
     change(field, seconds);
-    assert.deepEqual([...view.timers.values()], [+seconds]);
+    assert.deepEqual([...view.timers.values()], [2,+seconds]);
   }
   change(field, '0');
+  change(ports, '3');
+  assert.deepEqual([...view.timers.values()], [3]);
+  const before = view.calls.length;
+  await view.tick();
+  assert.deepEqual(view.calls.slice(before), [['read', paths.traffic]]);
+  change(ports, '0');
   const calls = view.calls.length;
   await view.tick();
   assert.equal(view.calls.length, calls);
@@ -357,7 +366,7 @@ test('small traffic values remain measurable and blocked browser storage does no
   change(select(root, 'Traffic unit'), 'GB/s');
   change(select(root, 'Live refresh interval'), '10');
   await view.tick();
-  assert.deepEqual([...view.timers.values()], [10]);
+  assert.deepEqual([...view.timers.values()], [2,10]);
   assert.equal(rateColumn(root), '0.000000001');
   assert.equal(rateColumn(root, 4), '—');
 });
@@ -382,7 +391,7 @@ test('retention warnings identify a paused or rejected write without hiding live
 test('live rates tolerate 30s router clock skew and expire frozen snapshots at every cadence', async t => {
   let now = timestamp;
   t.mock.method(Date, 'now', () => now * 1000);
-  for (const interval of [5, 10, 30, 60, 0]) {
+  for (const interval of [1, 2, 3, 5, 10, 15, 30, 60, 0]) {
     now = timestamp;
     const reading = {...report(), ts: now - 30};
     reading.sample.ports.eth0.rx_mbps = 3;
@@ -391,8 +400,9 @@ test('live rates tolerate 30s router clock skew and expire frozen snapshots at e
       [paths.traffic]: counters};
     const view = createView('dashboard-native', files);
     const root = await view.render();
-    change(select(root, 'Live refresh interval'), String(interval));
-    const refresh = () => interval ? view.tick() : action(root, 'Refresh').listeners.click();
+    change(select(root, 'Interface refresh interval'), String(interval));
+    const manual = root.walk().find(node => node.attributes['aria-label']==='Refresh interface rates');
+    const refresh = () => interval ? view.tick() : manual.listeners.click();
     if (!interval) await refresh();
     const elapsed = interval || 5;
     now += elapsed;
@@ -430,9 +440,9 @@ test('turning off refresh immediately retires the live rate and a long pause inv
   assert.equal(rateColumn(root), '2');
   await advance(5);
   assert.equal(rateColumn(root), '8');
-  change(select(root, 'Live refresh interval'), '0');
+  change(select(root, 'Interface refresh interval'), '0');
   assert.equal(rateColumn(root), '2');
-  assert.equal(view.timers.size, 0);
+  assert.deepEqual([...view.timers.values()], [30]);
 });
 
 test('automatic scales, directions and diagnostic counters survive unit and live updates', async () => {
@@ -591,4 +601,139 @@ test('partial DNS failures are visible while missing AAAA records remain neutral
   r.sample.dns6.google={sent:3,received:0,nodata:3,ok:false};
   await view.tick();
   assert.match(root.visibleText,/DNS AAAA check failed or unavailable/);
+});
+
+const namedButton = (root, name) => root.walk().find(n => n.tagName === 'button' && n.attributes['aria-label'] === name);
+const portOrder = root => root.walk().find(n => n.tagName === 'tbody').children.map(tr =>
+  tr.children[0].walk().find(n => n.tagName === 'strong').textContent);
+
+test('sorting respects natural names, raw rates, counter direction, unknowns last and saved settings', async () => {
+  const saved = new Map();
+  const storage = {setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k)};
+  const config = {...profile, monitored_interfaces:['eth10','eth2','eth1','eth0']};
+  const data = {...report(), profile:config,port_hosts:{eth10:['nas2'],eth2:['nas10'],eth1:['router']}};
+  const delta = (rx,tx) => ({rx_errors:rx,tx_errors:tx,rx_dropped:tx,tx_dropped:rx});
+  data.sample.ports.eth10 = {...port(),tx_mbps:1010,delta:delta(10,5)};
+  data.sample.ports.eth2 = {...port(),tx_mbps:990,delta:delta(2,10)};
+  data.sample.ports.eth1.delta = delta(12,null);
+  const files = {[paths.config]:config,[paths.status]:data,[paths.service]:{...running,profile:config}};
+  const root = await createView('dashboard-native',files,{storage}).render();
+  const sort = key => namedButton(root,'Sort by '+key).listeners.click();
+  assert.deepEqual(portOrder(root),config.monitored_interfaces);
+  assert.doesNotMatch(root.visibleText,/Live sort|Re-sort/);
+  assert.ok(namedButton(root,'Sort by CRC Errors'));
+  sort('Interface');
+  assert.deepEqual(portOrder(root),['eth0','eth1','eth2','eth10']);
+  sort('Hostname');
+  assert.deepEqual(portOrder(root),['eth10','eth2','eth1','eth0']);
+  sort('Hostname');
+  assert.deepEqual(portOrder(root),['eth1','eth2','eth10','eth0']);
+  sort('Download');
+  assert.deepEqual(portOrder(root),['eth10','eth2','eth0','eth1']);
+  sort('Errors');
+  assert.deepEqual(portOrder(root),['eth10','eth2','eth0','eth1']);
+  change(select(root,'Counter used for sorting'),'rx');
+  assert.deepEqual(portOrder(root),['eth1','eth10','eth2','eth0']);
+  change(select(root,'Counter used for sorting'),'tx');
+  assert.deepEqual(portOrder(root),['eth2','eth10','eth0','eth1']);
+  const next = await createView('dashboard-native',files,{storage}).render();
+  assert.deepEqual(portOrder(next),portOrder(root));
+  assert.equal(select(next,'Counter used for sorting').value,'tx');
+  change(select(next,'Sort interfaces by'),'8');
+  assert.equal(select(next,'Counter used for sorting').value,'both');
+  assert.deepEqual(portOrder(next),['eth10','eth2','eth0','eth1']);
+  namedButton(next,'Reverse sort direction').listeners.click();
+  assert.deepEqual(portOrder(next),['eth2','eth10','eth0','eth1']);
+  action(next,'Reset order').listeners.click();
+  assert.deepEqual(portOrder(next),config.monitored_interfaces);
+});
+
+test('fast poll reorders original rows through a wall clock jump and uses WAN capacity', async () => {
+  const config={...profile,wan_download_mbps:100,wan_upload_mbps:50};
+  const counters={profile:config,ts:timestamp,monotonic:20,ports:{eth0:{rx_bytes:0,tx_bytes:0},eth1:{rx_bytes:0,tx_bytes:0}}};
+  const files={[paths.config]:config,[paths.status]:{...report(),profile:config},
+    [paths.service]:{...running,profile:config},[paths.traffic]:counters};
+  const view=createView('dashboard-native',files);
+  const root=await view.render();
+  const original=firstPort(root);
+  namedButton(root,'Sort by Download').listeners.click();
+  change(select(root,'Live refresh interval'),'0');
+  counters.ts-=3600;
+  counters.monotonic++;
+  counters.ports.eth1.tx_bytes=5000000;
+  counters.ports.eth0.rx_bytes=1000000;
+  await view.tick();
+  assert.deepEqual(portOrder(root),['eth1','eth0']);
+  assert.equal(rateColumn(root),'40');
+  assert.match(original.children[3].textContent,/8 Mb\/s8%/);
+  counters.monotonic++;
+  counters.ports.eth0.rx_bytes+=12500000;
+  await view.tick();
+  assert.equal(firstPort(root),original);
+  assert.match(firstPort(root).children[3].textContent,/100 Mb\/s100%/);
+});
+
+test('IPv6 AP can be reached without WAN IPv6 and has separate historical metrics', async () => {
+  const config={...profile,access_point_ipv6:'fe80::51'};
+  const data={...report(),profile:config};
+  data.sample.probes.ap6={...probe(),avg_ms:0.35};
+  const row=Array(40).fill(null);
+  Object.assign(row,{0:timestamp,1:1,36:0.35,37:0.09,38:4.5});
+  const chart={profile:config,version:3,step:300,slots:2,start:timestamp-300,at:timestamp,rows:[row]};
+  const root=await createView('dashboard-native',{[paths.config]:config,[paths.status]:data,
+    [paths.service]:{...running,profile:config},[paths.chart]:chart}).render();
+  assert.equal(dashboardLabel(root),'Operational');
+  action(root,'IPv6').listeners.click();
+  assert.match(root.visibleText,/No IPv6 WAN route/);
+  assert.match(root.visibleText,/Access point · LAN\s+fe80::51\s+5 \/ 5\s+0\.35 ms/);
+  for (const [mode,expected] of [['Latency','0.35 ms'],['Jitter','0.09 ms'],['Loss','4.5 %']]) {
+    action(root,mode).listeners.click();
+    const plot=root.walk().find(n=>n.className==='plot');
+    plot.onkeydown({key:'End',preventDefault(){}});
+    assert.ok(plot.visibleText.includes(expected));
+  }
+});
+
+test('quarter-hour slicing, shared cursors, port directions and incident navigation', async () => {
+  const start=timestamp-59*60;
+  const rows=Array.from({length:60},(_,i)=>{
+    const row=Array(40).fill(null);
+    return Object.assign(row,{0:start+i*60,1:1,2:0,4:i,7:i+1,10:0,16:8,39:1});
+  });
+  const chart={version:3,profile,step:60,slots:60,start,at:timestamp,rows,probes4:60,
+    ports:{eth1:[[timestamp,20,80,1,2,3,4,5,6,7,1000]]}};
+  const event={key:'loss',since:timestamp-180,message:'Packet loss'};
+  const reading={...report(),events:[{...event,action:'open',ts:event.since},{...event,action:'recovered',ts:timestamp}]};
+  const files={[paths.config]:profile,[paths.status]:reading,[paths.service]:running,
+    '/tmp/netdiag-app/charts/hour.json':chart};
+  const root=await createView('dashboard-native',files).render();
+  const find=cls=>root.walk().find(n=>n.className===cls);
+  const ranges=root.walk().filter(n=>n.dataset.id);
+  await ranges.find(n=>n.dataset.id==='quarter').listeners.click();
+  assert.match(root.visibleText,/Both IPv4 targets failed in 0 of 15 checks/);
+  change(select(root,'Compare with'),'Jitter');
+  const inspect=(plot,key)=>plot.onkeydown({key,preventDefault(){}});
+  inspect(find('plot'),'Home');
+  assert.match(find('plot').visibleText,/45 ms/);
+  assert.match(find('plot comparison').visibleText,/46 ms/);
+  inspect(find('plot comparison'),'ArrowRight');
+  assert.match(find('plot').visibleText,/46 ms/);
+  await namedButton(root,'View history for eth1').listeners.click();
+  const portPlot=find('plot port-plot');
+  inspect(portPlot,'End');
+  assert.match(portPlot.visibleText,/Download\s+80 Mb\/s\s+Upload\s+20 Mb\/s/);
+  action(root,'Faults').listeners.click();
+  inspect(portPlot,'End');
+  assert.match(portPlot.visibleText,/CRC Errors\s+5 count/);
+  assert.equal(root.walk().filter(n=>n.className==='event').length,1);
+  await find('event-time').listeners.click();
+  assert.match(root.visibleText,/Recovered\s+Packet loss · 3 min/);
+  assert.equal(ranges.find(n=>n.dataset.id==='hour').attributes['aria-pressed'],'true');
+  assert.equal(action(root,'Loss').attributes['aria-pressed'],'true');
+  assert.match(find('plot').visibleText,/0 %/);
+  const portEvent={key:'eth1_drops',since:timestamp,ts:timestamp,action:'open',message:'eth1 dropping packets'};
+  const updated={...reading,events:[portEvent],active:{eth1_drops:portEvent}};
+  const withLink=await createView('dashboard-native',{...files,[paths.status]:updated}).render();
+  await withLink.walk().find(n=>n.className==='event-time').listeners.click();
+  assert.match(withLink.walk().find(n=>n.className==='plot port-plot').visibleText,/RX\s+3 count\s+TX\s+4 count/);
 });

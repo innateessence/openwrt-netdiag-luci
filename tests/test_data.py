@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 
+from netdiag import native
 from netdiag.assets import collector_sources
 
 
@@ -71,9 +72,15 @@ class DataTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def collect(self, *, disk=False, stats=None, mem=(128, 112), history=None, **env):
-        source = collector_sources(self.config, disk_alert=disk, history_days=30 if disk else 2)["compute.uc"]
+    def collect(self, *, disk=False, stats=None, mem=(128, 112), history=None, profile=None, wan_up=False, **env):
+        sources = (native.templates(profile) if profile else
+                   collector_sources(self.config, disk_alert=disk, history_days=30 if disk else 2))
+        source = sources["compute.uc"]
         source = replace_once(source, "let now = time(),", f"let now = {self.now},")
+        if wan_up:
+            source = replace_once(source, "up=value(base+'carrier')", "up=1")
+            source = replace_once(source, "text(base+'duplex')", "'full'")
+            (self.probes / "r4").write_text("default dev eth0\n")
         source = replace_once(source, "fs.statvfs(persistent ? history : '/root')", json.dumps(stats))
         meminfo = f"MemTotal: {mem[0] * 1024} kB\nMemAvailable: {mem[1] * 1024} kB"
         source = replace_once(source, "let meminfo=text('/proc/meminfo');",
@@ -84,15 +91,20 @@ class DataTests(unittest.TestCase):
         self.now += 60
         return report
 
-    def rollup(self, history=None):
-        source = collector_sources(self.config)["rollup.uc"]
+    def rollup(self, history=None, profile=None):
+        source = (native.templates(profile) if profile else collector_sources(self.config))["rollup.uc"]
         source = replace_once(source, "const now=time();", f"const now={self.now};")
         if self.chart_uid:
             # Test private fixture directories when the host disables user namespaces.
             source = replace_once(source, "root.uid==0", f"root.uid=={self.chart_uid}")
-        self.execute("rollup.uc", source, [history or self.history, self.charts])
+        args = [history or self.history, self.charts]
+        spans = ["day", "week", "month"]
+        if profile:
+            args.append(json.dumps(profile))
+            spans.append("hour")
+        self.execute("rollup.uc", source, args)
         return {name: json.loads((self.charts / f"{name}.json").read_text())
-                for name in ("day", "week", "month")}
+                for name in spans}
 
     def row(self, timestamp, latency=1):
         return {"ts": timestamp, "probes": {"cf": {"received": 5, "avg_ms": latency},
@@ -164,6 +176,13 @@ class DataTests(unittest.TestCase):
         next(iter(bad["series"]["week"].values()))["counts"] = {"0": 1}
         index.write_text(json.dumps(bad))
         self.assertEqual(self.sample_count(self.rollup()), 1)
+
+    def test_installer_accepts_the_current_chart_format(self):
+        self.now = int(time.time())
+        self.history_row(self.now)
+        self.rollup()
+        check = ROOT / "netdiag/resources/installer/check-charts.uc"
+        self.execute("check-charts.uc", check.read_text(), [self.charts])
 
     def test_cache_tracks_deleted_restored_replaced_and_switched_data(self):
         yesterday = self.history_row(NOW - 86400)
@@ -374,9 +393,8 @@ class DataTests(unittest.TestCase):
         self.assertEqual(chart["rows"][0][13:18], [10, None, None, 0.000032, 8])
         self.assertEqual(chart["rows"][0][28:36], [None, None, None, 0, 0, 0, 0, 0])
 
-    def test_collector_intervals_and_fast_startup(self):
-        from netdiag import native
-        sources = native.templates(native.DEFAULTS)
+    def stub_collector(self, profile):
+        sources = native.templates(profile)
         clock = self.data / "uptime"
         script = self.root / "collect.sh"
         script.write_text(sources["collect.sh"].replace("/proc/uptime", str(clock)))
@@ -387,6 +405,10 @@ class DataTests(unittest.TestCase):
         fake.chmod(0o700)
         for name in ("ping", "ip", "nslookup", "sleep"):
             (self.root / name).symlink_to(fake)
+        return clock, script, compute
+
+    def test_collector_intervals_and_fast_startup(self):
+        clock, script, compute = self.stub_collector(native.DEFAULTS)
         for args in ([], [1, 5], [2, 10], [5, 30], [12, 60]):
             with self.subTest(args=args):
                 clock.write_text("100.00 0\n")
@@ -470,6 +492,179 @@ class DataTests(unittest.TestCase):
         chart = self.rollup()["day"]["rows"][0]
         self.assertEqual(chart[22:28], [4, 2, 4.5, None, 87.5, 90])
         self.assertEqual(chart[31:], [1, 1, 2, 1, 0])
+
+    def test_wan_requires_attempts_and_preserves_http_fallback_and_pending_events(self):
+        pending = self.data / "alerts.pending.json"
+        (self.probes / "https").write_text("1")
+        (self.probes / "cf").write_text("5 packets transmitted, 0 received\n")
+        for _ in range(3):
+            report = self.collect(profile=native.DEFAULTS, wan_up=True)
+            self.assertNotIn("wan_v4", report["active"])
+        (self.probes / "google").write_text("5 packets transmitted, 0 received\n")
+        for _ in range(2):
+            report = self.collect(profile=native.DEFAULTS, wan_up=True)
+        self.assertIn("HTTPS worked", report["active"]["wan_v4"]["message"])
+        self.assertEqual(json.loads(pending.read_text())["events"], report["sample"]["events"])
+        pending.unlink()
+        (self.probes / "cf").unlink()
+        for _ in range(2):
+            self.assertIn("wan_v4", self.collect(profile=native.DEFAULTS, wan_up=True)["active"])
+        (self.probes / "google").write_text("5 packets transmitted, 5 received\n")
+        for _ in range(2):
+            report = self.collect(profile=native.DEFAULTS, wan_up=True)
+        self.assertNotIn("wan_v4", report["active"])
+        self.assertEqual(json.loads(pending.read_text())["events"][-1]["action"], "recovered")
+
+    def test_missing_ipv6_results_are_unknown_but_missing_route_is_a_failure(self):
+        (self.probes / "r6").write_text("default dev eth0\n")
+        for target in ("cf", "cf6"):
+            (self.probes / target).write_text("5 packets transmitted, 5 received\n")
+        self.collect(profile=native.DEFAULTS, wan_up=True)
+        (self.probes / "cf6").unlink()
+        for _ in range(6):
+            self.assertNotIn("wan_v6", self.collect(profile=native.DEFAULTS, wan_up=True)["active"])
+        (self.probes / "r6").unlink()
+        for _ in range(5):
+            report = self.collect(profile=native.DEFAULTS, wan_up=True)
+        self.assertIn("wan_v6", report["active"])
+
+    def test_missing_metrics_do_not_recover_quality_incidents(self):
+        bad = ("64 bytes from gateway: seq=0 ttl=57 time=60 ms\n"
+               "64 bytes from gateway: seq=1 ttl=57 time=100 ms\n"
+               "5 packets transmitted, 2 received\n")
+        for target in ("cf", "google"):
+            (self.probes / target).write_text(bad)
+        for _ in range(3):
+            report = self.collect(profile=native.DEFAULTS, wan_up=True)
+        problems = {"loss", "latency", "jitter"}
+        self.assertTrue(problems <= report["active"].keys())
+        (self.probes / "google").unlink()
+        for _ in range(3):
+            self.assertTrue(problems <= self.collect(profile=native.DEFAULTS, wan_up=True)["active"].keys())
+        (self.probes / "cf").write_text(bad.replace("60 ms", "10 ms").replace("100 ms", "30 ms")
+                                      .replace("5 packets", "2 packets"))
+        for _ in range(2):
+            report = self.collect(profile=native.DEFAULTS, wan_up=True)
+        self.assertFalse(problems.intersection(report["active"]))
+
+    def test_ap6_probe_is_bound_to_the_bridge_without_a_wan_route(self):
+        profile = dict(native.DEFAULTS, access_point_ipv6="fe80::23", lan_bridge="br-local")
+        clock, script, compute = self.stub_collector(profile)
+        clock.write_text("100.00 0\n")
+        (self.root / "ip").unlink()
+        (self.root / "ip").symlink_to(shutil.which("true"))  # Empty routing tables.
+        result = subprocess.run(
+            ["sh", script, self.data, compute, self.history],
+            env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
+            timeout=12, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        pings = (self.data / "ping.log").read_text().splitlines()
+        self.assertEqual(len(pings), 3)
+        self.assertIn("-6 -I br-local -i 1 -c 5 -w 7 -W 2 fe80::23", pings)
+        sample = json.loads((self.data / "status.json").read_text())["sample"]
+        self.assertFalse(sample["route6"])
+        self.assertEqual(sample["probes"]["ap6"]["received"], 5)
+
+    def test_ap6_measurements_are_independent_of_wan_ipv6(self):
+        profile = dict(native.DEFAULTS, access_point_ipv6="fe80::23", lan_bridge="br-local")
+        (self.probes / "ap6").write_text(
+            "64 bytes from fe80::23: seq=0 ttl=64 time=1 ms\n"
+            "64 bytes from fe80::23: seq=1 ttl=64 time=2 ms\n"
+            "4 packets transmitted, 2 packets received\n")
+        sample = self.collect(profile=profile)["sample"]
+        self.assertFalse(sample["route6"])
+        self.assertNotIn("cf6", sample["probes"])
+        self.assertEqual(sample["probes"]["ap6"]["last_replies"], [True, True, False, False])
+        for chart in self.rollup(profile=profile).values():
+            row = chart["rows"][0]
+            self.assertEqual(row[36:], [1.5, 1, 50, 0])
+            self.assertEqual(row[31:36], [0] * 5)
+            self.assertIsNone(row[6])
+        self.assertNotIn("ap6", self.collect(profile=native.DEFAULTS)["sample"]["probes"])
+
+    def test_ap6_incidents_require_attempts_and_recover_separately(self):
+        profile = dict(native.DEFAULTS, access_point_ipv6="fd00::2", access_point_ipv4="192.0.2.12")
+        (self.probes / "ap").write_text("5 packets transmitted, 5 received\n")
+        for _ in range(3):
+            self.assertNotIn("ap6", self.collect(profile=profile)["active"])
+        (self.probes / "ap6").write_text("5 packets transmitted, 0 received\n")
+        for _ in range(2):
+            self.assertNotIn("ap6", self.collect(profile=profile)["active"])
+        report = self.collect(profile=profile)
+        self.assertNotIn("ap", report["active"])
+        since = report["active"]["ap6"]["since"]
+        self.assertIn("IPv6", report["active"]["ap6"]["message"])
+        (self.probes / "ap6").write_text("5 packets transmitted, 5 received\n")
+        self.assertIn("ap6", self.collect(profile=profile)["active"])
+        report = self.collect(profile=profile)
+        self.assertNotIn("ap6", report["active"])
+        events = [e for e in report["events"] if e["key"] == "ap6"]
+        self.assertEqual([(e["action"], e["since"]) for e in events],
+                         [("open", since), ("recovered", since)])
+
+    def test_hour_upgrade_keeps_legacy_readings_and_tracks_port_history(self):
+        self.history_row(NOW - 3600)
+        self.history_row(NOW - 3540)
+        first = self.rollup()["day"]["rows"]
+        original = self.day.read_bytes()
+        charts = self.rollup(profile=native.DEFAULTS)
+        self.assertIsNone(charts["day"]["index_recovered_at"])
+        self.assertEqual([row[:36] for row in charts["day"]["rows"]], first)
+        self.assertEqual(self.day.read_bytes(), original)
+        self.assertEqual(charts["hour"]["rows"][0][36:], [None, None, None, 0])
+        self.assertEqual(charts["hour"]["start"], NOW - 3540)
+        self.assertEqual(charts["hour"]["slots"], 60)
+        self.assertEqual(charts["hour"]["step"], 60)
+        self.assertEqual(self.sample_count(charts, "hour"), 1)
+        row = self.row(NOW)
+        row["probes"]["cf"]["sent"] = row["probes"]["google"]["sent"] = 5
+        port = dict(rx_mbps=1.123456, tx_mbps=0.000008, mbps=2500,
+                    delta=dict(rx_errors=1, tx_errors=2, rx_dropped=3, tx_dropped=4,
+                               rx_crc_errors=5, rx_missed_errors=6, carrier_changes=7))
+        row["ports"] = {"eth0": port, "removed": port}
+        with self.day.open("a") as output:
+            output.write(json.dumps(row) + "\n")
+            row["ports"]["eth0"] = {"mbps": 2500, "delta": {"rx_dropped": 2}}
+            output.write(json.dumps(row) + "\n")
+        hour = self.rollup(profile=native.DEFAULTS)["hour"]
+        self.assertEqual(hour["ports"], {"eth0": [[NOW, 1.123456, 0.000008, 1, 2, 5, 4, 5, 6, 7, 2500]]})
+        self.assertEqual([point[39] for point in hour["rows"]], [0, 2])
+        self.assertEqual(hour["probes4"], 2)
+        index = self.charts / "index.json"
+        cache = json.loads(index.read_bytes())
+        cache["series"]["hour"][str(NOW)]["links"]["eth0"][0] = NOW - 60
+        index.write_text(json.dumps(cache))
+        repaired = self.rollup(profile=native.DEFAULTS)["hour"]
+        self.assertEqual(repaired["index_recovered_at"], NOW)
+        self.assertEqual(repaired["ports"], hour["ports"])
+        self.now += 3600
+        self.assertEqual(self.rollup(profile=native.DEFAULTS)["hour"]["ports"], {})
+
+    def test_hour_budget_keeps_complete_newest_minutes_for_every_port(self):
+        names = [f"eth{i}" for i in range(128)]
+        profile = dict(native.DEFAULTS, monitored_interfaces=names)
+        # Keep the file timestamps older than the simulated rollup clock so
+        # the second read really reuses the cache on every CI host.
+        self.now = (int(time.time()) // 86400 + 2) * 86400 + 3600
+        port = dict(rx_mbps=12456.123456, tx_mbps=21876.654321, mbps=25000,
+                    delta=dict(rx_errors=120000, tx_errors=224523, rx_dropped=321342, tx_dropped=442352,
+                               rx_crc_errors=513212, rx_missed_errors=645605, carrier_changes=7))
+        with (self.history / dated_file(self.now)).open("w") as output:
+            for i in range(60):
+                row = self.row(self.now - (59 - i) * 60)
+                row["ports"] = dict.fromkeys(names, port)
+                output.write(json.dumps(row) + "\n")
+        first = self.rollup(profile=profile)["hour"]
+        self.assertEqual(len(first["rows"]), 60)
+        self.assertEqual(set(first["ports"]), set(names))
+        self.assertTrue(0 < first["port_slots"] < 60)
+        for points in first["ports"].values():
+            self.assertEqual(len(points), first["port_slots"])
+            self.assertEqual(points[-1][0], self.now)
+        self.assertLess((self.charts / "hour.json").stat().st_size, 248000)
+        self.assertLess((self.charts / "index.json").stat().st_size, 1048576)
+        self.assertEqual(self.rollup(profile=profile)["hour"], first)
 
     def test_protocol_cache_upgrade_and_independent_metric_deletion(self):
         record = self.row(NOW)

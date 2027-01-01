@@ -13,6 +13,8 @@ const integerIn = (value, min, max) => Number.isInteger(value) && value >= min &
 const sizeDigits = {KB: 3, MB: 6, GB: 9, TB: 12};
 const speedFactors = {'Kb/s': 1000, 'KB/s': 125, 'Mb/s': 1, 'MB/s': 1 / 8, 'Gb/s': 1 / 1000, 'GB/s': 1 / 8000};
 const trafficUnitKey = 'netdiag.trafficUnit';
+const refreshChoices = [0, 1, 2, 3, 5, 10, 15, 30, 60];
+const newFields = {access_point_ipv6: null, wan_download_mbps: 0, wan_upload_mbps: 0};
 const intervals = {ping_interval: [1, 2, 5, 12], dns_interval: [5, 10, 30, 60], rolling_minutes: [1, 5, 15, 60]};
 const metrics = {latency: _('Latency'), jitter: _('Jitter'), loss: _('Packet loss'), dns: _('DNS')};
 
@@ -27,8 +29,33 @@ function validOverrides(names) {
       name && name === name.trim() && Array.from(name).length <= 64 && !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(name));
 }
 
+function validIPv4(value) {
+  return typeof value === 'string' && value === value.trim() &&
+    /^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(value) &&
+    value.split('.').every(part => Number(part) <= 255);
+}
+
+function validIPv6(value) {
+  if (typeof value !== 'string' || !/^[a-f0-9:.]+$/i.test(value) || !value.includes(':')) return false;
+  try {
+    // Canonicalize first so expanded and abbreviated special addresses agree.
+    const host = new URL('http://[' + value + ']/').hostname;
+    const mapped = /^\[::ffff:[a-f0-9]+:[a-f0-9]+\]$/.test(host);
+    return host !== '[::]' && host !== '[::1]' && !/^\[ff[0-9a-f]{2}:/.test(host) && !mapped;
+  } catch (error) {
+    return false;
+  }
+}
+
+function upgradeProfile(profile) {
+  if (profile && typeof profile === 'object' && Object.keys(profile).length === 20 &&
+      Object.keys(newFields).every(key => !Object.hasOwn(profile, key)))
+    return {...profile, ...newFields};
+  return profile;
+}
+
 function validProfile(profile) {
-  if (!profile || typeof profile !== 'object' || Object.keys(profile).length !== 20)
+  if (!profile || typeof profile !== 'object' || Object.keys(profile).length !== 23)
     return false;
 
   const ports = profile.monitored_interfaces;
@@ -37,13 +64,14 @@ function validProfile(profile) {
   const bridge = profile.lan_bridge;
   return typeof profile.enabled === 'boolean' && typeof profile.speedtest_enabled === 'boolean' &&
     validName(profile.wan_interface) && (lan === '' || validName(lan)) &&
-    (validName(bridge) || (bridge === '' && !lan && ap === null)) &&
+    (validName(bridge) || (bridge === '' && !lan && ap === null && profile.access_point_ipv6 === null)) &&
     profile.wan_interface !== lan &&
     Array.isArray(ports) && ports.length >= 1 && ports.length <= 128 && ports.every(validName) &&
     new Set(ports).size === ports.length && ports.includes(profile.wan_interface) && (!lan || ports.includes(lan)) &&
     integerIn(profile.wan_expected_mbps, 0, 400000) && integerIn(profile.lan_expected_mbps, 0, 400000) &&
-    (ap === null || (typeof ap === 'string' && ap === ap.trim() && /^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(ap) &&
-      ap.split('.').every(part => Number(part) <= 255))) &&
+    integerIn(profile.wan_download_mbps, 0, 400000) && integerIn(profile.wan_upload_mbps, 0, 400000) &&
+    (ap === null || validIPv4(ap)) &&
+    (profile.access_point_ipv6 === null || validIPv6(profile.access_point_ipv6)) &&
     typeof profile.nvme_controller === 'string' && profile.nvme_controller === profile.nvme_controller.trim() &&
     /^(nvme\d+)?$/.test(profile.nvme_controller) &&
     ['ram', 'disk'].includes(profile.storage) && ['bits', 'bytes'].includes(profile.traffic_auto_base) &&
@@ -55,6 +83,7 @@ function validProfile(profile) {
 }
 
 function sameProfile(profile, reported) {
+  reported = upgradeProfile(reported);
   if (!validProfile(reported)) return false;
   return Object.entries(profile).every(([key, value]) => {
     if (key === 'port_names' || key === 'metric_days')
@@ -112,7 +141,7 @@ async function readProfile() {
     return {state: error.name === 'PermissionError' ? 'denied' : 'unreadable'};
   }
   try {
-    const profile = JSON.parse(raw);
+    const profile = upgradeProfile(JSON.parse(raw));
     if (validProfile(profile)) return {state: 'valid', profile};
   } catch (error) {
     return {state: 'invalid'};
@@ -125,6 +154,7 @@ async function readSuggestions() {
     const result = await fs.exec(controller, ['suggest']);
     if (result.code !== 0) throw new Error();
     const suggested = JSON.parse(result.stdout);
+    suggested.profile = upgradeProfile(suggested.profile);
     if (!validProfile(suggested.profile) || !Array.isArray(suggested.interfaces)) throw new Error();
     return suggested;
   } catch (error) {
@@ -144,6 +174,128 @@ function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+// Pass only a request ID to the controller. The topic must not appear in
+// process arguments, the public profile, diagnostic reports or browser storage.
+async function stageTopic(url) {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+  const id = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+  try {
+    await fs.write('/tmp/netdiag-app/ntfy.input', JSON.stringify({id, url}), 384);
+    return id;
+  } catch (error) {
+    throw new Error(_('Could not save the ntfy topic. Check LuCI permissions and try again.'));
+  }
+}
+
+function alertControls(initial) {
+  const topic = E('input', {
+    type: 'password', id: 'nd-setting-ntfy_url', 'class': 'cbi-input-text',
+    autocomplete: 'new-password', autocapitalize: 'off', spellcheck: 'false',
+  });
+  const disable = E('input', {type: 'checkbox', id: 'nd-setting-ntfy_disable'});
+  const clear = E('label', {'class': 'nd-disable', for: 'nd-setting-ntfy_disable'},
+    [E('span', {}, _('Disable alerts and remove the URL')), disable]);
+  const redirect = E('input', {type: 'checkbox', id: 'nd-setting-ntfy_redirect'});
+  const confirmRedirect = E('label', {'class': 'nd-disable', for: 'nd-setting-ntfy_redirect'},
+    [E('span', {}, _('Send queued alerts to this new topic')), redirect]);
+  const status = E('div', {'class': 'nd-queue', role: 'status'});
+  let lastRequest = 0;
+  let known;
+  let approvedTopic = '';
+  function updateRedirect() {
+    confirmRedirect.hidden = !known?.pending || disable.checked || !topic.value.trim();
+    if (confirmRedirect.hidden || approvedTopic !== topic.value.trim()) {
+      approvedTopic = '';
+      redirect.checked = false;
+    }
+  }
+  redirect.addEventListener('change', () => {
+    approvedTopic = redirect.checked ? topic.value.trim() : '';
+  });
+  topic.addEventListener('input', updateRedirect);
+  function render(info) {
+    const states = {
+      idle: _('Ready'), sending: _('Sending'), paused: _('Paused'),
+      retrying: _('Retrying'), error: _('Delivery error'),
+    };
+    if (typeof info?.configured !== 'boolean' || !Number.isInteger(info.pending) ||
+        !Number.isInteger(info.capacity) || !Object.hasOwn(states, info.state)) {
+      known = null;
+      updateRedirect();
+      setText(status, _('Queue status unavailable'));
+      return;
+    }
+    known = info;
+    clear.hidden = !info.configured;
+    if (clear.hidden) disable.checked = false;
+    topic.disabled = disable.checked;
+    topic.placeholder = info.configured ? _('Saved · Replace URL') : 'https://ntfy.sh/your-topic';
+    updateRedirect();
+    const parts = [info.configured || info.pending || info.state === 'error' ? states[info.state] : _('Off')];
+    if (info.state === 'retrying' && info.retry_seconds > 0)
+      parts[0] = _('Next retry in') + ' ' + info.retry_seconds + 's';
+    if (info.state === 'retrying' && integerIn(info.http_status, 100, 599))
+      parts.push('HTTP ' + info.http_status);
+    parts.push(info.pending + ' / ' + info.capacity + ' ' + _('queued'));
+    if (info.overflow > 0) parts.push(info.overflow + ' ' + _('over capacity'));
+    if (info.state === 'error') parts.push(_('Check the queue or replace the saved URL.'));
+    else if (info.pending && !info.configured) parts.push(_('Re-enter the same topic URL to resume.'));
+    else if (info.pending && info.state === 'paused') parts.push(_('Enable monitoring to resume.'));
+    else if (info.pending) parts.push(_('Changing topics requires confirmation.'));
+    setText(status, parts.join(' · '));
+    status.setAttribute('data-state', info.overflow || info.state === 'error' ? 'error' :
+      (info.configured || info.pending ? info.state : 'off'));
+  }
+
+  async function refresh() {
+    const request = ++lastRequest;
+    let info;
+    try {
+      const result = await fs.exec(controller, ['alerts']);
+      if (result.code === 0) info = JSON.parse(result.stdout);
+    } catch (error) {
+      // An unreachable status endpoint should leave unrelated settings editable.
+    }
+    if (request === lastRequest) render(info);
+  }
+
+  clear.hidden = true;
+  confirmRedirect.hidden = true;
+  topic.placeholder = 'https://ntfy.sh/your-topic';
+  disable.addEventListener('change', () => {
+    topic.disabled = disable.checked;
+    updateRedirect();
+  });
+  render(initial);
+  poll.add(async () => {
+    if (!document.hidden && (!known || known.configured || known.pending || known.state === 'error')) await refresh();
+  }, 15);
+
+  return {
+    topic, clear, confirmRedirect, status,
+    async change() {
+      if (disable.checked) return {ntfy_change: 'disable'};
+      const url = topic.value.trim();
+      if (!url) return null;
+      if (!/^https:\/\/ntfy\.sh\/[a-zA-Z0-9_-]{1,64}$/.test(url))
+        throw new Error(_('Use https://ntfy.sh/ followed by a single topic name.'));
+      const allowRedirect = !confirmRedirect.hidden && redirect.checked && approvedTopic === url;
+      const id = await stageTopic(url);
+      return allowRedirect ? {ntfy_change: id, ntfy_redirect: true} : {ntfy_change: id};
+    },
+    async saved(change) {
+      if (change) {
+        disable.checked = false;
+        topic.value = '';
+        topic.disabled = false;
+        known = null;
+        updateRedirect();
+      }
+      if (change || known?.configured || known?.pending) await refresh();
+    },
+  };
+}
+
 return view.extend({
   async load() {
     const canWrite = L.hasViewPermission() === true;
@@ -153,14 +305,15 @@ return view.extend({
   },
 
   async render({config, suggestions, canWrite}) {
-    const configured = E('p');
-    const service = E('p', {'role': 'status'});
+    const configured = E('p', {'class': 'nd-error'});
+    const service = E('span', {'role': 'status', 'class': 'nd-service'});
     const form = E('div', {'class': 'cbi-map', 'id': 'nd-settings'}, [
       E('link', {rel: 'stylesheet', href: L.resource('view/status/netdiag-settings.css') + '?v=@ND_CSS_REVISION@'}),
-      E('h2', {}, _('Diagnostic Dashboard Settings')),
+      E('div', {'class': 'nd-heading'}, [E('h2', {}, _('Settings')), service]),
       configured,
-      service,
     ]);
+    const rgb = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g);
+    if (rgb && +rgb[0] + +rgb[1] + +rgb[2] < 340 && rgb[3] !== '0') form.classList.add('nd-dark');
 
     let configuredState = config.state;
     let configuredProfile = config.profile;
@@ -171,9 +324,8 @@ return view.extend({
       unreadable: _('The configuration could not be read.'),
     };
     function showConfiguration() {
-      setText(configured, configuredState === 'valid' ?
-        (configuredProfile.enabled ? _('Monitoring is enabled in the saved profile.') : _('Monitoring is disabled in the saved profile.')) :
-        configLabels[configuredState]);
+      configured.hidden = configuredState === 'valid';
+      setText(configured, configured.hidden ? '' : configLabels[configuredState]);
     }
 
     let serviceRequest = 0;
@@ -191,8 +343,9 @@ return view.extend({
         } else {
           const age = Date.now() / 1000 - state.ts;
           const stopped = state.state === 'disabled' && configuredProfile?.enabled === false;
+          const detail = !stopped && state.state !== 'running' && state.message;
           message = age < -120 || (age > 180 && !stopped) ? _('Collector status is stale.') :
-            label + (state.message ? ' · ' + state.message : '');
+            label + (detail ? ' · ' + detail : '');
         }
       } catch (error) {
         if (error.name === 'NotFoundError') {
@@ -203,7 +356,10 @@ return view.extend({
             _('LuCI permission to read collector status was denied.') : _('Collector status could not be read.');
         }
       }
-      if (request === serviceRequest) setText(service, message);
+      if (request === serviceRequest) {
+        setText(service, message);
+        service.setAttribute('data-running', String(message === collectorLabels.running));
+      }
     }
 
     showConfiguration();
@@ -243,7 +399,11 @@ return view.extend({
       } else {
         control = E('input', {id, 'type': kind === 'number' ? 'number' : 'text', 'class': 'cbi-input-text'});
         control.value = profile[key] ?? '';
-        if (kind === 'number') control.min = 0;
+        if (kind === 'number') {
+          control.min = 0;
+          control.max = 400000;
+          control.step = 1;
+        }
       }
       control.disabled = !canWrite;
       fields[key] = {control, kind};
@@ -251,12 +411,15 @@ return view.extend({
     }
 
     function row(id, label, desc, control, extra) {
-      control.setAttribute('aria-describedby', id + '-desc');
+      const copy = [E('label', {'class': 'cbi-value-title', 'for': id}, label)];
+      if (desc) {
+        control.setAttribute('aria-describedby', id + '-desc');
+        copy.push(E('div', {'id': id + '-desc', 'class': 'nd-help'}, desc));
+      }
       return E('div', {'class': control.type === 'checkbox' ? 'cbi-value nd-toggle' : 'cbi-value'}, [
-        E('label', {'class': 'cbi-value-title', 'for': id}, label),
+        E('div', {'class': 'nd-copy'}, copy),
         E('div', {'class': 'cbi-value-field'}, [
           extra ? E('div', {'class': 'nd-pair'}, [control, extra]) : control,
-          E('div', {'id': id + '-desc', 'class': 'cbi-value-description'}, desc),
         ]),
       ]);
     }
@@ -267,6 +430,29 @@ return view.extend({
 
     function intervalField(key, label, desc, unit) {
       return field(key, label, desc, 'select', intervals[key].map(n => [String(n), n + ' ' + unit]));
+    }
+
+    function refreshField(key, label, fallback) {
+      const id = 'nd-setting-' + key;
+      const storageKey = 'netdiag.' + key;
+      let seconds = fallback;
+      try {
+        const stored = window.localStorage.getItem(storageKey);
+        if (refreshChoices.some(n => String(n) === stored)) seconds = Number(stored);
+      } catch (error) {
+        // Fall back to the same defaults the dashboard uses.
+      }
+      const control = select(id, label, refreshChoices.map(n => [String(n), n ? n + 's' : _('Off')]), seconds);
+      control.addEventListener('change', () => saveLocal(storageKey, control.value));
+      return row(id, label, '', control);
+    }
+
+    function saveLocal(key, value) {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch (error) {
+        setText(browserNote, _('Browser storage unavailable. Display choices cannot be saved.'));
+      }
     }
 
     function amount(id, inputmode, value, placeholder = _('No limit')) {
@@ -285,58 +471,75 @@ return view.extend({
     const metricInputs = {};
     const metricFields = Object.entries(metrics).map(([key, label]) => {
       const id = 'nd-setting-metric_days-' + key;
-      const input = amount(id, 'numeric', String(profile.metric_days[key] ?? ''), _('Shared limits'));
+      const input = amount(id, 'numeric', String(profile.metric_days[key] ?? ''), _('Shared'));
       input.setAttribute('aria-describedby', 'nd-metric-help');
       metricInputs[key] = input;
       return E('div', {}, [E('label', {'for': id}, [label, ' ', _('(days)')]), input]);
     });
-    const storageNote = E('div', {'class': 'cbi-value-description', 'role': 'status'});
+    const storageNote = E('div', {'class': 'nd-note', 'role': 'status'});
+    const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Refresh and traffic unit changes apply here immediately. Save the Auto scale for all browsers.'));
+    const alerts = canWrite ? alertControls(suggestions?.alerts) : null;
     const trafficUnit = select('nd-setting-traffic_unit', _('Traffic unit'),
       [['Auto', _('Auto')], ...Object.keys(speedFactors).map(u => [u, u])], readTrafficUnit());
     const ports = new Map();
-    const bridgeInfo = E('p', {role: 'status'});
+    const bridgeInfo = E('span', {role: 'status'});
     const portList = E('div', {'class': 'nd-ports'});
     const refreshLinks = E('button', {'class': 'btn cbi-button', 'type': 'button'}, _('Refresh interfaces'));
     let interfaces = suggestions?.interfaces;
 
     form.append(
-      section(_('Monitoring'),
-        field('enabled', _('Enable monitoring'), _('Check collector status above after saving.'), 'check'),
-        field('traffic_auto_base', _('Auto traffic units'),
-          _('Choose the scale for Auto on the dashboard and interface list.'), 'select',
-          [['bits', _('Bits per second (Mb/s)')], ['bytes', _('Bytes per second (MB/s)')]]),
-        field('storage', _('History storage'), _('Use RAM on flash routers. It clears on reboot. Disk requires a writable block-device root.'), 'select',
-          [['ram', _('RAM')], ['disk', _('Persistent disk')]])),
-      section(_('Live measurements'),
-        intervalField('ping_interval', _('Ping interval'), _('Time between pings to each target.'), _('s')),
-        intervalField('dns_interval', _('DNS interval'), _('Time between local DNS checks for each domain and record type (A and AAAA).'), _('s')),
-        intervalField('rolling_minutes', _('Live calculation window'),
-          _('Default for live results. Changing the window leaves saved history intact.'), _('min'))),
-      section(_('History retention'),
-        E('p', {}, _('The oldest readings are removed when either limit is reached. Leave a limit blank to disable it.')),
-        row('nd-setting-retention_bytes', _('Maximum size'), _('Decimal units, for example 10 GB or 0.5 GB.'), size, sizeUnit),
-        row('nd-setting-retention_count', _('Maximum age'), _('Use a whole number, for example 3 months or 1 year.'), duration, durationUnit),
-        storageNote),
-      section(_('History by measurement'),
-        E('p', {id: 'nd-metric-help'}, _('Enter whole days or leave blank to use the shared limits. Shared limits can remove readings sooner.')),
-        E('div', {'class': 'nd-metric-days'}, metricFields),
-        E('p', {'class': 'cbi-value-description'}, _('Checked hourly. Shorter limits can permanently delete older readings.'))),
-      section(_('Network interfaces'),
-        field('wan_interface', _('WAN interface'), _('Physical Ethernet WAN device from Network → Interfaces.'), 'text'),
-        field('lan_bridge', _('LAN bridge'), _('Required only for a LAN uplink or an access point probe.'), 'text'),
-        field('lan_uplink', _('LAN uplink (optional)'), _('Choose a wired bridge member below or leave blank to skip uplink checks.'), 'text'),
-        field('wan_expected_mbps', _('Expected WAN speed (Mb/s)'), _('0 accepts any negotiated speed.'), 'number'),
-        field('lan_expected_mbps', _('Expected LAN speed (Mb/s)'), _('Applies only to a selected uplink. 0 accepts any negotiated speed.'), 'number'),
-        field('access_point_ipv4', _('Access point IPv4 (optional)'), _('Probe this address through the LAN bridge. Leave blank to skip this check.'), 'text')),
+      E('div', {'class': 'nd-columns'}, [
+        section(_('General'),
+          field('enabled', _('Enable monitoring'), '', 'check'),
+          intervalField('ping_interval', _('Ping interval'), '', _('s')),
+          intervalField('dns_interval', _('DNS interval'), '', _('s')),
+          intervalField('rolling_minutes', _('Rolling window'), '', _('min')),
+          E('div', {'class': 'nd-note'}, _('The rolling window sets how much recent data contributes to live measurements.'))),
+        section(_('Display'),
+          row('nd-setting-traffic_unit', _('Traffic unit'), '', trafficUnit),
+          field('traffic_auto_base', _('Auto scale (router)'), '', 'select',
+            [['bits', _('Bits per second')], ['bytes', _('Bytes per second')]]),
+          refreshField('refreshSeconds', _('Dashboard refresh'), 30),
+          refreshField('interfaceRefreshSeconds', _('Interface refresh'), 2),
+          browserNote),
+      ]),
+      ...(alerts ? [section(_('Incident alerts'),
+        row('nd-setting-ntfy_url', _('ntfy topic URL'),
+          _('Choose a hard-to-guess topic that allows publishing without a login. Leave blank to keep the current setting.'), alerts.topic),
+        alerts.confirmRedirect, alerts.clear, alerts.status,
+        E('div', {'class': 'nd-note'}, _('Alerts retry in order while monitoring runs. Disabling pauses delivery. Rebooting clears the RAM queue.')))] : []),
+      section(_('Network'),
+        field('wan_interface', _('WAN interface'), _('Physical device from Network → Interfaces.'), 'text'),
+        field('lan_bridge', _('LAN bridge'), _('Required for an uplink or access point.'), 'text'),
+        field('lan_uplink', _('LAN uplink'), _('Optional wired port. Select one below or leave blank.'), 'text'),
+        field('wan_expected_mbps', _('WAN link speed (Mb/s)'), _('0 accepts any negotiated speed.'), 'number'),
+        field('lan_expected_mbps', _('LAN link speed (Mb/s)'), _('0 accepts any negotiated uplink speed.'), 'number'),
+        field('wan_download_mbps', _('Internet download (Mb/s)'), _('Plan speed for utilization. Set to 0 to hide.'), 'number'),
+        field('wan_upload_mbps', _('Internet upload (Mb/s)'), _('Plan speed for utilization. Set to 0 to hide.'), 'number')),
+      section(_('Access point'),
+        field('access_point_ipv4', _('IPv4 address'), '', 'text'),
+        field('access_point_ipv6', _('IPv6 address'), _('For link-local addresses, omit the interface suffix.'), 'text'),
+        E('div', {'class': 'nd-note'}, _('Both probes use the LAN bridge. Leave either address blank to skip that probe.'))),
       section(_('Monitored interfaces'),
         E('p', {}, _('WAN and the selected uplink stay checked. Clear a display name to use detected hostnames.')),
-        ...(canWrite ? [E('div', {'class': 'nd-toolbar'}, [refreshLinks,
-          E('label', {'for': 'nd-setting-traffic_unit'}, [_('Traffic unit'), trafficUnit])]), bridgeInfo] : []),
+        ...(canWrite ? [E('div', {'class': 'nd-toolbar'}, [bridgeInfo, refreshLinks])] : []),
         portList),
-      section(_('Optional sensors and integrations'),
-        field('nvme_controller', _('NVMe controller'), _('Blank automatically reads an available NVMe sensor.'), 'text'),
-        field('speedtest_enabled', _('External speed-test integration'), _('Enable only if a compatible external collector is already configured.'), 'check'))
+      section(_('History'),
+        field('storage', _('History storage'), _('RAM clears on reboot. Disk requires a writable block-device root.'), 'select',
+          [['ram', _('RAM')], ['disk', _('Persistent disk')]]),
+        row('nd-setting-retention_bytes', _('Maximum size'), _('Decimal units. Leave blank for no size limit.'), size, sizeUnit),
+        row('nd-setting-retention_count', _('Maximum age'), _('Whole numbers. Leave blank for no age limit.'), duration, durationUnit),
+        storageNote,
+        E('h4', {}, _('History by measurement')),
+        E('p', {id: 'nd-metric-help'}, _('Enter whole days or leave blank to use shared limits. The earliest limit removes the oldest readings.')),
+        E('div', {'class': 'nd-metric-days'}, metricFields),
+        E('div', {'class': 'nd-note'}, _('Checked hourly. Shorter limits can permanently delete older readings.'))),
+      section(_('Advanced'),
+        field('nvme_controller', _('NVMe controller'), _('Leave blank for automatic selection.'), 'text'),
+        field('speedtest_enabled', _('External speed test'), _('Requires a compatible speed-test collector.'), 'check'))
     );
+    for (const key of ['lan_uplink', 'access_point_ipv4', 'access_point_ipv6', 'nvme_controller'])
+      fields[key].control.placeholder = key === 'nvme_controller' ? _('Automatic') : _('Optional');
 
     function showRetention() {
       const storage = fields.storage.control.value;
@@ -459,7 +662,7 @@ return view.extend({
       });
       fields.traffic_auto_base.control.addEventListener('change', showPorts);
       trafficUnit.addEventListener('change', () => {
-        try { window.localStorage.setItem(trafficUnitKey, trafficUnit.value); } catch (error) {}
+        saveLocal(trafficUnitKey, trafficUnit.value);
         showPorts();
       });
       for (const control of [wan, lan, bridge]) {
@@ -484,6 +687,17 @@ return view.extend({
       if (!['bits', 'bytes'].includes(next.traffic_auto_base))
         throw new Error(_('Choose bits or bytes for automatic traffic units.'));
       next.access_point_ipv4 = next.access_point_ipv4 || null;
+      next.access_point_ipv6 = next.access_point_ipv6 || null;
+      if (next.access_point_ipv4 && !validIPv4(next.access_point_ipv4))
+        throw new Error(_('Enter a valid IPv4 address for the access point.'));
+      if (next.access_point_ipv6 && !validIPv6(next.access_point_ipv6))
+        throw new Error(_('Enter a unicast IPv6 address without an interface suffix for the access point.'));
+      if ((next.access_point_ipv4 || next.access_point_ipv6) && !validName(next.lan_bridge))
+        throw new Error(_('Set the LAN bridge for access point probes.'));
+      for (const key of ['wan_expected_mbps', 'lan_expected_mbps', 'wan_download_mbps', 'wan_upload_mbps']) {
+        if (!integerIn(next[key], 0, 400000) || fields[key].control.validity?.badInput)
+          throw new Error(_('Use whole speeds from 0 to 400000 Mb/s.'));
+      }
       next.retention_bytes = parseSize(size.value.trim(), sizeUnit.value);
       const count = duration.value.trim();
       next.retention_count = count ? Number(count) : null;
@@ -540,7 +754,9 @@ return view.extend({
       setText(status, _('Validating and applying…'));
       try {
         const next = readForm();
-        const result = await fs.exec(controller, [repairing ? 'repair' : 'apply', JSON.stringify(next)]);
+        const change = await alerts.change();
+        const request = change ? {...next, ...change} : next;
+        const result = await fs.exec(controller, [repairing ? 'repair' : 'apply', JSON.stringify(request)]);
         if (result.code !== 0) throw new Error((result.stderr || result.stdout || _('Validation failed')).trim());
         repairing = false;
         configuredState = 'valid';
@@ -552,7 +768,7 @@ return view.extend({
         const warning = result.stderr?.trim();
         setText(status, _('Configuration saved.') + (warning ? ' ' + warning : ''));
         ui.addNotification(null, E('p', {}, [status.textContent]), warning ? 'warning' : 'info');
-        await refreshService();
+        await Promise.all([refreshService(), alerts.saved(change)]);
       } catch (error) {
         setText(status, String(error.message || error));
         ui.addNotification(null, E('p', {}, [status.textContent]), 'error');

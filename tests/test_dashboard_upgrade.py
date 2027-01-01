@@ -147,7 +147,7 @@ class DashboardUpgrade(unittest.TestCase):
         checkpoint.write_text(encoded)
         native.initialize_profile()
         current = native.read_config()
-        self.assertEqual(current, dict(previous, traffic_auto_base="bits", ping_interval=1,
+        self.assertEqual(current, dict(previous, **native.V04_DEFAULTS, traffic_auto_base="bits", ping_interval=1,
                                        dns_interval=10, rolling_minutes=5, metric_days={}))
         self.assertEqual(native.measurement_id(current), identity)
         self.assertEqual(saved.read_bytes(), b'{"ts":1798761600}\n')

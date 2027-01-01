@@ -17,6 +17,7 @@ from netdiag.windows import LiveWindows
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
              lan_expected_mbps=2500,access_point_ipv4='192.0.2.10',storage='disk',
+             access_point_ipv6='fe80::2',wan_download_mbps=5000,wan_upload_mbps=5000,
              retention_bytes=10000000000,retention_count=3,retention_unit='months',
              metric_days={'loss':30, 'dns':14},traffic_auto_base='bits',
              ping_interval=1,dns_interval=10,rolling_minutes=5,
@@ -30,7 +31,7 @@ def probe(ms):
 sample=dict(ts=now,route4=True,route6=True,speedtest_running=False,https_fallback=None,
             wan_interface=PROFILE['wan_interface'],
             ports={'eth0':port(10000,1426.4,18.3),'eth1':port(2500,18,1030),'eth2':port(1000,.3,396.4),'eth3':port(None,None,None)},
-            changes=[],probes={k:probe(v) for k,v in [('cf',5.4),('google',6.7),('ap',.4),('cf6',5.8),('google6',7.5)]},
+            changes=[],probes={k:probe(v) for k,v in [('cf',5.4),('google',6.7),('ap',.4),('cf6',5.8),('google6',7.5),('ap6',.46)]},
             dns={k:dict(sent=6,received=6,ok=True,elapsed_ms=v) for k,v in [('openwrt',20),('google',10),('cloudflare',12)]},
             dns6={k:dict(sent=6,received=6,ok=True,elapsed_ms=v) for k,v in [('openwrt',21),('google',11),('cloudflare',13)]},
             system=dict(cpu_c=44,nvme_c=37,ram_available_mib=7000,disk_free_mib=480000,conntrack=4488,conntrack_max=262144,conntrack_pct=1.71,cpu_busy_pct=3.2))
@@ -43,7 +44,7 @@ windows=LiveWindows()
 for _ in range(5):
     status['windows']=windows.update(sample)
 charts={}
-for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
+for k,step,slots in [('hour',60,60),('day',300,288),('week',3600,168),('month',10800,240)]:
     start=now//step*step-step*(slots-1)
     rows=[]
     for i in range(slots):
@@ -51,8 +52,12 @@ for k,step,slots in [('day',300,288),('week',3600,168),('month',10800,240)]:
         spike=max(0,1-abs(i-110)/10)*3
         metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,20,10,12,102,20,44,37,3.2,1.71,5.8,7.5]
         n=step//60
-        rows.append([start+i*step,n,0,0,*metrics,.3,.4,0,0,21,11,13,0,0,n,n,n])
+        rows.append([start+i*step,n,0,0,*metrics,.3,.4,0,0,21,11,13,0,0,n,n,n,.46,.08,0,n])
     charts[k]=dict(version=3,at=now,start=start,step=step,slots=slots,rows=rows,skipped=0,profile=PROFILE)
+charts['hour']['ports'] = {
+    name: [[row[0], data['rx_mbps'], data['tx_mbps'], 0,0,0,0,0,0,0,data['mbps']]
+           for row in charts['hour']['rows']] for name, data in sample['ports'].items()
+}
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, _format, *args):
         pass
@@ -79,7 +84,9 @@ def main():
             traffic=dict(ts=now, ports={}, profile=PROFILE),
             status=status,
             service=dict(state='running', ts=now, message='', profile=PROFILE),
-            suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces),
+            suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces,
+                             alerts=dict(configured=False, pending=0, capacity=1024, overflow=0,
+                                         state='paused', retry_seconds=0)),
             **charts,
         )
         handler = functools.partial(QuietHandler, directory=directory)

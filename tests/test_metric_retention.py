@@ -20,7 +20,7 @@ def sample(ts):
     """A minute of dual-stack probes with unrelated measurements and events."""
     probes = {
         name: dict(sent=60, received=59, avg_ms=8 + i, jitter_ms=0.3, loss_pct=1.67)
-        for i, name in enumerate(("cf", "google", "ap", "cf6", "google6"))
+        for i, name in enumerate(("cf", "google", "ap", "cf6", "google6", "ap6"))
     }
     dns = {
         name: dict(ok=True, sent=6, received=6, nodata=0, elapsed_ms=12)
@@ -80,7 +80,7 @@ class MetricRetentionTests(unittest.TestCase):
         midnight = NOW - 12 * 3600
         boundary = midnight - DAY
         old = sample(boundary - 1)
-        del old["dns6"], old["probes"]["cf6"], old["probes"]["google6"]
+        del old["dns6"], old["probes"]["cf6"], old["probes"]["google6"], old["probes"]["ap6"]
         prior = self.write(boundary - 1, encode(old))
         exact = self.write(boundary)
         self.assertTrue(self.enforce({"dns": 1}, now=midnight))

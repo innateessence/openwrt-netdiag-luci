@@ -31,6 +31,8 @@ async ({tab, uplink, speedtest}) => {
     return;
   }
 
+  check(![...document.querySelectorAll('#nd [hidden]')].some(el => el.getClientRects().length),
+        'A hidden dashboard section is visible');
   const gap = box(one('.tiles')).top - box(one('.measurement-controls')).bottom;
   check(gap >= 10, 'Measurement controls touch the live tiles');
   const cards = [...document.querySelectorAll('.links .tile')];

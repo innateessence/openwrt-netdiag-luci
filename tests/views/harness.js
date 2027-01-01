@@ -75,6 +75,9 @@ const profile = {
   wan_expected_mbps: 1000,
   lan_expected_mbps: 1000,
   access_point_ipv4: null,
+  access_point_ipv6: null,
+  wan_download_mbps: 0,
+  wan_upload_mbps: 0,
   speedtest_enabled: false,
   nvme_controller: '',
   storage: 'ram',
@@ -109,6 +112,10 @@ function createView(name, files, options = {}) {
         if (data === undefined) throw fsError('NotFoundError');
         return typeof data === 'string' ? data : JSON.stringify(data);
       },
+      async write(file, data, mode) {
+        calls.push(['write', file, data, mode]);
+        return options.writeFile?.(file, data, mode);
+      },
       async exec(command, args) {
         calls.push(['exec', command, args]);
         return options.exec?.(args) || {code: 1, stderr: 'Unexpected command'};
@@ -129,7 +136,7 @@ function createView(name, files, options = {}) {
     _: value => value,
     document: {body: {}, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)},
     getComputedStyle: () => ({backgroundColor: 'rgb(255, 255, 255)'}),
-    window: {localStorage: options.storage},
+    window: {localStorage: options.storage, crypto: require('node:crypto').webcrypto},
   };
 
   const source = fs.readFileSync(path.join(process.env.NETDIAG_VIEW_DIR, name + '.js'), 'utf8');

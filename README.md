@@ -2,10 +2,13 @@
 
 Open **Status → Diagnostic Dashboard** in LuCI. The **Dashboard** tab shows live interface rates, link health, latency, packet loss, DNS timing and incident history. Use **Settings** to change monitoring without SSH. The [prebuilt package](https://github.com/innateessence/openwrt-netdiag-luci/releases) retains the name `luci-app-netdiag` so existing installations can upgrade in place.
 
-- **Live traffic** — Use the arrow next to **Refresh** to choose 5, 10, 30 or 60 seconds, or **Off** for manual refresh. The default is 30 seconds. The worker reads byte counters into RAM every five seconds. After two readings the interface table shows rates over the observed interval.
+- **Live traffic** — Refresh the dashboard and the Monitored interfaces table independently. Both menus offer Off, 1, 2, 3, 5, 10, 15, 30 or 60 seconds. The defaults are 30 seconds for the dashboard and 2 seconds for interfaces. The worker reads byte counters once a second into RAM. The browser measures throughput between snapshots and pauses polling in hidden tabs.
+- **Sort interfaces** — Click a heading or use **Sort by** on mobile. Click again to reverse the order. Live updates maintain the selected order across units. Unavailable values sort last. **Errors** and **Drops** can rank combined counts, RX only or TX only. **Reset order** restores the configured order. The browser remembers sorting when local storage is available.
 - **Download and upload** — Green ↓ is traffic arriving from the WAN or going out to a LAN device. Blue ↑ is traffic sent to the WAN or coming in from a LAN device. Every monitored interface except the configured WAN uses the LAN convention. Port totals include local transfers. Error, missed packet, drop and carrier counters stay visible.
-- **Traffic units** — Select **Auto** and choose bits or bytes in **Settings → Auto traffic units**. Each rate scales independently, with one common scale for the traffic chart. You can also lock the display to Kb/s, KB/s, Mb/s, MB/s, Gb/s or GB/s. Units are decimal. The browser remembers the display unit and refresh interval when local storage is available.
-- **IPv4 and IPv6** — Switch the live results and the Latency, Jitter, Loss and DNS charts together. DNS switches between A and AAAA records. The optional access point uses IPv4. Traffic, temperatures and utilization are shared. Charts refresh every two minutes and cover 24 hours, 7 days or 30 days.
+- **Traffic units** — Select **Auto** and choose bits or bytes in **Settings → Display**. Each rate scales independently, with one common scale for the traffic chart. You can also lock the display to Kb/s, KB/s, Mb/s, MB/s, Gb/s or GB/s. Units are decimal. The browser remembers the display unit and refresh interval when local storage is available.
+- **IPv4 and IPv6** — Switch the live results and the Latency, Jitter, Loss and DNS charts together. DNS switches between A and AAAA records. The optional LAN access point supports either or both address families.
+- **Investigate a problem** — Select a metric tile or an incident time to open its history. Compare two metrics with a synchronized cursor. The 15-minute and 1-hour views show minute buckets. The 24-hour, 7-day and 30-day views show 5-minute, hourly and 3-hour buckets. Peaks refer to the largest bucket means. Charts refresh every two minutes.
+- **Incident alerts** — Send openings and recoveries to [ntfy.sh](#incident-alerts) with an ordered RAM queue that retries through outages.
 - **Router health** — Inspect CPU, available RAM, root storage, connection tracking and supported temperature sensors. An optional integration reads results from an existing speed-test collector.
 
 ## Screenshots (dark mode)
@@ -26,17 +29,17 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading from v0.1.x, v0.2.x or v0.3.0** — Install the new APK in place and reopen the dashboard. From v0.3.1 both views request a fresh stylesheet whenever its contents change. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading from v0.1.x, v0.2.x or v0.3.x** — Install the new APK in place and reopen the dashboard. From v0.3.1 both views request a fresh stylesheet whenever its contents change. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
-- v0.1.x profiles replace the free-space setting with 8 MiB and two days for RAM, or 30 days and no size cap for disk. v0.2.x and v0.3.0 profiles keep their existing limits.
+- v0.1.x profiles replace the free-space setting with 8 MiB and two days for RAM, or 30 days and no size cap for disk. v0.2.x and v0.3.x profiles keep their existing limits.
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
-- Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.0 keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
+- Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.3.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.4.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.3.1.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.4.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -45,22 +48,38 @@ The project key is separate from OpenWrt's keys. Importing a key trusts packages
 
 New profiles select all discovered interfaces by default. Uncheck interfaces you do not want to track, including virtual devices. The WAN and any explicitly selected uplink stay checked. A bridge and its members may count the same traffic, so avoid adding their rates together.
 
-Leave **LAN uplink** blank if you do not want a dedicated LAN link check. Otherwise select the physical bridge member connected to your AP or switch. **Access point IPv4** is a separate, optional ping through the LAN bridge. Setting an expected link speed of zero accepts any negotiated speed.
+Leave **LAN uplink** blank if you do not want a dedicated LAN link check. Otherwise select the physical bridge member connected to your AP or switch. Under **Access point**, enter an optional IPv4 or IPv6 address. The router probes each configured address through the LAN bridge, even without a WAN IPv6 route. Omit the interface suffix from link-local addresses.
+
+Use the negotiated WAN and LAN speeds for link checks. Set either to zero to accept any speed. Separately, set **Internet download** and **Internet upload** to your plan speeds in Mb/s to display WAN utilization. Zero hides that direction's utilization bar.
+
+Select an interface name to inspect its recent traffic, errors, drops, carrier changes and negotiated speed. **CRC Errors** means new receive-side CRC errors since the preceding valid collector sample. A dash means no measurement. Port counters cover the sample interval, usually one minute. If a large number of interfaces would exceed LuCI's response size, the port view shortens the visible hour equally for all interfaces. This leaves retained history intact.
 
 The dashboard combines LuCI host hints and DHCP names with local neighbor and bridge forwarding tables. A port behind a switch or AP may show several devices, up to eight names per port. Silent devices and peers without a known name may appear as **Unknown**. Set a **Display name** beside any interface to override the detected names. Clear it and save to restore automatic labeling. These names only affect this app.
 
 ## Live measurements
 
-**Settings → Live measurements** controls how often the router sends probes and which window opens by default. Use **1m**, **5m**, **15m** or **1h** on the dashboard to inspect a different window. The default is five minutes. Changing the refresh rate only changes how often the browser reads results.
+**Settings → General** controls how often the router sends probes and which window opens by default. Use **1m**, **5m**, **15m** or **1h** on the dashboard to inspect a different window. The default is five minutes. Changing the refresh rate only changes how often the browser reads results.
 
 | Setting | Choices | Default |
 | --- | --- | --- |
 | Ping interval per target | 1, 2, 5 or 12 seconds | 1 second |
 | DNS interval per domain and record type | 5, 10, 30 or 60 seconds | 10 seconds |
 
-At full coverage the defaults send 120 WAN pings per minute per routed family, plus 60 LAN pings if you configure an access point. DNS sends 36 local queries per minute, including both A and AAAA even on IPv4-only WANs. These measure the local resolver including cache hits. A successful response with no AAAA record is shown separately and excluded from the success rate.
+At full coverage the defaults send 120 WAN pings per minute per routed family, plus 60 LAN pings per configured access point address. DNS sends 36 local queries per minute, including both A and AAAA even on IPv4-only WANs. These measure the local resolver including cache hits. A successful response with no AAAA record is shown separately and excluded from the success rate.
 
 The collector takes a quick reading when it starts. Full minute batches then replace that initial reading in the live window. Restarting the collector resets the live window. **Last 10 pings** shows the five most recent outcomes from each WAN target for the selected family. The loss tile uses all measured attempts in the chosen window. For example, at the defaults five full minutes can include 600 WAN pings and 90 DNS queries for one family. Jitter is the mean absolute difference between consecutive reply times within each target's batch.
+
+## Incident alerts
+
+1. Subscribe in ntfy to a hard-to-guess topic that accepts publishing without authentication. Anyone who knows an unprotected topic may be able to read or publish messages. See [ntfy topic names](https://docs.ntfy.sh/publish/#picking-a-topic).
+2. Open **Status → Diagnostic Dashboard → Settings → Incident alerts**. Enter the full URL in the form `https://ntfy.sh/<topic>`, enable monitoring and choose **Save & Apply**. Use 1–64 letters, digits, underscores or hyphens for the topic. Keep the URL secret. Only the hosted HTTPS endpoint is supported.
+3. Settings shows the pending count and retry status. Leave the URL blank to keep it. Disabling alerts removes the saved URL and pauses the queue. Re-enter the same topic to resume or explicitly confirm moving pending notifications to a different topic.
+
+Alerts are off by default. Each newly opened or recovered incident sends the router hostname, UTC event time and diagnosis. Recovery messages include duration. The router stores the URL separately in `/etc/netdiag/ntfy.url` with root-only access. It is included in sysupgrade backups. Protect those backups.
+
+The sender handles one message at a time. An outage and its recovery remain in order even if both occur offline. The sender removes a message only after a complete HTTP 2xx response. Network errors, timeouts, redirects and HTTP failures trigger retries after 2, 4, 8, 16, 32 and then 60 seconds, subject to a longer server retry request. If the server accepted a post but its response was lost, retrying can deliver a duplicate.
+
+The queue holds up to **1,024 notifications** in RAM. When full, existing items stay queued and the sender adds a count of further events when space becomes available. The queue survives service restarts and Settings saves. **Rebooting clears pending alerts**, including when measurement history uses disk.
 
 ## History and recovery
 
@@ -180,6 +199,7 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `netdiag/native.py` | Router profile checks, interface discovery and filesystem operations |
 | `netdiag/controller.py` | LuCI apply, repair and service registration |
 | `netdiag/worker.py` | Supervised collection, counter snapshots, retries, cancellation and checkpoints |
+| `netdiag/alerts.py` | Private ntfy destination, RAM queue and HTTPS delivery |
 | `netdiag/windows.py` | Live measurements over the last 1, 5, 15 and 60 minutes |
 | `netdiag/hosts.py` | Local hostname and bridge-port matching |
 | `netdiag/retention.py` | Calendar and size limits for native history |

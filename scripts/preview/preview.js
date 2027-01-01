@@ -14,9 +14,13 @@ async function renderPreview() {
   const fs = {
     read: async path => JSON.stringify(path.endsWith('/config.json') ?
       profile : fixtures[path.split('/').pop().split('.')[0]]),
+    write: async path => {
+      if (path !== '/tmp/netdiag-app/ntfy.input') throw new Error('Unexpected path');
+    },
     exec: async (command, args) => {
       if (command !== '/usr/sbin/netdiagctl') throw new Error('Unexpected command');
       if (args[0] === 'suggest') return {code: 0, stdout: JSON.stringify(fixtures.suggestions)};
+      if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(fixtures.suggestions.alerts)};
       if (args[0] === 'apply') return {code: 0};
       throw new Error('Unexpected action');
     }

@@ -17,6 +17,9 @@
         "/tmp/netdiag-app/charts/day.json": [
           "read"
         ],
+        "/tmp/netdiag-app/charts/hour.json": [
+          "read"
+        ],
         "/tmp/netdiag-app/charts/week.json": [
           "read"
         ],
@@ -34,10 +37,17 @@
     "write": {
       "ubus": {
         "file": [
-          "exec"
+          "exec",
+          "write"
         ]
       },
       "file": {
+        "/tmp/netdiag-app/ntfy.input": [
+          "write"
+        ],
+        "/usr/sbin/netdiagctl alerts": [
+          "exec"
+        ],
         "/usr/sbin/netdiagctl apply *": [
           "exec"
         ],

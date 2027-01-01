@@ -14,7 +14,7 @@ NAME = 'luci-app-netdiag'
 EXECUTABLES = {'etc/init.d/netdiag', 'usr/libexec/netdiag-run', 'usr/sbin/netdiagctl'}
 DEPENDENCIES = {
     'luci-base', 'luci-mod-status', 'rpcd-mod-file', 'ucode',
-    'ucode-mod-fs', 'python3', 'flock', 'jsonfilter',
+    'ucode-mod-fs', 'python3', 'flock', 'jsonfilter', 'ca-bundle',
 }
 HOOKS = {
     'post-install': 'post-install.sh',
@@ -104,6 +104,7 @@ def check_payload(package, apk, archive_files):
         'usr/share/netdiag/netdiag/controller.py',
         'usr/share/netdiag/netdiag/native.py',
         'usr/share/netdiag/netdiag/worker.py',
+        'usr/share/netdiag/netdiag/alerts.py',
         'usr/share/netdiag/netdiag/hosts.py',
         'usr/share/netdiag/netdiag/retention.py',
         'usr/share/netdiag/netdiag/resources/collector/compute.uc',
@@ -146,7 +147,8 @@ def check_payload(package, apk, archive_files):
         expect(paths == sorted('/' + name for name in expected - {bookkeeping}),
                'OpenWrt package file list differs from the packaged files')
         keep = (root / 'lib/upgrade/keep.d/netdiag').read_text()
-        expect(keep == '/etc/netdiag/config.json\n', 'firmware backups must include the private profile')
+        expect(keep == '/etc/netdiag/config.json\n/etc/netdiag/ntfy.url\n',
+               'firmware backups must include the private profile and notification destination')
         for name in ('usr/libexec/netdiag-run', 'usr/sbin/netdiagctl'):
             with (root / name).open('rb') as stream:
                 expect(stream.readline() == b'#!/usr/bin/python3\n',

@@ -11,6 +11,7 @@ import threading
 import time
 
 from . import native as router
+from . import alerts
 from . import retention
 from .hosts import port_hostnames
 from .windows import LiveWindows
@@ -187,7 +188,7 @@ def counters(profile, source=Path("/proc/net/dev")):
             fields = values.split()
             if len(fields) >= 9 and fields[0].isdigit() and fields[8].isdigit():
                 ports[name] = {"rx_bytes": browser_counter(fields[0]), "tx_bytes": browser_counter(fields[8])}
-    return {"ts": time.time(), "ports": ports, "profile": profile}
+    return {"ts": time.time(), "monotonic": time.monotonic(), "ports": ports, "profile": profile}
 
 
 def stream_traffic(profile, identity):
@@ -201,7 +202,7 @@ def stream_traffic(profile, identity):
         except ERRORS:
             # LuCI falls back to minute samples if a live counter is unavailable.
             pass
-        STOP.wait(5)
+        STOP.wait(1)
 
 
 def apply_retention(history, profile, report):
@@ -221,6 +222,10 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     data = router.RUNTIME / "data"
     history = router.history_path(profile)
     router.private_dir(data)
+    try:
+        alerts.recover_batch()
+    except (ValueError, OSError, OverflowError, RecursionError, TypeError, KeyError):
+        print("Could not recover the previous alert batch.", file=sys.stderr, flush=True)
     if profile["storage"] == "disk":
         try:
             router.check_storage()
@@ -243,6 +248,12 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     report = read_object(data / "status.json")
     if not report.get("ts") or report.get("sample", {}).get("wan_interface") != profile["wan_interface"]:
         raise ValueError("Collector returned an incomplete or mismatched sample.")
+    try:
+        if not alerts.recover_batch():
+            alerts.enqueue(report)
+    except (ValueError, OSError, OverflowError, RecursionError, TypeError, KeyError):
+        # A malformed or full runtime filesystem must not stop monitoring.
+        print("Unable to queue incident alerts. Check RAM and notification settings.", file=sys.stderr, flush=True)
     apply_retention(history, profile, report)
     if windows is not None:
         report["windows"] = windows.update(report["sample"], initial=initial)
@@ -262,7 +273,7 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
             print(f"Could not refresh history charts: {exc}", file=sys.stderr, flush=True)
 
 
-def loop(profile, scripts, identity, traffic=None):
+def loop(profile, scripts, identity, traffic=None, sender=None):
     retry = 2
     next_chart = 0
     windows = LiveWindows()
@@ -278,6 +289,8 @@ def loop(profile, scripts, identity, traffic=None):
             # Start publishing counters only after this profile has committed.
             if traffic is not None and traffic.ident is None:
                 traffic.start()
+            if sender is not None and sender.ident is None:
+                sender.start()
             try:
                 router.check_device(profile, require_storage=False)
             except ERRORS as exc:
@@ -318,10 +331,14 @@ def main():
             identity = {"pid": os.getpid(), "profile": router.fingerprint(profile)}
             router.atomic(router.RUNTIME / "ready.json", json.dumps(identity))
             traffic = threading.Thread(target=stream_traffic, args=(profile, identity), daemon=True)
+            sender = threading.Thread(target=alerts.run, args=(STOP,), daemon=True)
             try:
-                loop(profile, scripts, identity, traffic)
+                loop(profile, scripts, identity, traffic, sender)
             finally:
                 STOP.set()
+                alerts.WAKE.set()
+                if sender.is_alive():
+                    sender.join(timeout=0.25)
                 if traffic.is_alive():
                     traffic.join(timeout=1)
     except (Stopping, InterruptedError):

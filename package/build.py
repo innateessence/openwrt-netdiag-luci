@@ -60,7 +60,7 @@ def build(stage_dir, output_dir):
         'origin': NAME,
         'url': URL,
         'maintainer': 'OpenWrt Diagnostic Dashboard contributors',
-        'depends': 'luci-base luci-mod-status rpcd-mod-file ucode ucode-mod-fs python3 flock jsonfilter',
+        'depends': 'luci-base luci-mod-status rpcd-mod-file ucode ucode-mod-fs python3 flock jsonfilter ca-bundle',
     }
     hooks = {
         'post-install': 'post-install.sh',

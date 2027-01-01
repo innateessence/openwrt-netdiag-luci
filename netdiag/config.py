@@ -13,7 +13,7 @@ PROFILE_KEYS = {
     "wan_expected_mbps", "lan_expected_mbps", "access_point_ipv4",
     "min_free_mib", "nvme_controller", "speedtest_enabled",
 }
-TOKEN = re.compile(r"@ND_([A-Z_]+)@")
+TOKEN = re.compile(r"@ND_([A-Z0-9_]+)@")
 
 
 def load_config(path):
@@ -22,7 +22,12 @@ def load_config(path):
 
 
 def validate_config(config, *, native=False):
-    if not isinstance(config, dict) or set(config) != PROFILE_KEYS:
+    if not isinstance(config, dict):
+        raise ValueError("Config must be an object.")
+    keys = set(config)
+    if native:
+        keys.discard("access_point_ipv6")
+    if keys != PROFILE_KEYS:
         raise ValueError("Config must contain exactly the keys in config.example.json")
 
     def require_pattern(key, pattern):
@@ -39,7 +44,8 @@ def validate_config(config, *, native=False):
         if native and config[key] == "":
             if key == "lan_uplink":
                 continue
-            if key == "lan_bridge" and not config["lan_uplink"] and config["access_point_ipv4"] is None:
+            if (key == "lan_bridge" and not config["lan_uplink"]
+                    and config["access_point_ipv4"] is None and config.get("access_point_ipv6") is None):
                 continue
         require_pattern(key, INTERFACE_NAME)
 
@@ -65,6 +71,14 @@ def validate_config(config, *, native=False):
         if not isinstance(ap, str):
             raise ValueError("access_point_ipv4 must be an IPv4 address or null")
         ipaddress.IPv4Address(ap)
+    ap6 = config.get("access_point_ipv6")
+    if ap6 is not None:
+        # The bridge, never a user-supplied zone identifier, scopes link-local ICMP.
+        if not isinstance(ap6, str) or not re.fullmatch(r"[A-Fa-f0-9:.]{2,45}", ap6):
+            raise ValueError("Use a plain IPv6 address without a zone or prefix.")
+        address = ipaddress.IPv6Address(ap6)
+        if address.is_unspecified or address.is_loopback or address.is_multicast or address.ipv4_mapped:
+            raise ValueError("Choose a unicast IPv6 address for the access point.")
     require_pattern("nvme_controller", r"(nvme[0-9]+)?")
     if type(config["speedtest_enabled"]) is not bool:
         raise ValueError("speedtest_enabled must be a boolean")
@@ -106,6 +120,8 @@ def renderer(config, *, history_dir="/root/netdiag/history/",
         "LAN_RATE": config["lan_expected_mbps"],
         "AP_IP": config["access_point_ipv4"] or "",
         "AP_ENABLED": json.dumps(config["access_point_ipv4"] is not None),
+        "AP_IPV6": config.get("access_point_ipv6") or "",
+        "AP_IPV6_ENABLED": json.dumps(config.get("access_point_ipv6") is not None),
         "SPEEDTEST": json.dumps(config["speedtest_enabled"]),
         "SPEEDTEST_SH": "yes" if config["speedtest_enabled"] else "no",
         "NVME": config["nvme_controller"],

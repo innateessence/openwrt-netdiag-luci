@@ -76,6 +76,8 @@ dns_rounds() {
     echo "$round" > "$t/dns_count"
 }
 if [ -n '@ND_AP_IP@' ]; then probe ap 4 @ND_BRIDGE@ @ND_AP_IP@ & fi
+# LAN reachability does not depend on a WAN IPv6 default route.
+if [ -n '@ND_AP_IPV6@' ]; then probe ap6 6 @ND_BRIDGE@ @ND_AP_IPV6@ & fi
 probe cf 4 @ND_WAN@ 1.1.1.1 &
 probe google 4 @ND_WAN@ 8.8.8.8 &
 if grep -q '^default .*dev @ND_WAN_PATTERN@ ' "$t/r6" || grep -q '^default .*dev @ND_WAN_PATTERN@$' "$t/r6"; then

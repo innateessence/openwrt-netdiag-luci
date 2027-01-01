@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from . import native as router
+from . import alerts
 
 SERVICE = "/etc/init.d/netdiag"
 EXPECTED_ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
@@ -99,7 +100,7 @@ def retire_reports():
     """Hide previous readings only after successful activation. Roll back on error."""
     root = router.RUNTIME
     paths = [root / "status.json", root / "traffic.json"]
-    paths.extend(root / "charts" / f"{name}.json" for name in ("day", "week", "month", "index"))
+    paths.extend(root / "charts" / f"{name}.json" for name in ("hour", "day", "week", "month", "index"))
     with tempfile.TemporaryDirectory(dir=root) as directory:
         moved = []
         try:
@@ -140,25 +141,34 @@ def previous_config(repair):
     return original, profile
 
 
-def apply(profile, repair=False):
+def apply(profile, repair=False, ntfy_change=None, ntfy_redirect=False):
     deadline = time.monotonic() + REQUEST_TIMEOUT
     activate_by = deadline - RECOVERY_RESERVE
+    router.private_dir(router.RUNTIME)
+    topic = alerts.staged_destination(ntfy_change) if ntfy_change is not None else None
+    if type(ntfy_redirect) is not bool or (ntfy_redirect and not topic):
+        raise ValueError("Confirm a new topic to redirect pending alerts.")
     router.validate(profile)
     if profile["enabled"]:
         router.check_device(profile)
         router.templates(profile)  # Fail before stopping a working instance.
-    router.private_dir(router.RUNTIME)
     router.secure_config_dir()
     with router.locked("config.lock", timeout=remaining(activate_by)), ExitStack() as locks:
         original, old = previous_config(repair)
+        previous_topic = alerts.destination_bytes() if topic is not None else None
         replacement = json.dumps(profile, indent=2) + "\n"
         restore_enabled = bool(old and old["enabled"])
         running_pids(activate_by)  # Verify ubus is available before stopping anything.
         written = False
+        topic_written = False
         try:
             stop(activate_by)
             locks.enter_context(router.locked("cycle.lock", timeout=remaining(activate_by)))
             remaining(activate_by)
+            if topic is not None:
+                alerts.recover_batch()
+                alerts.set_destination(topic, redirect=ntfy_redirect)
+                topic_written = True
             router.atomic(router.CONFIG, replacement)
             written = True
             if profile["enabled"]:
@@ -168,10 +178,17 @@ def apply(profile, repair=False):
                 router.service_status("disabled", "Monitoring disabled.")
             if old != profile:
                 retire_reports()
+            if ntfy_redirect:
+                alerts.redirect_pending(topic)
         except EXPECTED_ERRORS as exc:
             # Keep an acquired cycle lock until recovery is complete. A worker for
             # the rejected profile must never get a turn to sample it.
             try:
+                if topic_written:
+                    if previous_topic is None:
+                        alerts.destination_path().unlink(missing_ok=True)
+                    else:
+                        router.atomic(alerts.destination_path(), previous_topic)
                 if written:
                     if original is None:
                         router.CONFIG.unlink(missing_ok=True)
@@ -228,19 +245,25 @@ def dispatch(args):
     elif args == ["restart"]:
         restart()
     elif args == ["suggest"]:
+        # A disabled service hasn't created its volatile directory after reboot.
+        router.private_dir(router.RUNTIME)
         links = router.interfaces()
-        print(json.dumps({"profile": router.suggested(links), "interfaces": links}))
+        print(json.dumps({"profile": router.suggested(links), "interfaces": links, "alerts": alerts.status()}))
+    elif args == ["alerts"]:
+        print(json.dumps(alerts.status()))
     elif len(args) == 2 and args[0] in ("apply", "repair"):
         if len(args[1].encode()) > 65536:
             raise ValueError("Profile too large.")
         profile = json.loads(args[1])
-        apply(profile, repair=args[0] == "repair")
+        change = profile.pop("ntfy_change", None) if isinstance(profile, dict) else None
+        redirect = profile.pop("ntfy_redirect", False) if isinstance(profile, dict) else False
+        apply(profile, repair=args[0] == "repair", ntfy_change=change, ntfy_redirect=redirect)
         if profile["enabled"]:
             print("Configuration saved. Worker registered. Waiting for the first sample.")
         else:
             print("Configuration saved. Monitoring disabled.")
     else:
-        raise ValueError("Usage: netdiagctl init | restart | suggest | apply JSON | repair JSON")
+        raise ValueError("Usage: netdiagctl init | restart | suggest | alerts | apply JSON | repair JSON")
 
 
 def main(args):

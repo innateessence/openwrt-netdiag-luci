@@ -34,7 +34,7 @@ class PackagingTests(unittest.TestCase):
             build_dir = Path(temp) / 'build'
             self.stage(build_dir)
             keep = build_dir / 'lib/upgrade/keep.d/netdiag'
-            self.assertEqual(keep.read_text(), '/etc/netdiag/config.json\n')
+            self.assertEqual(keep.read_text(), '/etc/netdiag/config.json\n/etc/netdiag/ntfy.url\n')
             self.assertEqual(stat.S_IMODE(keep.stat().st_mode), 0o644)
             listing = build_dir / 'lib/apk/packages/luci-app-netdiag.list'
             paths = listing.read_text().splitlines()
