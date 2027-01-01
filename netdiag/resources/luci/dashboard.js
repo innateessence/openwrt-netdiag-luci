@@ -508,7 +508,7 @@ return view.extend({
   const historyWarnings={
    storage_full:'History writes are paused because available storage is low. Live monitoring continues.',
    retention_error:'The retention policy could not be applied. Check the history storage.',
-   sample_too_large:'The latest reading exceeds the history size limit. Increase the limit in settings.',
+   sample_too_large:'The latest reading exceeds the history size limit and was skipped. Previous history is intact. Increase the limit in Settings.',
    disk_floor:'History writes are paused because free disk space is below the configured minimum.',
    unavailable:'History writes are paused because the configured disk storage is unavailable.',
    capacity_unknown:'History writes are paused because free storage could not be measured.',

@@ -71,6 +71,65 @@ class RetentionTests(unittest.TestCase):
         self.assertFalse(self.enforce(count=1))
         self.assertTrue(newest.exists())
 
+    def test_oversized_record_never_consumes_an_older_records_budget(self):
+        # An existing record can exceed a newly reduced cap, even with the
+        # collector's guard against writing new oversized samples.
+        a = row("2026-12-31T12:35")
+        b = row("2027-01-01T08:30")
+        too_big = row("2027-01-01T08:31", note="x" * 500)
+        earlier = self.write("2026-12-31", a)
+        today = self.write("2027-01-01", b, too_big)
+        self.assertTrue(self.enforce(size=len(a + b), count=1))
+        self.assertEqual(earlier.read_bytes(), a)
+        self.assertEqual(today.read_bytes(), b)
+        self.assertFalse(self.enforce(size=len(a + b), count=1))
+
+    def test_oversized_day_does_not_drop_eligible_records_on_other_dates(self):
+        a = row("2026-12-30")
+        b = row("2027-01-01")
+        old = self.write("2026-12-30", a)
+        oversized = self.write("2026-12-31", row("2026-12-31", note="x" * 500))
+        new = self.write("2027-01-01", b)
+        self.enforce(size=len(a + b))
+        self.assertFalse(oversized.exists())
+        self.assertEqual(old.read_bytes() + new.read_bytes(), a + b)
+
+    def test_size_prefers_timestamps_after_clock_rollback(self):
+        newer = row("2026-12-31T18:00")
+        older = row("2026-12-31T14:00")
+        middle = row("2026-12-31T16:00")
+        path = self.write("2026-12-31", newer, older, middle)
+        self.enforce(size=len(newer + middle), count=1)
+        self.assertEqual(path.read_bytes(), newer + middle)
+        self.enforce(size=len(newer))
+        self.assertEqual(path.read_bytes(), newer)
+
+    def test_timestamp_tie_prefers_last_append(self):
+        first = row("2027-01-01T08:31", label="a")
+        second = row("2027-01-01T08:31", label="b")
+        path = self.write("2027-01-01", first, second)
+        self.enforce(size=len(second))
+        self.assertEqual(path.read_bytes(), second)
+
+    def test_free_whole_days_before_staging_a_partial_day(self):
+        for by_age in (True, False):
+            with self.subTest(by_age=by_age):
+                expired = self.write("2026-12-30", row("2026-12-30", note="x" * 4096))
+                keep = row("2026-12-31T18:00")
+                path = self.write("2026-12-31", row("2026-12-31T01:00"), keep)
+                original = retention._copy
+
+                def tight_volume(*args):
+                    if expired.exists():
+                        raise OSError(errno.ENOSPC, "No room to compact history")
+                    original(*args)
+
+                policy = {"count": 1} if by_age else {"size": len(keep)}
+                with patch.object(retention, "_copy", side_effect=tight_volume):
+                    self.assertTrue(self.enforce(**policy))
+                self.assertFalse(expired.exists())
+                self.assertEqual(path.read_bytes(), keep)
+
     def test_subtract_calendar_periods_clipping_month_end(self):
         cases = (
             ("2024-03-31T12:00", 1, "months", "2024-02-29"),
@@ -158,14 +217,27 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), data)
         self.assertEqual(list(self.history.iterdir()), [path])
 
-    def test_worker_warns_when_one_sample_exceeds_the_limit(self):
+    def test_worker_preserves_existing_files_when_collector_skips_a_sample(self):
         ts = "2027-01-01T08:31"
-        path = self.write("2027-01-01", row(ts))
-        report = {"ts": utc(ts), "history": {"status": "recording"}}
+        existing = row("2027-01-01T08:30")
+        path = self.write("2027-01-01", existing)
+        report = {"ts": utc(ts), "history": {"status": "sample_too_large"}}
         policy = {"retention_bytes": 1, "retention_count": None, "retention_unit": "days"}
         worker.apply_retention(self.history, policy, report)
-        self.assertFalse(path.exists())
+        self.assertEqual(path.read_bytes(), existing)
         self.assertEqual(report["history"]["status"], "sample_too_large")
+
+    def test_clock_rollback_across_midnight_does_not_report_oversized_sample(self):
+        new = row("2027-01-02T00:01")
+        path = self.write("2027-01-02", new)
+        ts = "2027-01-01T23:58"
+        old = self.write("2027-01-01", row(ts))
+        report = {"ts": utc(ts), "history": {"status": "recording"}}
+        policy = {"retention_bytes": len(new), "retention_count": None, "retention_unit": "days"}
+        worker.apply_retention(self.history, policy, report)
+        self.assertFalse(old.exists())
+        self.assertEqual(path.read_bytes(), new)
+        self.assertEqual(report["history"]["status"], "recording")
 
     def test_worker_can_evict_during_a_storage_pause(self):
         path = self.write("2026-12-01", row("2026-12-01"))

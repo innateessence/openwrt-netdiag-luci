@@ -182,6 +182,45 @@ def suggested(links):
 
 RETENTION_FIELDS = {"retention_bytes", "retention_count", "retention_unit", "port_names"}
 OLD_FIELDS = (DEFAULTS.keys() - RETENTION_FIELDS) | {"min_free_mib"}
+LEGACY_DEFAULT_FREE_MIB = 4096
+
+
+def legacy_id(profile, floor):
+    legacy = {k: v for k, v in profile.items() if k in OLD_FIELDS}
+    legacy["min_free_mib"] = int(floor)
+    return fingerprint(legacy)
+
+
+def migration_path(profile):
+    # Disk checkpoints survive a reboot, so their profile mapping must too.
+    directory = CONFIG.parent if profile["storage"] == "disk" else RUNTIME
+    return directory / "migration.json"
+
+
+def read_migration(path, identity):
+    """Only accept an exact alias for the active measurement profile."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        marker = json.loads(path.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if isinstance(marker, dict) and marker.get("new") == identity:
+        old = marker.get("old")
+        if isinstance(old, str) and re.fullmatch("[0-9a-f]{64}", old):
+            return old
+    return None
+
+
+def preserve_migration(profile):
+    """Keep a v0.2.0 RAM marker through a reboot before the next disk write."""
+    if profile["storage"] != "disk":
+        return
+    identity = measurement_id(dict(profile, enabled=True))
+    old = read_migration(RUNTIME / "migration.json", identity)
+    path = migration_path(profile)
+    if old and read_migration(path, identity) is None:
+        atomic(path, json.dumps({"old": old, "new": identity}))
 
 
 def initialize_profile():
@@ -191,9 +230,11 @@ def initialize_profile():
     else:
         try:
             profile = json.loads(CONFIG.read_bytes())
-            if not isinstance(profile, dict) or profile.keys() != OLD_FIELDS:
+            if not isinstance(profile, dict):
                 return
-            old_identity = fingerprint(profile)
+            if profile.keys() != OLD_FIELDS:
+                preserve_migration(validate(profile))
+                return
             floor = profile.pop("min_free_mib")
             if type(floor) not in (int, float) or not 512 <= floor <= 1048576 or int(floor) != floor:
                 return
@@ -201,10 +242,13 @@ def initialize_profile():
             profile.update(retention_bytes=None if disk else DEFAULTS["retention_bytes"],
                            retention_count=30 if disk else 2, retention_unit="days", port_names={})
             validate(profile)
-            # Recognize the running v0.1.x collector's state through the first
-            # sample without rewriting its disk checkpoint during installation.
-            atomic(RUNTIME / "migration.json", json.dumps({
-                "old": old_identity, "new": measurement_id(profile),
+            # Only enabled collectors write checkpoints. A profile can be
+            # disabled during installation and re-enabled after a reboot.
+            running = dict(profile, enabled=True)
+            # Write the alias before replacing the config. Leave the user's
+            # original checkpoint in place until a new sample is committed.
+            atomic(migration_path(profile), json.dumps({
+                "old": legacy_id(running, floor), "new": measurement_id(running),
             }))
         except (ValueError, RecursionError):
             # Preserve invalid bytes for explicit repair from the settings tab.

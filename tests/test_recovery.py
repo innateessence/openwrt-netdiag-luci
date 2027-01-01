@@ -49,6 +49,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(worker.read_object(self.state), worker.journal(snapshot(9)))
         self.assertTrue(worker.matches(self.data / "profile.sha256", native.measurement_id(profile)))
 
+    def test_worker_forwards_exact_byte_limit_before_the_first_write(self):
+        for limit in (None, 1024, 2**53 - 1):
+            with self.subTest(limit=limit):
+                profile = dict(self.profile, retention_bytes=limit)
+                history = native.history_path(profile)
+                with patch.object(native, "private_dir", side_effect=lambda p: p.mkdir(exist_ok=True)), \
+                        patch.object(worker, "run_child", side_effect=worker.Stopping) as run, \
+                        self.assertRaises(worker.Stopping):
+                    worker.sample(profile, native.RUNTIME, 1, False)
+                command = run.call_args.args[0]
+                self.assertEqual(command[4:], [history] if limit is None else [history, str(limit)])
+
     def test_missing_storage_does_not_prevent_live_updates(self):
         profile = dict(self.profile, storage="disk")
         native.CONFIG.write_text(json.dumps(profile))

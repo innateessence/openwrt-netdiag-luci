@@ -372,6 +372,39 @@ class DataTests(unittest.TestCase):
         self.assertEqual(chart["version"], 2)
         self.assertEqual(chart["rows"][0][13:18], [10, None, None, 0.000032, 8])
 
+    def test_native_oversized_sample_keeps_history_and_updates_live_state(self):
+        from netdiag import native, worker
+        self.history_row(NOW - 86400)
+        self.history_row(NOW - 60)
+        previous = {path: path.read_bytes() for path in self.history.iterdir()}
+        limit = sum(map(len, previous.values()))
+        for storage in ("ram", "disk"):
+            with self.subTest(storage=storage):
+                profile = dict(native.DEFAULTS, storage=storage, retention_bytes=limit)
+                source = native.templates(profile)["compute.uc"]
+                source = replace_once(source, "let now = time(),", f"let now = {self.now},")
+                self.execute("compute.uc", source, [self.probes, self.history, limit])
+                report = json.loads((self.data / "status.json").read_text())
+                self.assertEqual(report["history"], {"mode": storage, "status": "sample_too_large"})
+                self.assertEqual(report["sample"]["ts"], self.now)
+                self.assertEqual(json.loads(self.state_path.read_text())["ts"], self.now)
+                worker.apply_retention(self.history, profile, report)
+                self.assertEqual({path: path.read_bytes() for path in self.history.iterdir()}, previous)
+                self.now += 60
+
+    def test_native_cap_includes_newline_and_accepts_exact_fit(self):
+        from netdiag import native
+        source = native.templates(native.DEFAULTS)["compute.uc"]
+        source = replace_once(source, "let now = time(),", f"let now = {NOW},")
+        # Freeze the serialized row so its length is independent of host counters.
+        line = json.dumps(self.row(NOW)) + "\n"
+        source = replace_once(source, r"sprintf('%J\n',sample)", json.dumps(line))
+        size = len(line.encode())
+        self.execute("compute.uc", source, [self.probes, self.history, size - 1])
+        self.assertFalse(self.day.exists())
+        self.execute("compute.uc", source, [self.probes, self.history, size])
+        self.assertEqual(self.day.read_bytes(), line.encode())
+
     def test_native_blank_limits_do_not_apply_legacy_cutoffs_or_require_a_lan(self):
         from netdiag import native, worker
         profile = dict(native.DEFAULTS, retention_bytes=None, retention_count=None, lan_bridge="")

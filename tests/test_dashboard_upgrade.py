@@ -67,6 +67,65 @@ class DashboardUpgrade(unittest.TestCase):
         native.initialize_profile()
         self.assertEqual(native.CONFIG.read_bytes(), b"{bad")
 
+    def test_disk_migration_survives_reboot_before_first_sample(self):
+        runtime = self.root / "tmp"
+        runtime.mkdir()
+        native.DISK.mkdir()
+        profile = dict(native.DEFAULTS, enabled=True, storage="disk", lan_uplink="lan2",
+                       monitored_interfaces=["eth0", "lan2"], retention_bytes=None, retention_count=30)
+        legacy = {k: v for k, v in profile.items() if k in native.OLD_FIELDS}
+        legacy["min_free_mib"] = 512
+        event = dict(seq=1, ts=10, since=10, message="Down", key="wan", action="open")
+        state = {"active": {"wan": {"since": 10, "message": "Down"}}, "seq": 1, "events": [event]}
+        checkpoint = native.DISK / "checkpoint.json"
+        original = json.dumps({"profile": native.fingerprint(legacy), "state": state})
+        checkpoint.write_text(original)
+        with patch.object(native, "RUNTIME", runtime):
+            # Disabled during upgrade, then re-enabled after /tmp is lost.
+            native.CONFIG.write_text(json.dumps(dict(legacy, enabled=False)))
+            native.initialize_profile()
+            self.assertEqual(native.read_config(), dict(profile, enabled=False))
+            self.assertFalse((runtime / "migration.json").exists())
+            native.initialize_profile()
+            data = runtime / "data"
+            data.mkdir()
+            worker.prepare_state(profile, data)
+            self.assertEqual(worker.read_object(data / "state.json"), state)
+            # A changed measurement profile can inherit only the event log.
+            worker.prepare_state(dict(profile, wan_expected_mbps=1000), data)
+            self.assertEqual(worker.read_object(data / "state.json"), worker.journal(state))
+            # The worker can publish a live sample before the disk is ready.
+            pending = runtime / "pending"
+            pending.mkdir()
+            worker.prepare_state(profile, pending, disk_available=False)
+            (pending / "state.json").write_text(json.dumps({"seq": 0, "events": [], "active": {}}))
+            worker.prepare_state(profile, pending)
+            self.assertEqual(worker.read_object(pending / "state.json"), state)
+            self.assertEqual(checkpoint.read_text(), original)
+
+    def test_upgrade_from_v020_recovers_only_verified_legacy_checkpoints(self):
+        profile = dict(native.DEFAULTS, enabled=True, storage="disk", lan_uplink="lan2",
+                       monitored_interfaces=["eth0", "lan2"], retention_bytes=None, retention_count=30)
+        native.CONFIG.write_text(json.dumps(profile))
+        native.DISK.mkdir()
+        state = {"active": {"wan": {"since": 10, "message": "Down"}}, "seq": 0, "events": []}
+        for floor, has_marker, restores in [(512, True, True), (4096, False, True), (512, False, False)]:
+            with self.subTest(floor=floor, marker=has_marker), tempfile.TemporaryDirectory() as base, \
+                    patch.object(native, "RUNTIME", Path(base)):
+                native.migration_path(profile).unlink(missing_ok=True)
+                legacy = {k: v for k, v in profile.items() if k in native.OLD_FIELDS}
+                legacy["min_free_mib"] = floor
+                old = native.fingerprint(legacy)
+                (native.DISK / "checkpoint.json").write_text(json.dumps({"profile": old, "state": state}))
+                marker = native.RUNTIME / "migration.json"
+                if has_marker:
+                    marker.write_text(json.dumps({"old": old, "new": native.measurement_id(profile)}))
+                native.initialize_profile()
+                marker.unlink(missing_ok=True)
+                worker.prepare_state(profile, native.RUNTIME)
+                restored = worker.read_object(native.RUNTIME / "state.json")
+                self.assertEqual(restored, state if restores else worker.journal(state))
+
     def test_optional_lan_and_all_discovered_interfaces(self):
         names = {"eth0", "lo", "br-lan", "lan1", "wlan0", "eth0.50", "wg0"}
         for name in names:

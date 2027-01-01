@@ -54,7 +54,7 @@ def _files(history):
         if name[2]:
             path.unlink()
         else:
-            yield day, path, info.st_size
+            yield day, path, info
 
 
 def _timestamp(line):
@@ -69,46 +69,55 @@ def _timestamp(line):
     return ts if type(ts) is int and ts >= 0 else None
 
 
-def _live_ranges(source, cutoff):
-    """Keep contiguous byte ranges, even if a clock change reordered samples."""
-    ranges = []
+def _records(source, cutoff):
+    """Index one boundary day by timestamp and byte position, without loading payloads."""
     start = 0
     while line := source.readline(BLOCK):
         ts = _timestamp(line)
-        # Bound memory even for a large or damaged line. Keep an unknown timestamp
-        # until the entire date expires or its bytes exceed the size budget.
         while line and not line.endswith(b"\n"):
             line = source.readline(BLOCK)
         end = source.tell()
-        if ts is None or ts >= cutoff:
-            if ranges and ranges[-1][1] == start:
-                ranges[-1] = (ranges[-1][0], end)
-            else:
-                ranges.append((start, end))
+        # Preserve unknown timestamps until the day expires. Under size
+        # pressure, evict damaged records before timestamped observations.
+        if ts is None or cutoff is None or ts >= cutoff:
+            yield ts if ts is not None else -1, start, end
         start = end
+
+
+def _ranges(records):
+    """Coalesce adjacent records, retaining their original bytes and file order."""
+    ranges = []
+    for start, end in sorted(records):
+        if ranges and ranges[-1][1] == start:
+            ranges[-1] = (ranges[-1][0], end)
+        else:
+            ranges.append((start, end))
     return ranges
 
 
-def _fit(source, ranges, budget):
-    """Keep the newest suffix of whole records that fits in the remaining bytes."""
+def _select(source, cutoff, limit, remaining):
+    """Choose by sample time, breaking ties in favor of the later append."""
+    records = _records(source, cutoff)
+    if remaining is None:
+        return _ranges((start, end) for _, start, end in records), None
+
     keep = []
-    for start, end in reversed(ranges):
-        if budget >= end - start:
-            keep.append((start, end))
-            budget -= end - start
+    for _, start, end in sorted(records, reverse=True):
+        length = end - start
+        if length > limit:
+            # A pre-upgrade record may itself exceed a new cap. Discard only
+            # that record, without consuming the budget for older readings.
             continue
-        if budget:
-            source.seek(end - budget - 1)
-            while source.tell() < end:
-                part = source.readline(min(BLOCK, end - source.tell()))
-                if not part:
-                    raise OSError("History changed during retention")
-                if part.endswith(b"\n"):
-                    break
-            if source.tell() < end:
-                keep.append((source.tell(), end))
-        break
-    return keep[::-1]
+        if length > remaining:
+            # The next eligible record would cross the boundary. Skipping it
+            # to fit smaller, older records would violate oldest-first eviction.
+            remaining = 0
+            break
+        keep.append((start, end))
+        remaining -= length
+        if remaining == 0:
+            break
+    return _ranges(keep), remaining
 
 
 def _copy(source, out, start, end):
@@ -135,9 +144,6 @@ def _copy(source, out, start, end):
 
 def _replace(path, source, ranges):
     """Publish a complete replacement or leave the original in place."""
-    if not ranges:
-        path.unlink()
-        return
     temp = path.with_suffix(".jsonl.trim")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -151,34 +157,51 @@ def _replace(path, source, ranges):
         temp.unlink(missing_ok=True)
 
 
-def enforce(history: Path, profile: dict, now: int) -> bool:
-    """Return whether records were evicted from the selected storage location."""
-    remaining = profile["retention_bytes"]
-    cutoff = _cutoff(now, profile["retention_count"], profile["retention_unit"])
-    if remaining is None and cutoff is None:
-        return False
+def _plan(history, cutoff, limit):
+    """Account for newer days first. Read only files that need a partial trim."""
+    remaining = limit
     boundary = datetime.fromtimestamp(cutoff, timezone.utc).date() if cutoff else None
-    changed = False
-    # Charge the newest dates first. The size and time boundaries are the only
-    # files that can need reading, regardless of how many years are retained.
-    for day, path, size in sorted(_files(history), reverse=True):
+    for day, path, info in sorted(_files(history), reverse=True):
         if remaining == 0 or (boundary and day < boundary):
-            path.unlink()
-            changed = True
+            yield path, info, []
             continue
         check_age = day == boundary and cutoff % 86400 != 0
-        if not check_age and (remaining is None or remaining >= size):
+        if not check_age and (remaining is None or remaining >= info.st_size):
             if remaining is not None:
-                remaining -= size
+                remaining -= info.st_size
             continue
         with path.open("rb") as source:
-            ranges = _live_ranges(source, cutoff) if check_age else [(0, size)]
-            if remaining is not None:
-                length = sum(end - start for start, end in ranges)
-                if length > remaining:
-                    ranges = _fit(source, ranges, remaining)
-                remaining = max(0, remaining - length)
-            if ranges != [(0, size)]:
+            ranges, remaining = _select(source, cutoff if check_age else None, limit, remaining)
+            if source.tell() != info.st_size:
+                raise OSError("History changed during retention")
+        if ranges != [(0, info.st_size)]:
+            yield path, info, ranges
+
+
+def _check_file(path, expected):
+    current = path.lstat()
+    if (not os.path.samestat(current, expected) or current.st_nlink != 1
+            or current.st_size != expected.st_size or current.st_mtime_ns != expected.st_mtime_ns):
+        raise OSError("History changed during retention")
+
+
+def enforce(history: Path, profile: dict, now: int) -> bool:
+    """Return whether records were evicted from the selected storage location."""
+    limit = profile["retention_bytes"]
+    cutoff = _cutoff(now, profile["retention_count"], profile["retention_unit"])
+    if limit is None and cutoff is None:
+        return False
+
+    # Determine the complete policy before deleting anything. Free fully
+    # expired files first so a partial day can be rewritten on a tight volume.
+    changes = list(_plan(history, cutoff, limit))
+    for path, info, ranges in reversed(changes):
+        if not ranges:
+            _check_file(path, info)
+            path.unlink()
+    for path, info, ranges in reversed(changes):
+        if ranges:
+            _check_file(path, info)
+            with path.open("rb") as source:
                 _replace(path, source, ranges)
-                changed = True
-    return changed
+    return bool(changes)

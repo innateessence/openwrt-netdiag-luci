@@ -51,4 +51,4 @@ fi
 if [ @ND_SPEEDTEST_SH@ = yes ] && [ -r /tmp/speedtest-cgi.log ]; then
     tail -n 45 /tmp/speedtest-cgi.log > "$t/tests" || :
 fi
-ucode "$compute" "$t" "${3:-history}"
+ucode "$compute" "$t" "${3:-history}" "${4:-0}"

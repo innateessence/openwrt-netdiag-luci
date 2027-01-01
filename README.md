@@ -25,13 +25,16 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading from v0.1.x** — Install the new APK over the existing version, then hard-refresh LuCI. Your enabled state, selected interfaces and existing history are preserved. The old disk free-space setting is retired. Existing RAM profiles start with 8 MiB and two days, while disk profiles start with 30 days and no size cap. The new DNS series begin with the first new observations. Earlier OpenWrt DNS timings remain available.
+**Upgrading from v0.1.x or v0.2.0** — Install the new APK in place and hard-refresh LuCI. No reboot is required. The installer keeps your settings and history files. The running collector still applies retention limits, starting with its first reading. Rebooting clears RAM history.
 
-To check the v0.2.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+- v0.1.x profiles replace the free-space setting with 8 MiB and two days for RAM, or 30 days and no size cap for disk. The chart retains earlier OpenWrt DNS timings. Google and Cloudflare series and the three-target DNS failure count start with the new probes.
+- v0.2.0 profiles keep their existing limits. Version 0.2.1 prevents oversized readings from clearing history. It cannot recover records already deleted.
+
+To check the v0.2.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.2.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.2.1.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -55,7 +58,8 @@ Choose RAM or persistent disk in **Settings**. Set either or both limits, or lea
 | Blank | 3 months | A rolling three calendar months |
 | Blank | Blank | All recorded history until you remove it or storage is exhausted |
 
-- The size budget covers daily JSONL files. Age uses UTC days, calendar months or calendar years. The worker evicts the oldest data first. Trimming part of a day needs temporary room for the retained portion of that file.
+- The size budget covers daily JSONL files. If a single reading exceeds the whole budget, the dashboard still shows it live. The collector skips that write and leaves existing history untouched. Raise or clear the size limit to resume recording larger readings.
+- Age uses UTC days, calendar months or calendar years. The collector keeps the newest timestamps even if the clock moves backward. It removes fully expired files before trimming partial days. Trimming still needs temporary room for the retained portion of a file.
 - RAM history disappears on reboot. New installations default to a two-day, 8 MiB RAM history. Disk mode uses `/root/netdiag-app/history` on a writable ext4, f2fs or btrfs block-device root. Review the limits when switching locations. Existing history stays in its original location.
 - To protect the router, the collector pauses writes near filesystem exhaustion (2 MiB reserve for RAM, 16 MiB for disk, plus write headroom). This does not delete data when limits are blank. Current readings continue in RAM when disk history is unavailable. The chart window remains 30 days even if raw history is retained longer.
 - The private profile at `/etc/netdiag/config.json` is included in sysupgrade backups. Repair a damaged profile in **Settings**. Invalid originals are backed up under `/etc/netdiag/config.broken-*`. Package removal preserves the profile and disk history. Back up history separately before firmware upgrades.

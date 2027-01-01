@@ -105,20 +105,25 @@ def prepare_state(profile, data, disk_available=True):
         return
 
     identities = [identity]
-    migration = read_object(router.RUNTIME / "migration.json")
-    if migration.get("new") == identity and isinstance(migration.get("old"), str):
-        old = migration["old"]
-        if old.isascii() and len(old) == 64:
-            identities.append(old)
+    old = router.read_migration(router.migration_path(profile), identity)
+    if old:
+        identities.append(old)
+    elif profile["storage"] == "disk":
+        # v0.2.0 could lose its RAM marker before the first new checkpoint.
+        # Accept the old default profile only on an exact fingerprint match.
+        identities.append(router.legacy_id(profile, router.LEGACY_DEFAULT_FREE_MIB))
     previous = read_object(state_file)
     candidates = [previous, read_object(router.RUNTIME / "events.json"),
                   read_object(data / "status.json")]
-    resume = matches(marker, "pending-" + identity) or any(matches(marker, key) for key in identities)
+    resume = any(matches(marker, key) or matches(marker, "pending-" + key) for key in identities)
     saved = previous if resume else {}
     if profile["storage"] == "disk" and disk_available:
         persisted, same_profile = disk_baseline(identities)
         candidates.append(persisted)
-        if same_profile and journal(persisted) and not saved:
+        # Live polling may have begun with an empty journal while disk was
+        # unavailable. Restore the newer checkpoint's active incidents too.
+        if (same_profile and journal(persisted)
+                and persisted["seq"] > journal(saved).get("seq", -1)):
             saved = persisted
             candidates.insert(0, persisted)
 
@@ -187,11 +192,9 @@ def apply_retention(history, profile, report):
     if history is None or report["history"]["status"] not in ("recording", "storage_full"):
         return
     try:
-        changed = retention.enforce(history, profile, report["ts"])
-        if changed and report["history"]["status"] == "recording":
-            today = time.strftime("%Y-%m-%d.jsonl", time.gmtime(report["ts"]))
-            if not (history / today).exists():
-                report["history"]["status"] = "sample_too_large"
+        # Only the collector knows the serialized size. A clock rollback
+        # can evict the current day even when the new reading fits by itself.
+        retention.enforce(history, profile, report["ts"])
     except (OSError, ValueError, OverflowError) as exc:
         report["history"]["status"] = "retention_error"
         print(f"History retention failed: {exc}", file=sys.stderr, flush=True)
@@ -212,8 +215,10 @@ def sample(profile, scripts, lock_fd, refresh):
     else:
         router.private_dir(history)
     prepare_state(profile, data, disk_available=history is not None)
-    run_child(["/bin/sh", scripts / "collect.sh", data, scripts / "compute.uc", history or "-"],
-              lock_fd, timeout=45)
+    command = ["/bin/sh", scripts / "collect.sh", data, scripts / "compute.uc", history or "-"]
+    if history is not None and profile["retention_bytes"] is not None:
+        command.append(str(profile["retention_bytes"]))
+    run_child(command, lock_fd, timeout=45)
     report = read_object(data / "status.json")
     if not report.get("ts") or report.get("sample", {}).get("wan_interface") != profile["wan_interface"]:
         raise ValueError("Collector returned an incomplete or mismatched sample.")

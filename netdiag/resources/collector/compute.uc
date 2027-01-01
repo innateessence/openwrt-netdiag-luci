@@ -4,6 +4,7 @@ const tmp = ARGV[0] + '/';
 const history = (ARGV[1] ?? 'history') + '/';
 const persistent = @ND_DISK_ALERT@;
 const native = @ND_NATIVE@;
+const maxHistoryBytes = int(ARGV[2] || '0', 10);
 const mib = 1048576;
 const ramLimit = 8 * mib;
 const historyName = /^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
@@ -333,6 +334,10 @@ function compact(path, size, keep) {
 }
 function appendHistory(data) {
     if (suspended) return 'unavailable';
+    // A record that cannot fit by itself must never displace retained samples.
+    // The serialized record already includes its terminating newline.
+    if (native && maxHistoryBytes>0 && length(data)>maxHistoryBytes)
+        return 'sample_too_large';
     // Native retention runs under the worker lock after the sample is complete.
     let names=native ? [] : fs.lsdir(history);
     if (!names) return 'write_failed';
