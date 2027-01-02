@@ -208,7 +208,7 @@ const select = (root, name) => root.walk().find(node =>
 const action = (root, name) => root.walk().find(node => node.tagName === 'button' && node.textContent === name);
 const change = (field, value) => {
   field.value = value;
-  field.listeners.change();
+  return field.listeners.change();
 };
 const firstPort = root => root.walk().find(node => node.tagName === 'tbody').children[0];
 const rateColumn = (root, index = 3) => {
@@ -516,7 +516,7 @@ test('rolling loss and DNS use real response counts and keep the latest pings se
   assert.match(root.visibleText,/90 of 90 lookups/);
   assert.match(root.visibleText,/9 of 10 replies · 10% loss/);
   assert.match(root.visibleText,/0.17\s*%/);
-  action(root,'1m').listeners.click();
+  await change(select(root,'Rolling window'),'1');
   assert.match(root.visibleText,/119 of 120 WAN replies/);
   assert.match(root.visibleText,/18 of 18 lookups/);
   action(root,'IPv6').listeners.click();
@@ -558,6 +558,7 @@ test('identical automatic chart refreshes retain the legend buttons and active t
   const files = {[paths.config]:profile, [paths.service]:running, [paths.status]:report(), [paths.chart]:chart};
   const view = createView('dashboard-native', files);
   const root = await view.render();
+  action(root, 'Latency').listeners.click();
   const legend = root.walk().find(node => node.className === 'legend');
   const focused = legend.children[0];
   const plot = root.walk().find(node => node.className === 'plot');
@@ -715,9 +716,10 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
       ports:{eth1:{rates:[20,80,10,20]}}},
     '/tmp/netdiag-app/charts/hour.json':chart};
   const root=await createView('dashboard-native',files).render();
+  action(root, 'Latency').listeners.click();
   const find=cls=>root.walk().find(n=>n.className===cls);
-  const ranges=root.walk().filter(n=>n.dataset.id);
-  await ranges.find(n=>n.dataset.id==='quarter').listeners.click();
+  const ranges=select(root,'Chart range');
+  await change(ranges,'15');
   assert.match(root.visibleText,/Both IPv4 targets failed in 0 of 15 checks/);
   change(select(root,'Compare with'),'Jitter');
   const inspect=(plot,key)=>plot.onkeydown({key,preventDefault(){}});
@@ -736,7 +738,7 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
   assert.equal(root.walk().filter(n=>n.className==='event').length,1);
   await find('event-time').listeners.click();
   assert.match(root.visibleText,/Recovered\s+Packet loss · 3 min/);
-  assert.equal(ranges.find(n=>n.dataset.id==='hour').attributes['aria-pressed'],'true');
+  assert.equal(ranges.value,'60');
   assert.equal(action(root,'Loss').attributes['aria-pressed'],'true');
   assert.match(find('plot').visibleText,/0 %/);
   const portEvent={key:'eth1_drops',since:timestamp,ts:timestamp,action:'open',message:'eth1 dropping packets'};
@@ -769,9 +771,9 @@ test('matching hour views show the same WAN loss and exclude the LAN AP from bot
   const root=await createView('dashboard-native',{[paths.config]:config,
     [paths.service]:{...running,profile:config},[paths.status]:status,
     '/tmp/netdiag-app/charts/hour.json':chart}).render();
-  const range=key=>root.walk().find(n=>n.dataset.id===key).listeners.click();
+  const range=minutes=>change(select(root,'Chart range'),String(minutes));
   const totals=()=>root.walk().find(n=>n.className==='tblwrap loss-summary');
-  await range('hour');
+  await range(60);
   action(root,'Loss').listeners.click();
   assert.match(root.visibleText,/Packet loss\s+0.028\s+%\s+7,198 of 7,200 WAN replies\s+· 2 lost/);
   assert.match(totals().visibleText,/Cloudflare\s+3,599 \/ 3,600\s+1\s+0.028%/);
@@ -779,7 +781,7 @@ test('matching hour views show the same WAN loss and exclude the LAN AP from bot
   assert.match(totals().visibleText,/AP · LAN\s+3,596 \/ 3,600\s+4\s+0.11%/);
   assert.match(root.visibleText,/All WAN pings lost · 0 of 60 checks/);
   assert.match(root.visibleText,/Peak loss · Cloudflare 1.67 % · Google 1.67 %/);
-  await range('quarter');
+  await range(15);
   assert.match(totals().visibleText,/WAN total\s+1,799 \/ 1,800\s+1\s+0.056%/);
   action(root,'IPv6').listeners.click();
   assert.match(totals().visibleText,/WAN total\s+1,800 \/ 1,800\s+0\s+0%/);
@@ -930,18 +932,23 @@ test('AP and WAN incident jumps respect the recorded measurement identity',async
   }
 });
 
-test('one and five minute charts slice the last hour, 12h slices the day, and a single point has finite coordinates',async()=>{
+test('all chart ranges slice the correct source and a single point has finite coordinates',async()=>{
   const chart=(step,slots)=>({
     profile,version:3,at:timestamp,step,slots,start:timestamp-step*(slots-1),
     rows:Array.from({length:slots},(_,i)=>measuredRow(timestamp-step*(slots-i-1)))
   });
   const files={[paths.config]:profile,[paths.status]:report(),[paths.service]:running,
-    [paths.chart]:chart(300,288),'/tmp/netdiag-app/charts/hour.json':chart(60,60)};
+    [paths.chart]:chart(300,288),'/tmp/netdiag-app/charts/hour.json':chart(60,60),
+    '/tmp/netdiag-app/charts/week.json':chart(3600,168),'/tmp/netdiag-app/charts/month.json':chart(10800,240)};
   const root=await createView('dashboard-native',files).render();
-  const ranges=root.walk().filter(n=>n.dataset.id);
-  assert.deepEqual(ranges.map(n=>n.textContent),['1m','5m','15m','1h','12h','24h','7d','30d']);
-  for(const [label,count] of [['1m',1],['5m',5],['12h',144],['24h',288]]){
-    await ranges.find(n=>n.textContent===label).listeners.click();
+  action(root, 'Latency').listeners.click();
+  const ranges=select(root,'Chart range');
+  assert.deepEqual(ranges.children.map(n=>n.textContent),['1m','5m','10m','15m','30m','1h','6h','12h','24h','3d','7d','30d']);
+  const counts=[1,5,10,15,30,60,72,144,288,72,168,240];
+  for(const [index,option] of ranges.children.entries()){
+    const label=option.textContent,count=counts[index];
+    await change(ranges,option.value);
+    assert.equal(select(root,'Rolling window').value,'5');
     const plot=root.walk().find(n=>n.className==='plot');
     plot.onkeydown({key:'End',preventDefault(){}});
     assert.doesNotMatch(JSON.stringify(plot.walk().map(n=>n.attributes)),/NaN|Infinity/);
@@ -956,7 +963,7 @@ test('saved long windows use measured coverage, separate retention and DNS denom
   const at=timestamp;
   const pair={sent:1000,received:999,avg_ms:4,rtt_samples:1001,jitter_ms:2,jitter_pairs:880};
   const windows={};
-  for(const n of [720,1440,10080,43200]){
+  for(const n of [360,720,1440,4320,10080,43200]){
     windows[n]={start:at-(n-1)*60,minutes:100,coverage:{4:{latency:100,loss:80,jitter:100,dns:99}},
       probes:{cf:pair,google:{...pair,avg_ms:8}},dns:{google:{sent:1200,received:1100}}};
   }
@@ -965,9 +972,10 @@ test('saved long windows use measured coverage, separate retention and DNS denom
     [paths.service]:{...running,profile:config},[path]:{at,profile:config,windows}};
   const view=createView('dashboard-native',files), root=await view.render();
   const group=root.walk().find(n=>n.attributes['aria-label']==='Rolling window');
-  assert.deepEqual(group.children.map(n=>n.textContent),['1m','5m','15m','1h','12h','24h','7d','30d']);
-  for(const n of ['12h','24h','7d','30d']){
-    await group.children.find(b=>b.textContent===n).listeners.click();
+  assert.deepEqual(group.children.map(n=>n.textContent),['1m','5m','10m','15m','30m','1h','6h','12h','24h','3d','7d','30d']);
+  for(const n of ['6h','12h','24h','3d','7d','30d']){
+    await change(group,group.children.find(b=>b.textContent===n).value);
+    assert.equal(select(root,'Chart range').value,'1440');
     assert.ok(root.visibleText.includes('100 min collected · '+n));
     assert.match(root.visibleText,/1,998 of 2,000 WAN replies/);
     assert.match(root.visibleText,/1,100 of 1,200 lookups/);
@@ -983,7 +991,7 @@ test('saved long windows use measured coverage, separate retention and DNS denom
   await namedButton(root,'Refresh readings').listeners.click();
   assert.match(root.visibleText,/Window unavailable/);
   assert.doesNotMatch(root.visibleText,/WAN replies/);
-  await group.children[0].listeners.click();
+  await change(group,'1');
   assert.match(root.visibleText,/10 of 10 WAN replies/);
 });
 
@@ -995,6 +1003,14 @@ test('traffic uses download green and upload blue across legends, lines, tooltip
     [paths.config]: profile, [paths.status]: report(), [paths.service]: running, [paths.chart]: chart,
   });
   const root = await view.render();
+  const tabs = root.walk().find(node => node.className === 'tabsx');
+  assert.deepEqual(tabs.children.map(node => node.textContent),
+    ['Traffic', 'Latency', 'Jitter', 'Loss', 'DNS', 'Temperature', 'Utilization']);
+  assert.equal(action(root, 'Traffic').attributes['aria-pressed'], 'true');
+  assert.equal(select(root, 'Chart range').value, '1440');
+  assert.match(root.walk().find(node => node.className === 'plot').children[0].attributes['aria-label'],
+    /^Traffic bucket means/);
+  action(root, 'Latency').listeners.click();
   const find = cls => root.walk().find(n => n.className === cls);
   const palette = ['var(--green)', 'var(--blue)'];
   const strokes = plot => plot.walk().filter(n => n.tagName === 'path').map(n => n.attributes.stroke);

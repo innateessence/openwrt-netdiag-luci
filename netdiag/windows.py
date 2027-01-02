@@ -236,7 +236,7 @@ class LiveWindows:
         if not initial and not sample.get("startup"):
             self._add(now, record)
         windows = {}
-        for minutes in (1, 5, 15, 60):
+        for minutes in (1, 5, 10, 15, 30, 60):
             first = (now // 60 - minutes + 1) * 60
             recent = [(ts, row) for ts, row in self.batches.items() if ts >= first]
             # A quick snapshot is useful only while the selected range is empty.

@@ -102,38 +102,19 @@
 @media(max-width:760px){#nd .tile .metric{font-size:clamp(18px,3.8vw,25px)}#nd .pair{grid-template-columns:repeat(2,minmax(0,1fr))}#nd .pair .metric{font-size:clamp(18px,4.2vw,24px)}}
 @media(max-width:480px){#nd .pair .metric .unitx,#nd .tile .metric .unitx{margin-left:4px;font-size:12px}}
 
-/* The window affects live probe summaries. Range buttons belong to the chart. */
+/* Keep the same compact time picker at the right edge of each section. */
+#nd .duration-select {flex:none}
+#nd .duration-select select {min-width:76px;height:36px;font-variant-numeric:tabular-nums}
 #nd .measurement-controls {margin-bottom:16px;gap:12px}
-#nd .measurement-controls > .rowx {gap:12px}
-/* Match both range selectors without changing the legacy chart controls.
-   Leave the protocol and its coverage together when the ranges move down. */
+#nd .measurement-controls > .rowx {flex-wrap:nowrap}
 #nd .measurement-controls > .caption {flex:1 1 0;min-width:0;text-align:center;text-wrap:balance}
-#nd .measurement-controls > .rowx:has(.rolling-ranges) {flex-wrap:nowrap}
-#nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) {
- display:grid;
- grid-template-columns:repeat(8,minmax(0,1fr));
- width:clamp(352px,36cqi,410px);
-}
-#nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) button {
- justify-content:center;
- padding-inline:2px;
-}
-@container dashboard (max-width:779px) {
- #nd .measurement-controls > .caption {text-align:right}
- #nd .measurement-controls > .rowx:has(.rolling-ranges) {justify-content:space-between;width:100%}
-}
-@container dashboard (max-width:549px) {
- #nd .measurement-controls > .rowx:has(.rolling-ranges) {flex-direction:column;align-items:stretch;gap:5px}
- #nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) {width:100%}
-}
-@container dashboard (max-width:399px) {
- #nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) {
-  grid-template-columns:repeat(4,minmax(0,1fr));
-  padding:3px;
- }
+@container dashboard (max-width:529px) {
+ #nd .measurement-controls {gap:8px;margin-bottom:12px}
+ #nd .measurement-controls:has(.rolling-ranges) > .caption {order:1;flex-basis:100%}
+ #nd .measurement-controls > .caption:empty {display:none}
 }
 @media (pointer:coarse) {
- #nd :is(.rolling-ranges,.performance-ranges,.port-range,.port-scope) button {min-height:36px}
+ #nd .port-scope button {min-height:36px}
 }
 #nd .coverage-gap {font-size:12px;font-weight:550;color:var(--amber);margin-top:4px}
 #nd .lost-count {white-space:nowrap}
@@ -227,7 +208,6 @@
  #nd .links .tile {padding:11px 12px}
  #nd .links .metric {font-size:20px}
  #nd .actionsx {justify-content:space-between;flex:1 1 auto}
- #nd .measurement-controls > .rowx {justify-content:space-between;width:100%}
 }
 @container dashboard (max-width:829px) {
  #nd .links .tile:only-child {
@@ -299,7 +279,7 @@
 #nd .port-history .title {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
 #nd .port-history .title .caption {font-weight:500;letter-spacing:0;overflow-wrap:anywhere}
 #nd .inspector-controls {margin:8px 0 12px;gap:10px 16px;border-bottom:1px solid var(--line)}
-#nd .inspector-controls .tabsx {margin:0;align-self:flex-end;border-bottom:none}
+#nd .inspector-controls .tabsx {display:flex;margin:0;align-self:flex-end;border-bottom:none}
 #nd .port-range {margin-bottom:9px}
 #nd .port-history .legend {font-size:13px}
 #nd .port-history .series-line {display:inline-block;width:16px;height:3px;border-radius:3px}
@@ -307,11 +287,19 @@
 #nd .port-history .port-plot svg text {font-size:12px;font-variant-numeric:tabular-nums}
 #nd .port-history .port-plot .tip {max-width:min(245px,100%);overflow-wrap:anywhere}
 @container dashboard (max-width:710px) {
- #nd .inspector-controls {border:0}
- #nd .inspector-controls .tabsx {display:flex;gap:4px 10px;justify-content:space-between;width:100%;border-bottom:1px solid var(--line)}
- #nd .port-range {width:100%;margin:0}
- #nd .port-range button {flex:1;justify-content:center;padding-inline:3px}
  #nd .port-controls .refresh .btntext {display:none}
+}
+@container dashboard (max-width:510px) {
+ #nd .inspector-controls {column-gap:10px}
+ #nd .inspector-controls .tabsx {gap:4px 10px}
+}
+@container dashboard (max-width:359px) {
+ /* Give the tabs the entire row and put the picker beside the legend. */
+ #nd .port-history {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px}
+ #nd .port-history > :first-child,#nd .port-plot,#nd .inspector-controls .tabsx {grid-column:1/-1}
+ #nd .inspector-controls {display:contents}
+ #nd .inspector-controls .tabsx {margin:8px 0 12px;justify-content:space-between;border-bottom:1px solid var(--line)}
+ #nd .port-range {grid-area:3/2;align-self:center;margin:0}
 }
 @container dashboard (max-width:545px) {
  #nd .panel:has(.port-controls)>.inset>.spread>.caption {width:100%}
@@ -321,7 +309,7 @@
  #nd .port-history .port-plot svg text {font-size:11px}
 }
 @container dashboard (max-width:360px) {
- #nd .port-range button,#nd .port-controls .segments button {font-size:12px;padding-inline:1px}
+ #nd .port-controls .segments button {font-size:12px;padding-inline:1px}
  #nd .port-controls {gap:6px}
  #nd .port-controls .split-refresh .selector select {padding-left:6px;padding-right:20px}
  #nd .port-controls .split-refresh .selector .iconx {right:4px}

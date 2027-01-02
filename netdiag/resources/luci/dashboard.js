@@ -9,18 +9,22 @@ const statusFile='@ND_STATUS_FILE@';
 const native=configFile==='/etc/netdiag/config.json';
 const trafficFile='/tmp/netdiag-app/traffic.json';
 const serviceFile='/tmp/netdiag-app/service.json';
-const periods={...(native?{minute:'1m',five:'5m',quarter:'15m',hour:'1h',halfday:'12h'}:{}),day:'24h',week:'7d',month:'30d'};
-const subranges={minute:['hour',1],five:['hour',5],quarter:['hour',15],halfday:['day',144]};
-const rollingSizes=[1,5,15,60,720,1440,10080,43200];
+// All three controls use minutes. Each owns its own selection and refresh schedule.
+const periods={...(native?{minute:1,five:5,ten:10,quarter:15,half:30,hour:60,six:360,halfday:720}:{}),
+ day:1440,...(native?{three:4320}:{}),week:10080,month:43200};
+const rollingSizes=Object.values(periods);
 const rangeLabel=n=>n<60?n+'m':n<=1440?n/60+'h':n/1440+'d';
+const subranges={minute:['hour',1],five:['hour',5],ten:['hour',10],quarter:['hour',15],half:['hour',30],
+ six:['day',72],halfday:['day',144],three:['week',72]};
+const chartSteps={hour:60,day:300,week:3600,month:10800};
 const windowsFile='@ND_CHART_DIR@windows.json';
 const files={hour:'@ND_CHART_DIR@hour.json',day:'@ND_CHART_DIR@day.json',week:'@ND_CHART_DIR@week.json',month:'@ND_CHART_DIR@month.json'};
 const charts={
+  Traffic:['Mb/s',16,'WAN download','WAN upload'],
   Latency:['ms',4,'Cloudflare','Google','AP'],
   Jitter:['ms',7,'Cloudflare','Google','AP'],
   Loss:['%',10,'Cloudflare','Google','AP'],
   DNS:['ms',13,'openwrt.org','google.com','cloudflare.com'],
-  Traffic:['Mb/s',16,'WAN download','WAN upload'],
   Temperature:['°C',18,'CPU','NVMe'],
   Utilization:['%',20,'CPU','Conntrack']
 };
@@ -71,6 +75,12 @@ function selectControl(label,values,selected,change) {
  field.value=selected;
  field.addEventListener('change',()=>change(field.value));
  return sp('selector',field,ico('chevron'));
+}
+function durationSelect(label,cls,selected,change,sizes=rollingSizes) {
+ const options=sizes.map(n=>[String(n),rangeLabel(n)]);
+ const control=selectControl(label,options,String(selected),value=>change(Number(value)));
+ control.className='selector duration-select '+cls;
+ return control;
 }
 function rate(mbps,unit=unitFor(mbps)) {
  if(!Number.isFinite(mbps))return null;
@@ -684,11 +694,17 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    tick.setAttribute('x',left-9);
    g.append(svg('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'var(--line)','stroke-dasharray':i?'3 4':'0'}));
  }
- const nt=Math.min(count,right-left<225?2:W<480?3:W<740?5:7);
+ // The 3d view can include two ticks on the same date. Include the
+ // hour and leave room for both labels at narrow widths.
+ const showHour=h.step===3600&&count<168;
+ const available=right-left;
+ const nt=Math.min(count,showHour?(available<305?2:available<565?3:available<810?5:7):
+   available<225?2:W<480?3:W<740?5:7);
  for(let i=0;i<nt;i++){
   const k=nt===1?0:Math.round(i/(nt-1)*(count-1));
   const date=new Date(1000*(h.start+k*h.step));
-  const text=h.step<=300?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  const text=h.step<=300?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'})+
+   (showHour?' '+date.toTimeString().slice(0,5):'');
   g.append(svg('text',{x:x(k),y:H-6,'text-anchor':nt===1?'middle':i===0?'start':i===nt-1?'end':'middle'},text));
  }
  for(const i of all) {
@@ -883,7 +899,7 @@ return view.extend({
   const styles=el('link','');
   styles.rel='stylesheet';
   styles.href=L.resource('view/status/@ND_STYLESHEET@')+'?v=@ND_CSS_REVISION@';
-  let current=null,history=null,chartPayload=null,period='day',mode='Latency',busy=false,missed=false,requestID=0;
+  let current=null,history=null,chartPayload=null,period='day',mode=Object.keys(charts)[0],busy=false,missed=false,requestID=0;
   let checkedAt=null,checkedSample=null,pendingAt=null,chartRetry=5000;
   let configuration=initialConfig,profileKey='',service=null;
   let hidden=new Set(), lastKey='', chartError=false;
@@ -955,13 +971,21 @@ return view.extend({
   const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),div('split-refresh',refresh,selectInterval));
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
-  const tabs=div('tabsx'),ranges=div('segments performance-ranges'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
-  ranges.setAttribute('role','group');ranges.setAttribute('aria-label','Chart range');
+  const tabs=div('tabsx'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
+  const ranges=durationSelect('Chart range','performance-ranges',periods[period],value=>{
+    const id=Object.keys(periods).find(name=>periods[name]===value);
+    if(!id||period===id)return;
+    pendingAt=null;
+    period=id;
+    history=chartPayload=null;
+    chartError=false;
+    controls();
+    return getChart();
+  });
   plot.tabIndex=0;
   plot.setAttribute('aria-label','Historical chart. Use the arrow keys to inspect readings.');
-  const protocols=div('segments'),windows=div('segments rolling-ranges'),coverage=sp('caption');
+  const protocols=div('segments'),coverage=sp('caption');
   protocols.setAttribute('role','group');protocols.setAttribute('aria-label','Address family');
-  windows.setAttribute('role','group');windows.setAttribute('aria-label','Rolling window');
   for(const version of [4,6]){
     protocols.append(button('','IPv'+version,()=>{
       pendingAt=null;
@@ -990,18 +1014,16 @@ return view.extend({
       lastKey='';
     }
   }
-  for(const size of rollingSizes){
-    windows.append(button('',rangeLabel(size),async()=>{
-      minutes=size;
-      windowRequest++;
-      lastKey='';
+  const windows=durationSelect('Rolling window','rolling-ranges',minutes,async size=>{
+    minutes=size;
+    windowRequest++;
+    lastKey='';
+    sync();
+    if(size>60&&(!archive||archive.at!==current?.ts)){
+      await readWindows();
       sync();
-      if(size>60&&(!archive||archive.at!==current?.ts)){
-        await readWindows();
-        sync();
-      }
-    },minutes===size));
-  }
+    }
+  });
   const measurements=div('spread measurement-controls',protocols,coverage,
    native?div('rowx',sp('caption','Rolling window'),windows):null);
   let compareMode='',cursors=[];
@@ -1043,7 +1065,7 @@ return view.extend({
     if(compareMode===mode)compareMode='';
     compare.children[0].value=compareMode;
     for(const option of compare.children[0].children)option.disabled=option.value===mode;
-    for(const b of ranges.children) b.setAttribute('aria-pressed',String(b.dataset.id===period));
+    ranges.children[0].value=String(periods[period]);
     for(const b of tabs.children) b.setAttribute('aria-pressed',String(b.textContent===mode));
     const [defaultUnit,start,...names]=chartSpec(mode,ipv6);
     const unit=mode==='Traffic'?chartUnit(history):defaultUnit;
@@ -1057,7 +1079,7 @@ return view.extend({
       },!hidden.has(i));
       return b;
     }));
-    const step=history?.step||{hour:60,day:300,week:3600,month:10800}[subranges[period]?.[0]||period];
+    const step=history?.step||chartSteps[subranges[period]?.[0]||period];
     units.textContent=scope+(step<3600?step/60+' min':step/3600+' hr')+(mode==='Loss'?' loss':' mean')+' · '+unit;
     chartNote();
     paint();
@@ -1126,7 +1148,7 @@ return view.extend({
       if(native&&!sameProfile(cfg,obj.profile)){history=chartPayload=null;chartError='profile';}
       else{
         if(slots){
-          if(obj.slots<slots||obj.step!==(source==='hour'?60:300))throw Error();
+          if(obj.slots<slots||obj.step!==chartSteps[source])throw Error();
           obj.start+=(obj.slots-slots)*obj.step;
           obj.slots=slots;
           obj.rows=obj.rows.filter(r=>r[0]>=obj.start&&r[0]<obj.start+slots*obj.step);
@@ -1162,12 +1184,6 @@ return view.extend({
     main.scrollIntoView?.({block:'start'});
     await getChart();
   }
-  for(const [id,label] of Object.entries(periods)) {
-    const b=button('',label,()=>{
-      if(period!==id){pendingAt=null;period=id;history=chartPayload=null;chartError=false;controls();return getChart();}
-    },id===period);
-    b.dataset.id=id;ranges.append(b);
-  }
   for(const m in charts) tabs.append(button('',m,()=>{
     if(mode!==m){pendingAt=null;mode=m;hidden.clear();controls();}
   },mode===m));
@@ -1191,7 +1207,7 @@ return view.extend({
     measurements.hidden=!cfg?.enabled;
     protocols.children[0].setAttribute('aria-pressed',String(!ipv6));
     protocols.children[1].setAttribute('aria-pressed',String(ipv6));
-    rollingSizes.forEach((m,i)=>windows.children[i].setAttribute('aria-pressed',String(m===minutes)));
+    windows.children[0].value=String(minutes);
     coverage.textContent='';
     main.hidden=!cfg?.enabled;
     const serviceLabel=serviceLabels[service?.state]||{

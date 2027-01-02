@@ -35,7 +35,7 @@ async function setup(exec) {
     view, root, snapshot, files,
     choose:port=>button('View history for '+port).listeners.click(),
     scope:s=>click('segments port-scope',s),
-    range:n=>click('segments port-range',n+'m'),
+    range:n=>ui.set('Recent traffic range',String(n)),
     tab:name=>click('panel inset section port-history',name),
     timer:seconds=>[...view.timers].find(([,s])=>s===seconds)[0](),
     ticks:()=>byClass('plot port-plot').walk().filter(n=>n.attributes.class==='axis-rate').map(n=>n.textContent),
@@ -44,7 +44,7 @@ async function setup(exec) {
     set:(label,value)=>{
       const sel=root.walk().find(n=>n.tagName==='select'&&n.attributes['aria-label']===label);
       sel.value=value;
-      sel.listeners.change();
+      return sel.listeners.change();
     }
   };
   return ui;
@@ -165,4 +165,31 @@ test('paused table holds the split while the graph advances and stale data is ma
   u.snapshot.at=2**54;
   await u.timer(1);
   assert.match(u.root.visibleText,/Live interface readings unavailable/);
+});
+
+test('time dropdowns keep independent state and recent traffic is capped at one hour',async()=>{
+  const u=await setup(()=>record([[ts-1,9,42,4,20]]));
+  await u.choose('eth1');
+  const fields=['Rolling window','Chart range','Recent traffic range'].map(name=>
+    u.root.walk().find(n=>n.tagName==='select'&&n.attributes['aria-label']===name));
+  const options=['1m','5m','10m','15m','30m','1h','6h','12h','24h','3d','7d','30d'];
+  for(const [i,field] of fields.entries())
+    assert.deepEqual(field.children.map(n=>n.textContent),i===2?options.slice(0,6):options);
+  const selected=()=>fields.map(f=>f.value);
+  assert.deepEqual(selected(),['5','1440','10']);
+  await u.set('Rolling window','30');
+  await u.set('Chart range','4320');
+  await u.range(60);
+  assert.deepEqual(selected(),['30','4320','60']);
+  assert.equal(u.ticks().at(-1),'42 Mb/s');
+  await u.scope('WAN');
+  assert.equal(u.ticks().at(-1),'20 Mb/s');
+  u.snapshot.ts=u.snapshot.at=ts+1;
+  u.snapshot.ports.eth1.rates=[15,81,3,79];
+  await u.timer(1);
+  assert.equal(u.ticks().at(-1),'79 Mb/s');
+  await u.range(1);
+  assert.deepEqual(selected(),['30','4320','1']);
+  await u.tab('Close');
+  assert.deepEqual([...u.view.timers.values()],[30,2]);
 });

@@ -365,7 +365,7 @@ test('probe intervals, live window and saved history limits round-trip independe
   assert.equal(field(root, 'metric_days-dns').value, '9');
   assert.equal(field(root, 'metric_days-latency').value, '');
   for (const [key, choices, initial] of [
-    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10], ['rolling_minutes', [1, 5, 15, 60, 720, 1440, 10080, 43200], 5],
+    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10], ['rolling_minutes', [1, 5, 10, 15, 30, 60, 360, 720, 1440, 4320, 10080, 43200], 5],
   ]) {
     assert.equal(field(root, key).value, String(initial));
     assert.deepEqual(field(root, key).children.map(option => Number(option.attributes.value)), choices);

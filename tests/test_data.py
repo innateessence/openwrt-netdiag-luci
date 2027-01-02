@@ -720,8 +720,8 @@ class DataTests(unittest.TestCase):
         # An in-progress bucket covers only the minutes actually elapsed.
         through = NOW + 134
         self.now = through + 3700
-        ranges = {"720": ("day", 144), "1440": ("day", 288),
-                  "10080": ("week", 168), "43200": ("month", 240)}
+        ranges = {"360": ("day", 72), "720": ("day", 144), "1440": ("day", 288),
+                  "4320": ("week", 72), "10080": ("week", 168), "43200": ("month", 240)}
         timestamps = [through, through + 1, NOW + 60]
         for minutes, (_, slots) in ranges.items():
             step = int(minutes) * 60 // slots

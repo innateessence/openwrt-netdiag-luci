@@ -28,7 +28,7 @@ class Windows(unittest.TestCase):
         sample = {"probes": {"cf": reading()}}
         for minute in range(1, 63):
             windows = self.at(minute * 60, sample)
-            for span in (1, 5, 15, 60):
+            for span in (1, 5, 10, 15, 30, 60):
                 actual = windows[str(span)]
                 self.assertEqual(actual["minutes"], min(minute, span))
                 self.assertEqual(actual["probes"]["cf"]["sent"], 60 * min(minute, span))
@@ -139,7 +139,7 @@ class JournalWindows(unittest.TestCase):
         for age in range(15, -1, -1):
             data = self.live.update(self.sample(self.now - age * 60))
         self.assertEqual(data["60"]["coverage"]["4"]["loss"], 60)
-        for span, expected in (("60", (7199, 7200)), ("15", (1800, 1800)), ("5", (600, 600))):
+        for span, expected in (("60", (7199, 7200)), ("30", (3599, 3600)), ("15", (1800, 1800)), ("10", (1200, 1200)), ("5", (600, 600))):
             probes = data[span]["probes"].values()
             self.assertEqual(tuple(sum(p[k] for p in probes) for k in ("received", "sent")), expected)
 

@@ -179,7 +179,7 @@ class DashboardUpgrade(unittest.TestCase):
 
     def test_interval_and_metric_validation(self):
         for key, choices in (("ping_interval", [1, 2, 5, 12]), ("dns_interval", [5, 10, 30, 60]),
-                             ("rolling_minutes", [1, 5, 15, 60, 720, 1440, 10080, 43200])):
+                             ("rolling_minutes", [1, 5, 10, 15, 30, 60, 360, 720, 1440, 4320, 10080, 43200])):
             for value in choices:
                 profile = native.validate(dict(native.DEFAULTS, **{key: float(value)}))
                 self.assertIs(type(profile[key]), int)

@@ -53,7 +53,7 @@ for k,step,slots in [('hour',60,60),('day',300,288),('week',3600,168),('month',1
     for i in range(slots):
         w=.7*math.sin(i/13)+.2*math.sin(i*1.9)
         spike=max(0,1-abs(i-110)/10)*3
-        metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,20,10,12,102,20,44,37,3.2,1.71,5.8,7.5]
+        metrics=[5.3+w+spike,7.0+w+spike,.4,.4,.5,.2,0,0,0,20,10,12,102+16*w+21*spike,20+6*w,44,37,3.2,1.71,5.8,7.5]
         n=step//60
         rows.append([start+i*step,n,0,0,*metrics,.3,.4,0,0,21,11,13,0,0,n,n,n,.46,.08,0,n,
                      [60*n, 60*n]*6, [n]*11])
@@ -118,7 +118,7 @@ def main():
             traffic=traffic, histories=histories,
             windows=dict(profile=PROFILE, at=now, windows={
                 str(minutes): dict(status['windows']['5'], start=now-(minutes-1)*60)
-                for minutes in (720, 1440, 10080, 43200)
+                for minutes in (360, 720, 1440, 4320, 10080, 43200)
             }),
             status=status,
             service=dict(state='running', ts=now, message='', profile=PROFILE),
@@ -168,6 +168,19 @@ def main():
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                         if width == 1280:
                             page.locator('.port-history').screenshot(path=str(dest / 'traffic-dark.png'))
+                    # Changing each menu must leave both unrelated ranges intact.
+                    rolling = page.get_by_label('Rolling window', exact=True)
+                    performance = page.get_by_label('Chart range', exact=True)
+                    recent = page.get_by_label('Recent traffic range', exact=True)
+                    rolling.select_option('360')
+                    performance.select_option('4320')
+                    recent.select_option('60')
+                    page.get_by_text('Live · 1s', exact=True).wait_for()
+                    assert [menu.input_value() for menu in (rolling, performance, recent)] == [
+                        '360', '4320', '60']
+                    for width in (320, 518, 1280):
+                        page.set_viewport_size({'width': width, 'height': 1000})
+                        page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                 if uplink and speedtest:
                     page.evaluate(check_theme, tab)
                 if errors:

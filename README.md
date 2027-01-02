@@ -32,7 +32,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.5.1** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.6.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -40,11 +40,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.5.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.6.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.5.1.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.6.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -61,7 +61,7 @@ Use the negotiated WAN and LAN speeds for link checks. Set either to zero to acc
 
 The scope selector changes the upload and download columns, their sort order and the selected port’s traffic graph together. **Both** shows the full port rate. **LAN** shows local traffic and **WAN** shows internet traffic. The configured WAN port counts entirely as WAN. The browser remembers your selection.
 
-Select an interface name to open **Recent history**. Choose **1m**, **5m**, **10m**, **15m**, **30m** or **60m** for traffic. The top of the scale matches the highest visible rate in that interval. The four other ticks mark 75%, 50%, 25% and zero. Hide a direction to rescale to the other one. Missing readings leave gaps.
+Select an interface name to open **Recent history**. The **Traffic** dropdown starts at **10m** and remembers your last choice in this browser. The top of the scale matches the highest visible rate in that interval. The four other ticks mark 75%, 50%, 25% and zero. Hide a direction to rescale to the other one. Missing readings leave gaps.
 
 The worker keeps one hour of per-second readings in RAM, using up to 72 kB per monitored port even with the dashboard closed. Restarting the worker clears this buffer. Opening the graph polls it every second and leaves the table refresh interval unchanged. Errors, drops, carrier changes and negotiated speed still use saved minute samples. **CRC Errors** counts new receive-side CRC errors since the preceding valid sample. A dash means no measurement.
 
@@ -75,16 +75,16 @@ The dashboard combines LuCI host hints and DHCP names with local neighbor and br
 
 **Settings → General** controls how often the router sends probes and which window opens by default. The default rolling window is five minutes. Changing a refresh interval only changes how often the browser reads results.
 
-**Rolling window** and **Performance** have separate controls with the same choices.
+**Rolling window** and **Performance** each have a dropdown with the 12 ranges below. Performance opens on **Traffic**. **Recent history → Traffic** uses a separate dropdown with the first six ranges, up to **1h** at one-second resolution. For example, you can watch the last five minutes on the cards, review a day in Performance and follow a port over ten minutes. Changing one range leaves the other two and their refresh schedules alone.
 
 | Range | Time per Performance point |
 | --- | --- |
-| 1m, 5m, 15m, 1h | 1 minute |
-| 12h, 24h | 5 minutes |
-| 7d | 1 hour |
+| 1m, 5m, 10m, 15m, 30m, 1h | 1 minute |
+| 6h, 12h, 24h | 5 minutes |
+| 3d, 7d | 1 hour |
 | 30d | 3 hours |
 
-The 1m Performance view shows one minute summary. For second-by-second traffic, open a port instead. Windows of 12 hours and longer use the same time buckets as the matching charts, including the current partial bucket. Totals use recorded attempts and replies, so a short batch carries less weight. The coverage label shows how much data is available. Selecting a longer window does not change your retention limits.
+The 1m Performance view shows one minute summary. For second-by-second traffic, open a port instead. Windows of 6 hours and longer use the same time buckets as the matching charts, including the current partial bucket. Totals use recorded attempts and replies, so a short batch carries less weight. The coverage label shows how much data is available. Selecting a longer window does not change your retention limits.
 
 | Setting | Choices | Default |
 | --- | --- | --- |
@@ -232,7 +232,7 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `netdiag/traffic.py` | Per-second rates and bounded RAM history |
 | `netdiag/worker.py` | Supervised collection, counter snapshots, retries, cancellation and checkpoints |
 | `netdiag/alerts.py` | Private ntfy destination, RAM queue and HTTPS delivery |
-| `netdiag/windows.py` | Live measurements over the last 1, 5, 15 and 60 minutes |
+| `netdiag/windows.py` | Live measurements over the last 1, 5, 10, 15, 30 and 60 minutes |
 | `netdiag/hosts.py` | Local hostname and bridge-port matching |
 | `netdiag/retention.py` | Calendar and size limits for native history |
 | `netdiag/installer.py` | Tar archive transport and CLI logic |

@@ -35,6 +35,31 @@ async ({tab, uplink, speedtest}) => {
         'A hidden dashboard section is visible');
   const gap = box(one('.tiles')).top - box(one('.measurement-controls')).bottom;
   check(gap >= 10, 'Measurement controls touch the live tiles');
+  const historyOpen = document.querySelector('.port-history:not([hidden])');
+  const durations = ['1m', '5m', '10m', '15m', '30m', '1h', '6h', '12h', '24h', '3d', '7d', '30d'];
+  const pickers = ['.rolling-ranges', '.performance-ranges'];
+  if (historyOpen) pickers.push('.port-range');
+  const names = new Set();
+  for (const picker of pickers) {
+    const field = one(picker + '.duration-select > select');
+    const options = [...field.options];
+    const expected = picker === '.port-range' ? durations.slice(0, 6) : durations;
+    check(options.length === expected.length && options.every((option, i) => option.label === expected[i]),
+          picker + ' must offer all time ranges in order');
+    check(field.selectedIndex >= 0 && new Set(options.map(o => o.value)).size === options.length,
+          picker + ' has missing or duplicate values');
+    const name = field.getAttribute('aria-label');
+    check(name && !names.has(name), picker + ' needs a distinct accessible name');
+    names.add(name);
+    const rect = box(field);
+    const icon = box(one(picker + ' .iconx'));
+    check(rect.left >= 0 && rect.right <= innerWidth && rect.height >= 32 &&
+          icon.left - rect.left >= 44 && icon.right <= rect.right,
+          picker + ' is hidden, clipped or crowded');
+  }
+  const label = one('.measurement-controls .rowx .caption');
+  check(label.textContent === 'Rolling window' && box(one('.rolling-ranges')).left - box(label).right >= 5,
+        'Rolling window label missing or touching its dropdown');
   const cards = [...document.querySelectorAll('.links .tile')];
   check(cards.length === (uplink ? 2 : 1), 'Wrong number of link cards');
   check(document.querySelectorAll('.health > .panel').length === (speedtest ? 2 : 1),
@@ -56,13 +81,14 @@ async ({tab, uplink, speedtest}) => {
   }
   check(one('.pingmarks').offsetWidth > 50, 'Recent ping markers are missing');
   check(one('.port-table tbody tr').cells.length === 10, 'Incomplete diagnostic counters');
-  if (document.querySelector(".port-history:not([hidden])")) {
-    const controls = box(one(".port-range"));
-    check(controls.left >= 0 && controls.right <= innerWidth, "History range overflows");
-    const ticks = [...document.querySelectorAll(".port-plot .axis-rate")];
-    const graph = box(one(".port-plot svg"));
-    check(ticks.length === 5, "Traffic requires five labels");
-    check(ticks.every(t => box(t).left >= graph.left - 1 && /\/s$/.test(t.textContent)), "Clipped traffic label or missing units");
-    check(document.querySelectorAll(".port-range button").length === 6, "Missing time range");
+  if (historyOpen) {
+    const tabs = box(one('.inspector-controls .tabsx'));
+    const range = box(one('.port-range'));
+    check(tabs.height < 60, 'Interface history tabs wrap across rows');
+    check(range.left - tabs.right >= 8 || range.top - tabs.bottom >= 8, 'Range touches history tabs');
+    const ticks = [...document.querySelectorAll('.port-plot .axis-rate')];
+    const graph = box(one('.port-plot svg'));
+    check(ticks.length === 5, 'Traffic requires five labels');
+    check(ticks.every(t => box(t).left >= graph.left - 1 && /\/s$/.test(t.textContent)), 'Clipped traffic label or missing units');
   }
 }

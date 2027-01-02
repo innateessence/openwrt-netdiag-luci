@@ -43,7 +43,7 @@ function drawPortTraffic(plot,{at,rows},minutes,series,probe) {
  const width=Math.floor(plot.getBoundingClientRect().width)||820;
  const height=width<460?190:208,top=10,bottom=height-28,right=width-5;
  const graph=svg('svg',{viewBox:'0 0 '+width+' '+height,role:'img',
-  'aria-label':trafficScope+' traffic · Last '+minutes+' min · Peak '+speedLabel(peak)});
+  'aria-label':trafficScope+' traffic · Last '+rangeLabel(minutes)+' · Peak '+speedLabel(peak)});
  plot.append(graph);
  // The domain is the raw maximum of the visible lines. Rounding a label
  // for display never changes the scale or adds headroom above the peak.
@@ -125,12 +125,16 @@ function inspector(onSelect) {
   Link:['Mb/s',11,'Negotiated speed']
  };
  let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null,pendingAt=null;
- const durations=['1','5','10','15','30','60'];
- let minutes=Number(preference('portMinutes',durations,'10'));
+ // The one-second ring contains only the latest hour.
+ const durations=rollingSizes.filter(n=>n<=60);
+ let minutes=Number(preference('portMinutes',durations.map(String),'10'));
  const probe={time:null,pinned:false},visible=[true,true];
- const ranges=div('segments port-range');
- ranges.setAttribute('role','group');
- ranges.setAttribute('aria-label','Recent traffic range');
+ const ranges=durationSelect('Recent traffic range','port-range',minutes,value=>{
+   minutes=value;
+   remember('portMinutes',String(value));
+   clearProbe();
+   paint();
+ },durations);
  const heading=title(''),tabs=div('tabsx'),summary=cap(),legend=div('legend'),plot=div('plot port-plot');
  const close=button('close-inspector','Close',()=>choose(null));
  const controls=div('spread inspector-controls',tabs,ranges);
@@ -146,15 +150,6 @@ function inspector(onSelect) {
  function clearPlot(){
   plot.onpointermove=plot.onpointerdown=plot.onpointerleave=plot.onblur=plot.onkeydown=null;
   plot.replaceChildren();
- }
- for(const value of durations){
-  ranges.append(button('',value+'m',()=>{
-   minutes=Number(value);
-   remember('portMinutes',value);
-   for(const b of ranges.children)b.setAttribute('aria-pressed',String(b.textContent===value+'m'));
-   clearProbe();
-   paint();
-  },minutes===Number(value)));
  }
  const lines=portSeries.map(({label,color},i)=>{
   const swatch=sp('series-line');

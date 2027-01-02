@@ -12,7 +12,8 @@ const through=native && match(ARGV[3] ?? '',/^[0-9]{1,12}$/) ? int(ARGV[3],10) :
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
 if (native) spans.hour=[60,60];
 // The cards and their charts must cover exactly the same UTC buckets.
-const windows={'720':['day',144], '1440':['day',288], '10080':['week',168], '43200':['month',240]};
+const windows={'360':['day',72], '720':['day',144], '1440':['day',288],
+               '4320':['week',72], '10080':['week',168], '43200':['month',240]};
 const domains=['openwrt','google','cloudflare'];
 const targets={cf:[0,3,6], google:[1,4,7], ap:[2,5,8],
                cf6:[18,20,22], google6:[19,21,23], ap6:[27,28,29]};
