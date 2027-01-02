@@ -279,7 +279,7 @@ function sortControls(tableNode,cells,state){
 
 function portList(refreshControl,openHistory,selectedPort,sortState){
  const cells=new Map(),cadence=sp('caption'),directions=sp('caption'),warning=sp('scope-warning');
- let lastLive,ports={},lastSample=null;
+ let lastLive,ports={},lastSample=null,minute=null;
  const rows=cfg.monitored_interfaces.map(name=>{
   const wan=name===cfg.wan_interface;
   const role=wan?'WAN':name===cfg.lan_uplink?'LAN uplink':'';
@@ -334,9 +334,8 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
    const usage=live?.rates.get(name);
    function reading(key){
     if(usage?.[key]!==undefined)return usage[key];
-    // Minute counters include local transfers. Never present them as split.
-    if(split)return null;
-    const value=ports[name]?.[key];
+    // Use only a compatible saved source if a live direction is missing.
+    const value=split?scopedMinuteRate(minute,name,key==='rx_mbps'?0:1):ports[name]?.[key];
     if(Number.isFinite(value))fallback=true;
     return value;
    }
@@ -349,13 +348,14 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
   }
   sorting.applyOrder();
   const span=live?.paused?'Rates paused':Number.isFinite(live?.seconds)?'Rates over the last '+val(live.seconds,1)+' s':
-   live||split?'Waiting for live rates':'Rates since the previous sample';
-  cadence.textContent=span+(live&&fallback?' · Some rates use the previous sample':'')+' · Counters per sample';
+   live||split&&!fallback?'Waiting for live rates':'Rates since the previous sample';
+  cadence.textContent=(native?trafficScope+' · ':'')+span+(live&&fallback?' · Some rates use the previous sample':'')+' · Counters per sample';
   directions.textContent='↓ WAN RX / LAN TX · ↑ WAN TX / LAN RX'+(split?'':' · Includes local traffic');
   warning.textContent=split&&live?.warning||'';
   warning.hidden=!warning.textContent;
  }
- function update(readings,hosts,live,sample){
+ function update(readings,hosts,live,sample,observation){
+  minute=observation;
   ports=readings;
   const changed=sample!==lastSample,fresh=lastSample!=null&&sample>lastSample;
   for(const [name,cell] of cells){

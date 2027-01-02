@@ -11,11 +11,71 @@ from . import native as router
 from .config import INTERFACE_NAME
 
 SECONDS = 3600
+TOPOLOGY_REFRESH = 30
 # A fixed slice for each port in monitored_interfaces order. No paths are
 # constructed from client input. At 20 bytes/second each slice uses 72 kB.
 HEADER = struct.Struct("<16sI32s")  # generation, latest second, profile digest
 RECORD = struct.Struct("<Iffff")  # epoch, RX, TX, WAN RX, WAN TX in decimal Mbps
 SLICE = SECONDS * RECORD.size
+
+
+def aggregate_ports(profile):
+    """Select disjoint monitored LAN layers using the kernel's device links."""
+    try:
+        devices = {path.name: path for path in router.NETWORK.iterdir()}
+    except OSError:
+        return None
+    wan = profile["wan_interface"]
+    if wan not in devices:
+        return None
+    monitored = [name for name in profile["monitored_interfaces"] if name in devices]
+    links, conduits = {}, set()
+    pending = [wan, *monitored]
+    while pending:
+        name = pending.pop()
+        if name in links or name not in devices:
+            continue
+        path = devices[name]
+        lowers = set()
+        try:
+            lowers.update(item.name[6:] for item in path.iterdir() if item.name.startswith("lower_"))
+        except OSError:
+            return None
+        try:
+            lowers.update(item.name for item in (path / "brif").iterdir())
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        # DSA user ports have distinct switch counters even though they
+        # share a CPU conduit. Exclude the conduit itself from the sum.
+        if router._reading(path / "phys_switch_id"):
+            shared = {lower for lower in lowers & devices.keys() if (devices[lower] / "dsa").is_dir()}
+            conduits.update(shared)
+            pending.extend(shared)
+            lowers.difference_update(shared)
+        links[name] = lowers
+        pending.extend(lowers)
+
+    def footprint(name):
+        seen, pending = set(), [name]
+        while pending:
+            device = pending.pop()
+            if device not in seen:
+                seen.add(device)
+                pending.extend(links.get(device, ()))
+        return seen
+
+    excluded = footprint(wan) | {"lo"}
+    for conduit in conduits:
+        excluded.update(footprint(conduit))
+    candidates = {}
+    for name in monitored:
+        if name in links:
+            layers = footprint(name)
+            if not layers & excluded:
+                candidates[name] = layers - {name}
+    return [name for name, lowers in candidates.items() if not lowers & candidates.keys()]
 
 
 def split_rate(rate, old, new, direction):
@@ -66,14 +126,23 @@ def write_at(fd, data, offset):
 class TrafficHistory:
     def __init__(self, profile):
         self.digest = bytes.fromhex(router.fingerprint(profile))
+        self.measurement = router.measurement_id(profile)
         self.indices = {name: i for i, name in enumerate(profile["monitored_interfaces"])}
         self.wan = profile["wan_interface"]
+        self.profile = profile
+        self.aggregate = aggregate_ports(profile)
+        self.topology_at = None
         self.previous = None
         self.splits = {}
 
     def update(self, snapshot, splits, warning=None):
         """Measure on the monotonic clock and assign one stable wall-clock slot."""
         now, clock = snapshot["ts"], snapshot["monotonic"]
+        if self.topology_at is None:
+            self.topology_at = clock + TOPOLOGY_REFRESH
+        elif clock >= self.topology_at:
+            self.aggregate = aggregate_ports(self.profile)
+            self.topology_at = clock + TOPOLOGY_REFRESH
         old = self.previous
         if old is not None:
             # Avoid duplicate or skipped seconds when a tick lands a few
@@ -91,10 +160,25 @@ class TrafficHistory:
         if old and (at != old["at"] + 1 or not 0.5 <= seconds <= 1.5):
             seconds = None  # Do not turn a long interruption into a rate spike.
         snapshot.update(at=at, seconds=seconds, generation=self.generation.hex(), warning=warning)
+        accounting = {}
         for name, port in snapshot["ports"].items():
             previous = old["ports"].get(name) if old else None
-            port["rates"] = port_rates(previous, port, seconds, name == self.wan,
-                                       self.splits.get(name), splits.get(name))
+            before, after = self.splits.get(name), splits.get(name)
+            port["rates"] = port_rates(previous, port, seconds, name == self.wan, before, after)
+            if after is not None and not warning:
+                # A minute endpoint may use this reading only across a
+                # continuous run of comparable observations.
+                prior = old["accounting"]["ports"].get(name) if previous else None
+                continuous = prior and seconds is not None and abs(now - old["ts"] - seconds) <= 0.75
+                scoped = []
+                for i in range(2):
+                    if (continuous and port["rates"][i] is not None and
+                            0 <= after[i] - before[i] <= after[i+2] - before[i+2]):
+                        token = prior[i][0]
+                    else:
+                        token = os.urandom(16).hex()
+                    scoped.append([token, str(after[i]), str(after[i+2])])
+                accounting[name] = scoped
             # Polling once a second can miss a publication by milliseconds.
             # Let LuCI bridge short gaps without fetching the whole ring.
             recent = []
@@ -102,6 +186,8 @@ class TrafficHistory:
                 recent = [row for row in previous["recent"] if row[0] >= at - 3]
                 recent.append([old["at"], *previous["rates"]])
             port["recent"] = recent
+        snapshot["accounting"] = {"profile": self.measurement, "ports": accounting,
+                                  "aggregate": self.aggregate}
         self.previous, self.splits = snapshot, splits
 
     def store(self):

@@ -15,7 +15,7 @@ MAX_TIME = (date.max.toordinal() - EPOCH + 1) * DAY - 1
 MAX_CACHE = 4 * 1024 * 1024
 MAX_LINE = 1024 * 1024
 RAM_RESERVE = 2 * 1024 * 1024 + 65536
-VERSION = 3
+VERSION = 4
 DOMAINS = ("openwrt", "google", "cloudflare")
 LOSS = (6, 7, 8, 22, 23, 29)
 PROBES = (("cf", 0, 0, 3, 6), ("google", 0, 1, 4, 7), ("ap", 0, 2, 5, 8),
@@ -72,6 +72,24 @@ def _measured(probe):
     return _counter(sent) and 0 < sent <= 60 and _counter(received) and received <= sent
 
 
+def _traffic(row, profile):
+    from .live import traffic_rates
+    from .usage import byte_count
+
+    data = _obj(row.get("traffic_usage"))
+    start = data.get("from")
+    end = row.get("ts")
+    if data.get("v") != 1 or not _counter(start) or not _counter(end) or not 30 <= end - start <= 150:
+        return (None,) * 4, 0
+
+    def counters(key):
+        return {name: [byte_count(item) for item in pair]
+                for name, pair in _obj(data.get(key)).items()
+                if isinstance(pair, list) and len(pair) == 2}
+
+    return traffic_rates(profile, counters("ports"), counters("wan"), row.get("traffic_aggregate")), end - start
+
+
 class _Batch:
     def __init__(self, row, profile, probes, system):
         self.points = []
@@ -91,6 +109,7 @@ class _Batch:
                 matches = wan_matches
             if matches:
                 self.ping(_obj(probes.get(key)), group, latency, jitter, loss)
+        self.traffic, self.traffic_seconds = _traffic(row, profile) if wan_matches else ((None,) * 4, 0)
         if wan_matches:
             for names, failure, count in ((("cf", "google"), 0, 7), (("cf6", "google6"), 2, 4)):
                 first, second = (_obj(probes.get(key)) for key in names)
@@ -156,9 +175,15 @@ class _Bucket:
         self.weights = [0] * 30
         self.coverage = [0] * 11
         self.attempts = [0] * 8
+        self.traffic_sums = [0.0] * 4
+        self.traffic_weights = [0] * 4
 
     def add(self, batch):
         self.n += 1
+        for slot, value in enumerate(batch.traffic):
+            if value is not None:
+                self.traffic_sums[slot] += value * 8 / 1_000_000
+                self.traffic_weights[slot] += batch.traffic_seconds
         for slot, numerator, weight in batch.points:
             self.sums[slot] += numerator
             self.weights[slot] += weight
@@ -181,8 +206,12 @@ class _Bucket:
         for slot in LOSS:
             packets.extend((self.weights[slot], self.weights[slot] - self.sums[slot]))
         a = self.attempts
-        return [timestamp, self.n, *a[:2], *means[:27], *a[2:7], *means[27:],
-                a[7], packets, self.coverage]
+        row = [timestamp, self.n, *a[:2], *means[:27], *a[2:7], *means[27:],
+               a[7], packets, self.coverage]
+        if any(self.traffic_weights):
+            row.append([round(total / weight, 6) if weight else None
+                        for total, weight in zip(self.traffic_sums, self.traffic_weights)])
+        return row
 
 
 def _stamp(info):
@@ -293,10 +322,15 @@ def _valid_rows(rows, start, at, step):
         return False
     previous = start - 1
     for row in rows:
-        if (not isinstance(row, list) or len(row) != 42 or not _counter(row[0])
+        if (not isinstance(row, list) or len(row) not in (42, 43) or not _counter(row[0])
                 or not previous < row[0] < start + DAY or row[0] > at or row[0] % step
                 or not isinstance(row[40], list) or len(row[40]) != 12
                 or not isinstance(row[41], list) or len(row[41]) != 11):
+            return False
+        if len(row) == 43 and (
+                not isinstance(row[42], list) or len(row[42]) != 4
+                or any(v is not None and (type(v) not in (int, float) or not 0 <= v <= 2e16)
+                       for v in row[42])):
             return False
         previous = row[0]
     return True

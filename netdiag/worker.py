@@ -387,6 +387,7 @@ class ArchiveWorker:
 def loop(profile, scripts, identity, traffic=None, sender=None, extended=None):
     retry = 2
     windows = WorkerWindows()
+    deadline = None
     initial = True
     while not STOP.is_set():
         start = time.monotonic()
@@ -405,6 +406,7 @@ def loop(profile, scripts, identity, traffic=None, sender=None, extended=None):
                 router.check_device(profile, require_storage=False)
             except ERRORS as exc:
                 router.service_status("waiting", f"Waiting for the router: {exc} Retrying in {retry}s.")
+                deadline = None
                 delay = retry
                 retry = min(60, retry * 2)
             else:
@@ -414,11 +416,20 @@ def loop(profile, scripts, identity, traffic=None, sender=None, extended=None):
                     completed = sample(profile, scripts, fd, True, windows, initial)
                     if extended and completed:
                         extended.schedule(completed)
-                    delay = 0 if initial else max(0, 60 - (time.monotonic() - start))
+                    # Do not add journal and chart processing time to every
+                    # minute. Allow small overruns to recover on the next tick.
+                    now = time.monotonic()
+                    if initial:
+                        deadline, delay = None, 0
+                    else:
+                        slot = start if deadline is None or start - deadline >= 1 else deadline
+                        deadline = slot + 60
+                        delay = max(0, deadline - now)
                     initial = False
                 except ERRORS as exc:
                     router.service_status("error", f"Diagnostics update failed: {exc} Retrying.")
                     print(str(exc), file=sys.stderr, flush=True)
+                    deadline = None
                     delay = max(2, 60 - (time.monotonic() - start))
         STOP.wait(delay)
 

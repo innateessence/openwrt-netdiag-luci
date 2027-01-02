@@ -410,6 +410,7 @@ class DataTests(unittest.TestCase):
         script.write_text(sources["collect.sh"].replace("/proc/uptime", str(clock)))
         compute = self.root / "compute.uc"
         compute.write_text(sources["compute.uc"])
+        (self.root / "lookup.uc").write_text(sources["lookup.uc"])
         fake = self.root / "command"
         shutil.copyfile(ROOT / "tests/fixtures/probe-command.sh", fake)
         fake.chmod(0o700)
@@ -441,7 +442,12 @@ class DataTests(unittest.TestCase):
         epoch = int((spool / "current" / "batch").read_text().split("|")[0])
         changes = dict(ProbeStream(profile, spool).read(epoch + 60))
         self.assertEqual(changes[epoch][4], 2.14)
-        self.assertEqual(changes[epoch + 11][13], 0)
+        self.assertGreater(changes[epoch + 11][13], 0)
+        self.assertIn(" ns:", (spool / "current" / "openwrt").read_text())
+        observed = [row[13] for row in changes.values() if 13 in row]
+        self.assertEqual(len(observed), 6)
+        self.assertAlmostEqual(status["sample"]["dns"]["openwrt"]["elapsed_ms"],
+                               sum(observed) / len(observed), delta=0.0051)
 
     def test_collector_intervals_and_fast_startup(self):
         clock, script, compute = self.stub_collector(native.DEFAULTS)

@@ -22,8 +22,14 @@ IPV6 = {"Latency": (22, 23, 36), "Jitter": (24, 25, 37), "Loss": (26, 27, 38), "
 LOSS = COLUMNS["Loss"] + IPV6["Loss"]
 FIELDS = tuple(range(4, 31)) + (36, 37, 38)
 LIMITS = {1: 3600, 30: 2880, 180: 3360, 900: 2880}
-HEADER = struct.Struct("<16sI32s")
-SLOT = struct.Struct("<I30f20H")
+HEADER = struct.Struct("<16sI32s4s")
+RING_FORMAT = b"NDP2"
+# Only one- and thirty-second buckets enter the ring. Their counts fit in
+# a byte, leaving room for four scoped rates within the existing RAM budget.
+SLOT = struct.Struct("<I30f20B4f")
+SCOPES = ("LAN", "Both")
+SCOPED_UPDATE = 52
+SCOPED_POINTS = (42, 43, 44, 45)
 NAN = float("nan")
 
 
@@ -78,9 +84,49 @@ def utilization(previous, proc=Path("/proc")):
     return ticks, {20: cpu, 21: tracking}
 
 
+
+def traffic_rates(profile, totals, splits, aggregate):
+    """Return LAN and Both download/upload from contemporaneous measurements."""
+    def reading(values, name, direction):
+        pair = values.get(name)
+        value = pair[direction] if isinstance(pair, (list, tuple)) and len(pair) > direction else None
+        return value if type(value) in (int, float) and 0 <= value <= 2**64 - 1 else None
+
+    wan = profile["wan_interface"]
+    monitored = profile.get("monitored_interfaces", ())
+    # Only a validated topology can rule out counting the same LAN frame
+    # on both a bridge and its member, or on VLAN and physical interfaces.
+    allowed = set(monitored) - {wan, "lo"}
+    if (not isinstance(aggregate, list) or not all(isinstance(p, str) and p in allowed for p in aggregate)
+            or len(aggregate) != len(set(aggregate))):
+        return (None,) * 4
+    local = aggregate
+
+    def residual(direction):
+        value = 0
+        for name in local:
+            total = reading(totals, name, direction)
+            split = reading(splits, name, direction)
+            if total == 0:
+                continue
+            if total is None or split is None or split > total:
+                return None
+            value += total - split
+        return value
+
+    lan = [residual(direction) for direction in (1, 0)]
+    both = [
+        local_rate + wan_rate if local_rate is not None and wan_rate is not None else None
+        for direction, local_rate in enumerate(lan)
+        for wan_rate in (reading(totals, wan, direction),)
+    ]
+    return (*lan, *both)
+
+
 def grouped(points, start, step, prefix=None):
     """Average only measured values. Keep exact sent/reply counts for Loss."""
     sums, counts = [0.0] * 39, [0] * 39
+    scoped_sums, scoped_counts = [0.0] * 4, [0] * 4
     checks = [0] * 8  # attempts / all failed, for WAN4, WAN6, DNS A and DNS AAAA
     since = start
     if prefix and start <= prefix[0] < start + step:
@@ -89,6 +135,8 @@ def grouped(points, start, step, prefix=None):
         # and traffic readings there represent one minute per observation.
         through, bucket = prefix
         since = through + 1
+        scoped_sums = bucket.traffic_sums.copy()
+        scoped_counts = bucket.traffic_weights.copy()
         a = bucket.attempts
         checks = [a[7], a[0], a[4], a[2], a[6], a[1], a[5], a[3]]
         for index, column in enumerate(FIELDS):
@@ -110,6 +158,10 @@ def grouped(points, start, step, prefix=None):
         for i, value in row.items():
             if step > 1 and value == -1 and i in (13, 14, 15, 28, 29, 30):
                 continue
+            if i in SCOPED_POINTS and value is not None:
+                slot = i - SCOPED_POINTS[0]
+                scoped_sums[slot] += value
+                scoped_counts[slot] += 1
             if i in FIELDS and value is not None and math.isfinite(value):
                 sums[i] += value
                 counts[i] += 1
@@ -118,8 +170,9 @@ def grouped(points, start, step, prefix=None):
     for i in LOSS:
         packets.extend((counts[i], counts[i] - round(sums[i] / 100)))
     row = [start, *rates, *packets, *checks]
-    if step >= 180:
-        row.append(since - 1 if since > start else 0)
+    row.append(since - 1 if since > start else 0)
+    row.append([total / count if count else None
+                for total, count in zip(scoped_sums, scoped_counts)])
     return row
 
 
@@ -176,6 +229,10 @@ class Feed:
             self.cpu_due = self.temp_due = 0
         wan = snapshot["ports"].get(self.profile["wan_interface"], {})
         values = dict(zip((16, 17), wan.get("rates", [])))
+        rates = {name: port.get("rates", []) for name, port in snapshot["ports"].items()}
+        values.update(zip(SCOPED_POINTS, traffic_rates(
+            self.profile, rates, {name: value[2:] for name, value in rates.items()},
+            snapshot.get("accounting", {}).get("aggregate"))))
         if now >= self.cpu_due:
             self.ticks, load = utilization(self.ticks)
             values.update(load)
@@ -223,13 +280,14 @@ class Feed:
             raise OSError("Insufficient space for performance history.")
         gen = bytes.fromhex(self.generation)
         with ring(True) as fd:
-            if os.pread(fd, 16, 0) != gen:
+            header = os.pread(fd, HEADER.size, 0)
+            if len(header) != HEADER.size or header[:16] != gen or header[-4:] != RING_FORMAT:
                 os.ftruncate(fd, 0)
             for step in (1, 30):
                 for row in batch[step]:
-                    record = SLOT.pack(*(v if v is not None else NAN for v in row))
+                    record = SLOT.pack(*(v if v is not None else NAN for v in (*row[:51], *row[SCOPED_UPDATE])))
                     put(fd, position(step, row[0]), record)
-            put(fd, 0, HEADER.pack(gen, now, self.digest))
+            put(fd, 0, HEADER.pack(gen, now, self.digest, RING_FORMAT))
 
 
 def buffered(profile, step):
@@ -237,7 +295,9 @@ def buffered(profile, step):
         header = os.pread(fd, HEADER.size, 0)
         if len(header) != HEADER.size:
             raise ValueError("Missing live history.")
-        gen, at, digest = HEADER.unpack(header)
+        gen, at, digest, version = HEADER.unpack(header)
+        if version != RING_FORMAT:
+            raise ValueError("Waiting for the current live history.")
         if digest.hex() != native.fingerprint(profile):
             raise ValueError("Waiting for the current profile.")
         first = HEADER.size if step == 1 else HEADER.size + SLOT.size * LIMITS[1]
@@ -249,7 +309,9 @@ def buffered(profile, step):
 
 def series(metric, family, stride, since):
     """One metric per request. Return a dense, bounded payload under rpcd limits."""
-    if (metric not in COLUMNS or family not in ("4", "6") or stride not in ("1", "30", "180", "900")
+    scoped = metric == "Traffic" and family in SCOPES
+    if (metric not in COLUMNS or (family not in ("4", "6") and not scoped)
+            or stride not in ("1", "30", "180", "900")
             or not since.isascii() or not since.isdigit() or len(since) > 10):
         raise ValueError("Invalid performance request.")
     step = int(stride)
@@ -290,7 +352,12 @@ def series(metric, family, stride, since):
                 checks, failed = (row[33], row[31]) if pair else (row[39], row[2])
             packed = (*pairs, checks, failed)
         else:
-            values = [row[i] if row[i] is not None else NAN for i in indices]
+            if scoped:
+                offset = 2 * SCOPES.index(family)
+                scoped_values = row[51:] if recent else row[42] if len(row) > 42 else [None] * 4
+                values = [v if v is not None else NAN for v in scoped_values[offset:offset+2]]
+            else:
+                values = [row[i] if row[i] is not None else NAN for i in indices]
             count = int(any(math.isfinite(v) for v in values))
             checks = failed = 0
             if recent and metric in ("Latency", "Jitter", "DNS"):
@@ -298,7 +365,7 @@ def series(metric, family, stride, since):
                 checks, failed = row[offset:offset+2]
                 if metric == "DNS" and checks:
                     count = 1
-            if not recent:
+            if not recent and not scoped:
                 index = {"Latency": 0, "Jitter": 1, "DNS": 3, "Traffic": 8,
                          "Temperature": 9, "Utilization": 10}[metric]
                 count = row[41][index + (4 if pair and index < 4 else 0)]

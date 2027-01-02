@@ -1,5 +1,5 @@
 // Rates are always in router RX/TX order until the final presentation step.
-const scopes=['LAN','WAN','Both'];
+const scopes=['WAN','LAN','Both'];
 let trafficScope='Both';
 
 function scopedRate(values,index) {
@@ -8,6 +8,26 @@ function scopedRate(values,index) {
  if(trafficScope==='Both')return total;
  if(!Number.isFinite(wan)||wan<0||wan>total)return null;
  return trafficScope==='WAN'?wan:total-wan;
+}
+
+// Minute samples store exact interface bytes with the attributed WAN share.
+// Historical unsplit WAN readings are still valid for the original WAN port.
+function scopedMinuteRate(sample,name,index) {
+ const key=index===0?'rx_mbps':'tx_mbps';
+ const total=sample?.ports?.[name]?.[key];
+ if(trafficScope==='Both')return Number.isFinite(total)?total:null;
+ if(name===(sample?.wan_interface||cfg?.wan_interface)){
+  if(!Number.isFinite(total))return null;
+  return trafficScope==='WAN'?total:0;
+ }
+ const usage=sample?.traffic_usage;
+ const duration=sample?.ts-usage?.from;
+ const bytes=usage?.ports?.[name]?.[index],remote=usage?.wan?.[name]?.[index];
+ if(usage?.v!==1||!(duration>=30&&duration<=150)||typeof bytes!=='string'||
+    typeof remote!=='string'||!/^\d{1,20}$/.test(bytes)||!/^\d{1,20}$/.test(remote))return null;
+ const all=BigInt(bytes),wan=BigInt(remote);
+ if(wan>all)return null;
+ return Number(trafficScope==='WAN'?wan:all-wan)*8/(duration*1e6);
 }
 
 function snapshotRates(snapshot) {

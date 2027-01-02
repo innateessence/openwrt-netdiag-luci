@@ -98,7 +98,14 @@ def _dns_result(raw, answer, ipv6):
         if not rc.isdigit():
             return None
         start = _uptime(a)
-        elapsed = _uptime(b) - start
+        if b.startswith(b"ns:"):
+            raw_ns = b[3:]
+            if not raw_ns.isdigit() or len(raw_ns) > 15 or not int(raw_ns):
+                return None
+            elapsed = int(raw_ns) / 1_000_000
+        else:
+            # A batch already in progress may still use uptime endpoints.
+            elapsed = (_uptime(b) - start) * 10
     except ValueError:
         return None
     if elapsed < 0:
@@ -115,11 +122,19 @@ def _dns_result(raw, answer, ipv6):
     if ipv6 and not found and (empty or rc == b"0"):
         return start, None, None
     ok = rc == b"0" and found
-    return start, elapsed * 10 if ok else None, ok
+    return start, elapsed if ok else None, ok
 
 
 class _Batch:
-    def __init__(self, epoch, start):
+    def __init__(self, epoch, start, predecessor=None):
+        # The shell timestamps batches with whole wall seconds. A wakeup just
+        # before or after a second boundary must not drop or repeat a slot.
+        # Compare with the original monotonic schedule to bound total drift.
+        self.scheduled = start
+        if (predecessor is not None and abs(epoch - predecessor.epoch - 60) <= 1
+                and abs(start - predecessor.scheduled - 6000) < 50):
+            epoch = predecessor.epoch + 60
+            self.scheduled = predecessor.scheduled + 6000
         self.epoch = epoch
         self.start = start
         self.files = {}
@@ -129,7 +144,7 @@ class _Batch:
     def time_at(self, uptime):
         return self.epoch + (uptime - self.start) // 100
 
-    def ping(self, fd, names, target, step, now, output):
+    def ping(self, fd, names, target, step, now, output, predecessor=None):
         if target not in names:
             return
         raw = _read(fd, target, 16384, self.files)
@@ -143,8 +158,22 @@ class _Batch:
                 return
             epoch = self.time_at(anchor)
             replies, summary = _ping_result(raw, 60 // step)
-            self.pings[target] = previous = raw, epoch, replies, summary
-        _, epoch, replies, summary = previous
+            boundary = previous[5] if previous is not None and anchor == previous[2] else None
+            previous = raw, epoch, anchor, replies, summary, boundary
+        _, epoch, anchor, replies, summary, boundary = previous
+        if predecessor is not None:
+            # Use adjacent scheduled replies only when both wall-clock slots and
+            # the monotonic schedule agree. A reply before a missed final slot
+            # cannot establish continuity across the rotation.
+            boundary = None
+            before = predecessor.pings.get(target)
+            if (before is not None and self.epoch - predecessor.epoch == 60
+                    and abs(self.start - predecessor.start - 6000) < 100
+                    and epoch - before[1] == 60 and abs(anchor - before[2] - 6000) < 100):
+                boundary = before[3].get(60 // step - 1)
+        # Once a batch rotates to "previous", its predecessor drops out of the
+        # spool. Preserve any real boundary reply already observed.
+        self.pings[target] = raw, epoch, anchor, replies, summary, boundary
         latency, jitter, loss = PING[target]
         last = None
         for seq, rtt in sorted(replies.items()):
@@ -153,7 +182,8 @@ class _Batch:
                 break
             row = output.setdefault(ts, {})
             row[latency] = rtt
-            row[jitter] = None if last is None else round(abs(rtt - last), 3)
+            baseline = boundary if seq == 0 else last
+            row[jitter] = None if baseline is None else round(abs(rtt - baseline), 3)
             row[loss] = 0
             last = rtt
         sent = summary[0] if summary is not None else max(replies, default=-1) + 1
@@ -181,7 +211,12 @@ class _Batch:
                             continue
                         self.lookups[name] = result
                     start, elapsed, ok = self.lookups[name]
-                    ts = self.time_at(start)
+                    # Whole-second sleep may wake a fraction early. Preserve
+                    # the scheduled slot for on-time results, including all
+                    # domains in the same round. Never manufacture a result.
+                    slot = index * step
+                    drift = start - self.start - slot * 100
+                    ts = self.epoch + slot if -50 <= drift < 100 else self.time_at(start)
                     if not self.epoch <= ts < self.epoch + 60 or ts > now:
                         continue
                     # Keep confirmed failures separate from missing or NODATA
@@ -213,7 +248,7 @@ class ProbeStream:
         self.batches = {}
         self.emitted = {}
 
-    def _read_batch(self, root, name, now, output):
+    def _read_batch(self, root, name, now, output, predecessor=None):
         try:
             fd = _open_dir(name, root)
         except OSError:
@@ -228,11 +263,14 @@ class ProbeStream:
             epoch, start = map(int, fields[:2])
             if not now - (MAX_AGE + 60) <= epoch <= now:
                 return
-            batch = self.batches.setdefault((epoch, start), _Batch(epoch, start))
+            batch = self.batches.get((epoch, start))
+            if batch is None:
+                batch = self.batches[epoch, start] = _Batch(epoch, start, predecessor)
             names = set(os.listdir(fd))
             for target in self.targets:
-                batch.ping(fd, names, target, self.ping_step, now, output)
+                batch.ping(fd, names, target, self.ping_step, now, output, predecessor)
             batch.dns(fd, names, self.dns_step, now, output)
+            return batch
         except (OSError, ValueError):
             return
         finally:
@@ -250,8 +288,8 @@ class ProbeStream:
             return []
         output = {}
         try:
-            self._read_batch(root, "previous", now, output)
-            self._read_batch(root, "current", now, output)
+            previous = self._read_batch(root, "previous", now, output)
+            self._read_batch(root, "current", now, output, previous)
         finally:
             os.close(root)
         changes = []

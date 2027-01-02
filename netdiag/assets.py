@@ -105,6 +105,7 @@ def collector_sources(config, *, history_dir="/root/netdiag/history/",
                       history_days=history_days, disk_alert=disk_alert, native=native)
     return {
         "collect.sh": render(read_resource("collector/collect.sh")),
+        "lookup.uc": read_resource("collector/lookup.uc"),
         "compute.uc": render(read_resource("collector/compute.uc")),
         "rollup.uc": render(read_resource("charts/rollup.uc")),
     }

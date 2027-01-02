@@ -16,7 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from package.build import stage
-from netdiag.live import LIMITS, grouped
+from netdiag.live import LIMITS, SCOPED_POINTS, grouped, traffic_rates
 from netdiag.windows import LiveWindows
 from netdiag import alert_rules
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
@@ -94,7 +94,10 @@ def interface_fixtures():
 
 def performance_fixtures(traffic):
     fields = dict(zip((16, 17), traffic['ports']['eth0']['rates']))
-    feed = dict(at=now, generation=traffic['generation'], profile=PROFILE, buffered=True,
+    rates = {name: port['rates'] for name, port in traffic['ports'].items()}
+    fields.update(zip(SCOPED_POINTS, traffic_rates(PROFILE, rates, {key:v[2:] for key,v in rates.items()},
+                                                   ['eth1', 'eth2', 'eth3'])))
+    feed = dict(at=now, started=now-86400, generation=traffic['generation'], profile=PROFILE, buffered=True,
                 changes=['1'] * 5, updates={
                     str(step): [grouped({now: fields}, now // step * step, step)] for step in LIMITS
                 })
@@ -103,17 +106,21 @@ def performance_fixtures(traffic):
     for step, slots in LIMITS.items():
         end = now // step * step
         start = end - (slots - 1) * step
-        data = bytearray()
+        by_scope = {key:bytearray() for key in ('4', 'LAN', 'Both')}
         rng = random.Random(step)
         for tick in range(start, end + 1, step):
             elapsed = (tick - now) / 60
             baseline = 22 + 7 * math.sin(elapsed / 31) + 3 * rng.random()
             burst = max(0, math.sin(elapsed / 63))**9 * (64 + 52 * rng.random())
             upload = 4 + 4 * rng.random() + max(0, math.sin(elapsed / 43))**15 * 24
-            data.extend(record.pack(baseline + burst, upload, 1, 0, 0))
-        series[str(step)] = dict(portion='Traffic', family='4', step=step, at=now, start=start,
-                                 generation=traffic['generation'] if step < 180 else None,
-                                 profile=PROFILE, data=base64.b64encode(data).decode('ascii'))
+            local = max(0, math.cos(elapsed / 29))**9 * (144 + 49 * rng.random())
+            by_scope['4'].extend(record.pack(baseline + burst, upload, 1, 0, 0))
+            by_scope['LAN'].extend(record.pack(local + 11, local + 8, 1, 0, 0))
+            by_scope['Both'].extend(record.pack(local + 11 + baseline + burst, local + 8 + upload, 1, 0, 0))
+        for family, data in by_scope.items():
+            series[f'{family}/{step}'] = dict(portion='Traffic', family=family, step=step, at=now, start=start,
+                                              generation=traffic['generation'] if step < 180 else None,
+                                              profile=PROFILE, data=base64.b64encode(data).decode('ascii'))
     return feed, series
 
 
@@ -240,6 +247,21 @@ def main():
                     for width in (320, 390, 768, 1280):
                         page.set_viewport_size({'width': width, 'height': 1000})
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                    units = page.get_by_label('Traffic unit', exact=True)
+                    units.select_option('MB/s')
+                    scope = page.get_by_role('group', name='Traffic scope')
+                    for value, series in [('LAN', 'LAN'), ('Both', 'Total'), ('WAN', 'WAN')]:
+                        scope.get_by_role('button', name=value, exact=True).click()
+                        expect(page.get_by_role('button', name=series + ' download', exact=True)).to_be_visible()
+                        label = 'Both (WAN + LAN)' if value == 'Both' else value
+                        expect(page.locator('.usage-day-result')).to_contain_text(label + ' daily usage')
+                        expect(page.get_by_text('Daily usage CSV', exact=True)).to_be_visible()
+                        expect(page.locator('.plot:not(.comparison):not(.port-plot) .axis-rate').last).to_contain_text('MB/s')
+                        expect(restore).to_be_visible()
+                        for width in (320, 390, 768, 1280):
+                            page.set_viewport_size({'width': width, 'height': 1000})
+                            page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                    units.select_option('Auto')
                     page.get_by_role('button', name='Pan earlier', exact=True).click()
                     restore.click()
                     expect(restore).to_be_hidden()

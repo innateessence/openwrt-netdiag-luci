@@ -49,6 +49,14 @@ async ({tab, uplink, speedtest, editing}) => {
 
   check(![...document.querySelectorAll('#nd [hidden]')].some(el => el.getClientRects().length),
         'A hidden dashboard section is visible');
+  const rates = [...document.querySelectorAll('#nd .plot:not(.comparison):not(.port-plot) text.axis-rate')];
+  if (rates.length) {
+    const chart = box(rates[0].ownerSVGElement);
+    check(rates.length === 5 && /^0 [bB]\/s$/.test(rates[0].textContent), 'Traffic baseline or tick count');
+    check(rates.every(t => box(t).left >= chart.left - 1 && box(t).right <= chart.right + 1 &&
+          /[bB]\/s$/.test(t.textContent)), 'Traffic label clipped or missing units');
+    check(rates.slice(1).every((t,i) => box(t).bottom <= box(rates[i]).top), 'Overlapping traffic ticks');
+  }
   if (document.querySelector('.usage-panel[open]')) {
     const usage = one('.usage-body');
     check(!/null|undefined/.test(usage.innerText), 'Unexpected placeholder in usage report');

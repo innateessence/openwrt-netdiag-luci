@@ -11,10 +11,10 @@ function byteSize(bytes){
 }
 function chartStats(h,mode,ipv6,hidden){
  const [unit,start,...labels]=chartSpec(mode,ipv6);
- const raw=h.step===1&&!h.rows.some(r=>r.resolution>1);
+ const raw=h.step===1&&!h.rows.some(r=>(r.metricResolutions?.[mode]||r.resolution)>1);
  const traffic=mode==='Traffic';
  const loss=mode==='Loss';
- const format=x=>!Number.isFinite(x)?'—':traffic?speedLabel(x):val(x,2,' '+unit);
+ const format=x=>!Number.isFinite(x)?'—':traffic?speedLabel(x):mode==='DNS'?dnsTime(x):val(x,2,' '+unit);
  const columns=loss?['Target','Sent','Received','Lost','Loss','Longest run']:
   ['Series','Latest','Min','Average','Max'];
  if(!loss&&mode!=='Temperature')columns.push('P95','P99');
@@ -57,7 +57,7 @@ function chartStats(h,mode,ipv6,hidden){
  const detail=table(columns,entries,'stats-table');
  const caption=raw?(loss?'Longest run counts consecutive missed pings. Gaps end a run.':
   traffic?'Volume estimates include measured seconds only.':
-  mode==='DNS'?'Failures exclude lookups with no AAAA record.':'Statistics use individual readings.'):
+  mode==='DNS'&&ipv6?'Failures exclude lookups with no AAAA record.':'Statistics use individual readings.'):
   loss?'Totals use recorded packet counts. Runs require individual pings.':
   'Summary of plotted values. Saved averages cannot recover individual readings.';
  return div('stats-body',detail,cap(caption));

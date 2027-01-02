@@ -14,13 +14,15 @@ from .archives import DAY, EPOCH, _lines, _open
 from .config import INTERFACE_NAME
 from .retention import _timestamp
 
-MAX_SUMMARY = 32 * 1024
+MAX_SUMMARY = 64 * 1024
 MAX_SPAN = 32 * DAY
 MAX_TIMESTAMP = 2**32 - 1
 MAX_BYTES = 2**64 - 1
 MAX_SCAN_BYTES = 192 * 1024 * 1024
 MAX_SCAN_SECONDS = 10
 DECIMAL = re.compile(r"[0-9]{1,20}")
+SCOPES = ("Both", "WAN", "LAN")
+SUMMARY_VERSION = 2
 
 
 def epoch(value):
@@ -89,6 +91,19 @@ def readings(ports, names):
                     yield name, direction, number
 
 
+def split_readings(row, ports, names):
+    """Yield total and WAN bytes, leaving unavailable splits as None."""
+    wan = row["traffic_usage"].get("wan")
+    historical_wan = row.get("wan_interface")
+    for name, direction, total in readings(ports, names):
+        if name == historical_wan:
+            yield name, direction, total, total
+            continue
+        parts = wan.get(name) if isinstance(wan, dict) else None
+        measured = byte_count(parts[direction]) if isinstance(parts, list) and len(parts) == 2 else None
+        yield name, direction, total, measured if measured is not None and measured <= total else None
+
+
 def cache_file(day):
     # One bounded ring in /tmp, including the previous calendar month.
     return native.RUNTIME / f"usage-{day % 64}.json"
@@ -122,19 +137,26 @@ class UsageDay:
             return
         midnight = self.day * DAY
         if not self.parts or self.parts[-1][0] < midnight:
-            self.parts.append([since, until, {}])
+            self.parts.append([since, until, {scope: {} for scope in SCOPES}, set()])
         part = self.parts[-1]
         part[1] = until
-        for name, direction, number in readings(ports, self.names):
-            values = part[2].setdefault(name, [[0, 0], [0, 0]])[direction]
-            values[0] += number
-            values[1] += until - since
+        for name, direction, total, wan in split_readings(row, ports, self.names):
+            scope_values = [("Both", total)]
+            if wan is None:
+                part[3].add(name)
+            else:
+                scope_values.extend((("WAN", wan), ("LAN", total - wan)))
+            for scope, number in scope_values:
+                values = part[2][scope].setdefault(name, [[0, 0], [0, 0]])[direction]
+                values[0] += number
+                values[1] += until - since
 
     def save(self, info):
         if self.invalid or not self.names:
             return
-        payload = json.dumps([self.day, archives._stamp(info), sorted(self.names), self.legacy,
-                              self.parts], separators=(",", ":"))
+        parts = [[since, until, scoped, sorted(missing)] for since, until, scoped, missing in self.parts]
+        payload = json.dumps([SUMMARY_VERSION, self.day, archives._stamp(info), sorted(self.names),
+                              self.legacy, parts], separators=(",", ":"))
         if len(payload) > MAX_SUMMARY:
             return
         try:
@@ -155,10 +177,11 @@ def read_summary(day, info, names, start, end):
             digest, payload = reader.read(MAX_SUMMARY + 65).split(b"\n", 1)
         if hashlib.sha256(payload).hexdigest().encode() != digest:
             return None
-        stamp_day, stamp, interfaces, legacy, parts = json.loads(payload)
-        if stamp_day != day or stamp != archives._stamp(info) or not names.issubset(interfaces):
+        version, stamp_day, stamp, interfaces, legacy, parts = json.loads(payload)
+        if (version != SUMMARY_VERSION or stamp_day != day or stamp != archives._stamp(info)
+                or not names.issubset(interfaces)):
             return None
-        if any(since < start or until > end for since, until, _ in parts):
+        if any(since < start or until > end for since, until, _, _ in parts):
             return None
         return legacy, parts
     except (TypeError, OSError, ValueError, RecursionError):
@@ -175,10 +198,10 @@ def history_directory(path):
     return True
 
 
-def summarize(history, names, start, end, *, breakdown=False):
+def summarize(history, names, start, end, *, breakdown=False, scope="Both"):
     totals = {name: [CounterTotal(), CounterTotal()] for name in names}
     days = {}
-    legacy = limited = False
+    legacy = limited = split_limited = False
     outstanding = MAX_SCAN_BYTES
     deadline = time.monotonic() + MAX_SCAN_SECONDS
 
@@ -207,10 +230,12 @@ def summarize(history, names, start, end, *, breakdown=False):
                 # A correction spanning UTC dates can make an older day's
                 # final interval intersect a newer day's first one. Replay
                 # individual intervals there instead of skipping a whole day.
-                if summary is not None and all(stop <= before for _, stop, _ in summary[1]):
+                if summary is not None and all(stop <= before for _, stop, _, _ in summary[1]):
                     old, parts = summary
                     legacy |= old
-                    for since, until, ports in parts:
+                    for since, until, scoped, missing in parts:
+                        split_limited |= scope != "Both" and not wanted.isdisjoint(missing)
+                        ports = scoped[scope]
                         before = min(before, since)
                         for name in wanted & ports.keys():
                             for direction, (number, seconds) in enumerate(ports[name]):
@@ -249,13 +274,22 @@ def summarize(history, names, start, end, *, breakdown=False):
                         continue
                     since, ports = item
                     before = min(before, since)
-                    for name, direction, number in readings(ports, wanted):
-                        count(name, direction, number, since, until, until - since)
+                    if scope == "Both":
+                        for name, direction, total in readings(ports, wanted):
+                            count(name, direction, total, since, until, until - since)
+                    else:
+                        for name, direction, total, wan in split_readings(row, ports, wanted):
+                            if wan is None:
+                                split_limited = True
+                            else:
+                                number = wan if scope == "WAN" else total - wan
+                                count(name, direction, number, since, until, until - since)
                 else:
                     if build is not None and day * DAY >= start and (day + 1) * DAY <= end:
                         build.save(info)
     result = {
-        "start": start, "end": end, "legacy": legacy, "limited": limited,
+        "start": start, "end": end, "scope": scope, "legacy": legacy, "limited": limited,
+        "split_limited": split_limited,
         "ports": [[name, *(value.result() for value in pair)] for name, pair in totals.items()],
     }
     if breakdown:
@@ -267,7 +301,14 @@ def summarize(history, names, start, end, *, breakdown=False):
     return result
 
 
-def usage(from_text, to_text, port=None):
+def usage(from_text, to_text, port=None, scoped_port=None):
+    scope = "Both"
+    if port is not None and port.startswith("@"):
+        scope, port = port[1:], scoped_port
+        if scope not in SCOPES:
+            raise ValueError("Choose WAN, LAN or Both traffic.")
+    elif scoped_port is not None:
+        raise ValueError("Choose a traffic scope before the interface.")
     start, end = epoch(from_text), epoch(to_text)
     if not 0 < end - start <= MAX_SPAN:
         raise ValueError("Choose a usage range of up to 32 days.")
@@ -280,4 +321,4 @@ def usage(from_text, to_text, port=None):
             raise ValueError("This interface is not monitored.")
         names = [port]
     with native.locked("usage.lock", timeout=1):
-        return summarize(native.history_path(profile), names, start, end, breakdown=port is not None)
+        return summarize(native.history_path(profile), names, start, end, breakdown=port is not None, scope=scope)

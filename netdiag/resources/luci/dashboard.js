@@ -49,10 +49,13 @@ function unitFor(mbps) {
  const prefix=amount>=1000?'G':amount>=1?'M':amount>=0.001?'K':'';
  return prefix+(bytes?'B/s':'b/s');
 }
-function chartUnit(history,start=16) {
+function chartUnit(history,start=16,hidden) {
  // A common scale keeps simultaneous download and upload lines comparable.
  let peak=0;
- for(const r of history?.rows||[])for(const v of [r[start],r[start+1]])if(Number.isFinite(v))peak=Math.max(peak,v);
+ for(const r of history?.rows||[])for(let i=0;i<2;i++){
+  const value=r[start+i];
+  if(!hidden?.has(i)&&Number.isFinite(value))peak=Math.max(peak,value);
+ }
  return unitFor(peak);
 }
 
@@ -93,6 +96,10 @@ function rateText(value,unit='') {
  // Keep small transfers visible even in GB/s.
  const digits=value>0?Math.min(13,Math.max(2,3-Math.floor(Math.log10(value)))):0;
  return val(value,digits,unit?' '+unit:'');
+}
+function rateTick(v,unit,index) {
+ if(index===0)return unit.includes('B')?'0 B/s':'0 b/s';
+ return v>0?rateText(v,unit):'';
 }
 function speedLabel(mbps) {
  return rateText(rate(mbps),unitFor(mbps));
@@ -143,6 +150,9 @@ const tag=(s,c)=>sp('tag '+c,dot(),s);
 const row=(a,b)=>div('spread',a,b);
 const val=(x,d=1,u='')=>Number.isFinite(x)?x.toLocaleString('en-US',{maximumFractionDigits:d})+u:'—';
 const ms=x=>val(x,2,' ms');
+// Historic uptime-based timings had 10 ms resolution. A zero was below
+// that resolution, not proof that the resolver answered instantaneously.
+const dnsTime=x=>x===0?'<10 ms':x>0&&x<0.01?'<0.01 ms':ms(x);
 const pct=x=>val(x,1,'%');
 const displayClock=createTimeDisplay(readTimeDisplay());
 const stamp=(ts,detail=false)=>displayClock.label(ts,{date:detail,seconds:!detail});
@@ -222,11 +232,12 @@ function liveRates(before,after) {
   const old=before.ports[name], next=after.ports[name];
   if(!old||!next)continue;
   function delta(key) {
+   if(trafficScope!=='Both'&&name!==cfg.wan_interface)return undefined;
    const first=byteCount(old[key]),last=byteCount(next[key]);
    // Only a missing baseline can fall back to a minute reading. A reset
    // invalidates this direction even if an older rate remains available.
    if(first==null||last==null)return undefined;
-   return last<first?null:Number(last-first)/125000/seconds;
+   return last<first?null:trafficScope==='LAN'?0:Number(last-first)/125000/seconds;
   }
   const rx=delta('rx_bytes'),tx=delta('tx_bytes');
   if(rx!==undefined||tx!==undefined)rates.set(name,{rx_mbps:rx,tx_mbps:tx});
@@ -311,7 +322,7 @@ function reachability(s,stats,ipv6) {
  const dns=stats.domains.map(({name,record,total,passed})=>{
   const unavailable=record?.nodata?'No AAAA record':'Unavailable';
   return [sp('rowx',dot(!total?'var(--muted)':passed<total?'var(--amber)':'var(--green)'),name),
-   total?fraction(passed,total):unavailable,passed?ms(record?.elapsed_ms):'—',
+   total?fraction(passed,total):unavailable,passed?dnsTime(record?.elapsed_ms):'—',
    sp(!total?'faded':passed<total?'bad':'good',total?percentageNumber(100*passed/total)+'%':'—')];
  });
  const route='IPv4 route '+(s.route4?'present':'missing')+'  /  IPv6 route '+(s.route6?'present':'missing');
@@ -409,6 +420,10 @@ function events(r,inspect) {
   ...(log.length?rows:[div('event faded','No incidents recorded.')]));
 }
 function chartSpec(mode,ipv6) {
+ if(native&&mode==='Traffic'&&trafficScope!=='WAN'){
+  const name=trafficScope==='LAN'?'LAN':'Total';
+  return ['Mb/s',16,name+' download',name+' upload'];
+ }
  const spec=ipv6&&ipv6Charts[mode]||charts[mode];
  if(ipv6&&cfg?.access_point_ipv6&&['Latency','Jitter','Loss'].includes(mode))return [...spec,'AP'];
  return !cfg?.access_point_ipv4&&spec[4]==='AP'?spec.slice(0,4):spec;
@@ -491,7 +506,7 @@ function clearChartInput(node) {
 function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricName,ipv6),interaction) {
  const [defaultUnit,start,...labels]=spec;
  const palette=seriesColors(metricName);
- const traffic=defaultUnit==='Mb/s', unit=traffic?chartUnit(h,start):defaultUnit;
+ const traffic=defaultUnit==='Mb/s', unit=traffic?chartUnit(h,start,hidden):defaultUnit;
  const family=ipv6Charts[metricName]?(ipv6?' IPv6':' IPv4'):'';
  // New AP6 columns are appended to keep existing IPv6 offsets unchanged.
  const indices=labels.map((_,i)=>chartColumn(metricName,start,ipv6,i));
@@ -517,7 +532,9 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
   v>0&&v<0.001?Number(v.toPrecision(3)).toExponential():val(v,v>=1?2:v>=0.1?3:5);
  const ticks=Array.from({length:5},(_,i)=>{
    const v=i/4*scale;
-   return svg('text',{y:y(v)+4,'text-anchor':'end'},label(v));
+   const tick={y:y(v)+4,'text-anchor':'end'};
+   if(traffic)tick.class='axis-rate';
+   return svg('text',tick,traffic?rateTick(maximum*i/4,unit,i):label(v));
  });
  g.append(...ticks);
  node.append(g);
@@ -539,7 +556,12 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
   const ts=h.start+k*h.step;
   const text=days<=1?displayClock.label(ts,{seconds:h.step===1}):showHour?displayClock.label(ts,{date:true}):
    new Date(ts*1000).toLocaleDateString('en-US',{month:'short',day:'numeric'});
-  g.append(svg('text',{x:x(k),y:H-6,'text-anchor':nt===1?'middle':i===0?'start':i===nt-1?'end':'middle'},text));
+  const tick=svg('text',{x:x(k),y:H-6,'text-anchor':nt===1?'middle':i===0?'start':i===nt-1?'end':'middle'},text);
+  g.append(tick);
+  if(i===0&&nt===2&&available<200){
+   const room=2*Math.ceil(tick.getComputedTextLength?.()||0)+12;
+   tick.setAttribute('x',Math.max(1,Math.min(left,right-room)));
+  }
  }
  const axes={x,at:t=>(t-h.start)/h.step,top,bottom,left,right,width:W};
  if(interaction)drawAnnotations(node,g,annotations,axes,interaction,focusedMarker);
@@ -549,7 +571,8 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    for(const r of rows) {
     const k=at(r[0]),v=value(r,i);
     if(!Number.isFinite(v))continue;
-    const width=r.resolution?r.resolution/h.step:h.step===1?metricCadence(metricName):1;
+    const resolution=r.metricResolutions?.[metricName]||r.resolution;
+    const width=resolution?resolution/h.step:h.step===1?metricCadence(metricName):1;
     const connected=last!=null&&k-last<=Math.max(width,lastWidth);
     if(!connected&&only)g.append(point(...only));
     only=connected?null:[k,v];
@@ -562,22 +585,25 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const mark=svg('g',{}), tip=div('tip');tip.hidden=true;
  if(interaction)tip.setAttribute('role','status');
  g.append(mark);node.append(tip);
- if(!vals.length)node.append(div('empty chart-empty-caption','No measurements in this window.'));
+ if(!vals.length)node.append(div('empty chart-empty-caption',traffic&&native&&trafficScope!=='WAN'?
+  'No local split recorded for this range. Select WAN for internet history.':'No measurements in this window.'));
+ else if(traffic&&!maximum)g.append(svg('text',{x:(left+right)/2,y:(top+bottom)/2,'text-anchor':'middle'},'No traffic'));
  let pos=count-1;
  const hide=()=>{tip.hidden=true;mark.replaceChildren();};
  function show(i) {
    pos=Math.max(0,Math.min(count-1,i)); const xx=x(pos),r=timed.get(pos);
    mark.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)','stroke-dasharray':'3 3'}));
    const when=r?.[0]??h.start+pos*h.step;
+   const resolution=r?.metricResolutions?.[metricName]||r?.resolution;
    tip.replaceChildren(cap((h.step<60?stamp(when):stamp(when,true))+
-     (r?.resolution?' · '+durationText(r.resolution)+' saved':'')+
+     (resolution?' · '+durationText(resolution)+' saved':'')+
      (interaction?.state.pinned?' · Pinned':'')));
    const samples=r?sampleCount(r,metricName,ipv6):0;
    if(!samples)tip.append('No sample');
    else for(const i of all) {
      const v=value(r,i);
      if(Number.isFinite(v))mark.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:palette[i]}));
-     const text=traffic?speedLabel(r[start+i]):loss&&Number.isFinite(v)?percentageNumber(v)+' %':val(v,2,' '+unit);
+     const text=traffic?speedLabel(r[start+i]):metricName==='DNS'?dnsTime(v):loss&&Number.isFinite(v)?percentageNumber(v)+' %':val(v,2,' '+unit);
      tip.append(row(sp('rowx',dot(palette[i]),labels[i]),el('strong','',text)));
    }
    if(samples)tip.append(cap(sampleLabel(samples,sampleColumns[metricName]!=null&&!Array.isArray(r[41]))));
@@ -773,7 +799,7 @@ return view.extend({
   let configuration=initialConfig,profileKey='',service=null;
   let hidden=new Set(), lastKey='', chartError=false;
   let previousCounters=null, live=null, portPanel=null;
-  trafficScope=native?preference('trafficScope',scopes,'Both'):'Both';
+  trafficScope=native?preference('trafficScope',scopes,'WAN'):'Both';
   const ports=inspector(port=>portPanel?.markPort(port));
   const sortState=readPortPreferences();
   const performance=performanceFeed();
@@ -861,24 +887,26 @@ return view.extend({
   loadTraffic.setAttribute('aria-label','Refresh interface rates');
   const scopeSelector=div('segments port-scope');
   scopeSelector.setAttribute('role','group');
-  scopeSelector.setAttribute('aria-label','Interface traffic');
+  scopeSelector.setAttribute('aria-label','Traffic scope');
   for(const scope of scopes) {
     const option=button('',scope,()=>{
       if(scope===trafficScope)return;
       trafficScope=scope;
       remember('trafficScope',scope);
       for(const b of scopeSelector.children)b.setAttribute('aria-pressed',String(b===option));
-      // Recompute both views from their own snapshots without resetting timers.
+      // Refresh each view from its own snapshot. Scope never schedules polls.
+      const tasks=[usage.scopeChanged(),rescopeChart()];
       live=live?snapshotRates(previousCounters):null;
       if(live)live.paused=portInterval==='0';
       portPanel?.updateRates(service?.state==='running'?live:null);
       ports.paint();
-      if(!live)return refreshTraffic(true);
+      if(!live&&portInterval!=='0')tasks.push(refreshTraffic(true));
+      return Promise.all(tasks);
     },scope===trafficScope);
     option.title={LAN:'Local traffic',WAN:'Internet traffic',Both:'Local and internet traffic'}[scope];
     scopeSelector.append(option);
   }
-  const portControl=native?div('rowx port-controls',scopeSelector,div('split-refresh',loadTraffic,selectTraffic)):null;
+  const portControl=native?div('rowx port-controls',div('split-refresh',loadTraffic,selectTraffic)):null;
   const refresh=button('live-toggle',[dot(),'Waiting'],async()=>{
     paused=!paused;
     liveEpoch++;renderID++;requestID++;windowRequest++;
@@ -894,7 +922,7 @@ return view.extend({
   const interfaceDetails=div(''),routerDetails=div(''),reachabilityDetails=div(''),incidentDetails=div('');
   const reliability=reliabilityPanel();
   const usage=usagePanel();
-  const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),refresh);
+  const actions=div('actionsx',div('traffic-controls',native?scopeSelector:sp('caption','Traffic'),selectUnit),refresh);
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
   const tabs=div('tabsx'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
@@ -1043,6 +1071,18 @@ return view.extend({
     chartView.use(fine);
     updateUnits();chartNote();paint();
   }
+  async function rescopeChart(){
+    if(mode!=='Traffic'&&compareMode!=='Traffic')return;
+    const id=++viewportRequest;
+    renderID++;
+    chartView.replaceSource(null);
+    history=performance.frame?null:performanceBase(savedChart);
+    controls();
+    if(performance.frame)await redrawLive(true);
+    if(id!==viewportRequest||!history||!chartView.range)return;
+    chartView.replaceSource(history);
+    return viewportChanged();
+  }
   function selectedChart(){
     resetViewport();
     if(!performance.frame){controls();return;}
@@ -1093,7 +1133,7 @@ return view.extend({
     cursors.push(draw(plot,visibleHistory,mode,hidden,ipv6,scrub,undefined,{...interaction,annotations}));
     if(!comparison.hidden){
       const [unit]=chartSpec(compareMode,ipv6);
-      compareTitle.textContent=compareMode+' · '+(compareMode==='Traffic'?chartUnit(visibleHistory):unit);
+      compareTitle.textContent=compareMode==='Traffic'?'Traffic':compareMode+' · '+unit;
       cursors.push(draw(comparePlot,visibleHistory,compareMode,compareHidden,ipv6,scrub,undefined,interaction));
     }
     if(lastPoint!=null){
@@ -1148,11 +1188,11 @@ return view.extend({
   function updateUnits(){
     const shown=chartView.history(history);
     const step=shown?.step||chartSteps[subranges[period]?.[0]||period];
-    const unit=mode==='Traffic'?chartUnit(shown):charts[mode][0];
+    const unit=charts[mode][0];
     const family=mode==='DNS'?(ipv6?'AAAA':'A'):(ipv6?'IPv6':'IPv4');
     const scope=ipv6Charts[mode]?family+' · ':'';
     const resolution=step===1?metricCadence(mode)+'s':durationText(step);
-    units.textContent=scope+resolution+(mode==='Loss'?' loss':step===1?'':' mean')+' · '+unit;
+    units.textContent=scope+resolution+(mode==='Loss'?' loss':step===1?'':' mean')+(mode==='Traffic'?'':' · '+unit);
   }
   function chartNote() {
     note.replaceChildren();
@@ -1180,7 +1220,7 @@ return view.extend({
         const values=shown.rows.map(r=>chartValue(r,mode,ipv6,i,index)).filter(Number.isFinite);
         if(!values.length)continue;
         const max=Math.max(...values);
-        peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):mode==='Loss'?percentageNumber(max)+' %':val(max,2,' '+unit)));
+        peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):mode==='DNS'?dnsTime(max):mode==='Loss'?percentageNumber(max)+' %':val(max,2,' '+unit)));
       }
       const heading=mode==='Loss'?'Peak loss':shown.step===1?'Peaks':'Peak means';
       statistics.update(shown,mode,ipv6,hidden,peaks.length?heading+' · '+peaks.join(' · '):'');
@@ -1189,7 +1229,7 @@ return view.extend({
       if(shown.live&&mode==='Loss')note.append(cap('Includes current probes. Rolling totals use completed minutes.'));
       const days=cfg?.metric_days?.[mode.toLowerCase()];
       if(days)note.append(cap('Saved '+mode+' history · '+days+' day'+(days===1?'':'s')+' maximum'));
-      if(shown.slots>1&&shown.rows.length<2)note.append(cap('Collecting shown. The first measurements appear at the right edge.'));
+      if(shown.slots>1&&shown.rows.length===1)note.append(cap('Collecting readings…'));
       const age=Date.now()/1000-shown.at;
       if(chartError||age>360||age< -120)note.append(div('notice','Check chart freshness. Last summary '+stamp(shown.at,true)+'.'));
       if(shown.history_available===false)note.append(div('notice','The history source is unavailable.'));
@@ -1235,7 +1275,7 @@ return view.extend({
           obj.probes4=obj.rows.reduce((sum,r)=>sum+(r[39]??r[1]),0);
         }
         savedChart=obj;chartPayload=payload;chartError=false;
-        if(!performance.frame)history=obj;
+        if(!performance.frame)history=native?performanceBase(obj):obj;
       }
     }catch(err){
       if(id!==requestID)return;
@@ -1428,7 +1468,7 @@ return view.extend({
       portPanel=portList(portControl,ports.choose,ports.selected,sortState);
       interfaceDetails.replaceChildren(portPanel.node);
     }
-    portPanel.update(s.ports,r.port_hosts,currentRates,r.ts);
+    portPanel.update(s.ports,r.port_hosts,currentRates,r.ts,s);
     const healthLayout='health section'+(cfg.lan_uplink?' has-lan':'')+(cfg.speedtest_enabled?' has-speed':'');
     routerDetails.replaceChildren(div(healthLayout,links,systemPanel(s.system),
       cfg.speedtest_enabled?speedPanel(r.latest_speedtest,s.speedtest_running):null));
@@ -1459,7 +1499,7 @@ return view.extend({
       const lag=elapsed-span;
       const fresh=elapsed>=0&&elapsed<=90&&lag<15;
       if(next.generation)live=(restarted||fresh||elapsed>90&&Math.abs(lag)<15)?snapshotRates(next):null;
-      else live=fresh&&trafficScope==='Both'?liveRates(previousCounters,next):null;
+      else live=fresh?liveRates(previousCounters,next):null;
       if(live)live.paused=portInterval==='0';
       previousCounters=next;
     }catch(err){

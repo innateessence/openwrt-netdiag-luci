@@ -452,3 +452,15 @@
 }
 #nd .port-table .counter-pair.stacked {display:inline-flex;flex-direction:column;align-items:center;gap:2px;font-size:0}
 #nd .counter-pair.stacked span {font-size:11px;max-width:100%}
+
+/* One scope and unit control for every traffic view. */
+#nd .traffic-controls {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#nd .traffic-controls .port-scope button {justify-content:center;padding:4px 10px}
+#nd .plot text.axis-rate {font-variant-numeric:tabular-nums}
+@media (max-width:620px){
+ #nd .headrow .actionsx {display:grid;grid-template-columns:auto 1fr;gap:9px}
+ #nd .traffic-controls {grid-column:1/-1;justify-content:space-between}
+ #nd .traffic-controls .port-scope {flex:1}
+ #nd .traffic-controls .port-scope button {flex:1;padding-inline:4px}
+ #nd .actionsx .layout-actions {justify-content:flex-end}
+}

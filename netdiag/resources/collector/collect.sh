@@ -29,7 +29,7 @@ wait_until() {
     read_clock
     # Stock OpenWrt sleep takes whole seconds. Anchor each slot to the start
     # of the cycle so time spent waiting on DNS never accumulates as drift.
-    delay=$(((start_cs + $1 * 100 - now_cs + 50) / 100))
+    delay=$(((start_cs + $1 * 100 - now_cs + ${2:-50}) / 100))
     if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
 }
 if [ "${5:-}" = startup ]; then
@@ -75,13 +75,9 @@ probe() {
 dns() {
     # Both record types go through the same local resolver, including cache hits.
     # AAAA queries are useful even when the WAN has no IPv6 default route.
-    # The clock is monotonic and has 10 ms resolution on Linux.
     file="$probe_dir/$1$suffix"
-    read -r a _ < /proc/uptime
-    rc=0
-    nslookup -type="$3" -retry=1 -timeout=2 "$2" 127.0.0.1 >"$file.txt" 2>&1 || rc=$?
-    read -r b _ < /proc/uptime
-    printf '%s %s %s\n' "$rc" "$a" "$b" >"$file"
+    read -r anchor _ < /proc/uptime
+    ucode "${compute%/*}/lookup.uc" "$file" "$anchor" "$2" "$3" >"$file.txt" 2>&1 || :
 }
 dns_rounds() {
     round=0
@@ -123,7 +119,9 @@ if ! grep -q 'bytes from' "$probe_dir/cf" "$probe_dir/google" && command -v ucli
         echo 0 >"$t/https"
     fi
 fi
-if [ "$ping_deadline" -eq 60 ]; then wait_until 60; fi
+if [ "$ping_deadline" -eq 60 ]; then
+    if [ "$probe_dir" = "$t" ]; then wait_until 60; else wait_until 59 99; fi
+fi
 if [ -n "$carrier_start" ] &&
    read -r carrier < '/sys/class/net/@ND_WAN@/carrier' && [ "$carrier" = 1 ] &&
    read -r carrier_end < '/sys/class/net/@ND_WAN@/carrier_changes' && [ "$carrier_start" = "$carrier_end" ]; then

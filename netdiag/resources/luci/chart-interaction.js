@@ -55,6 +55,11 @@ function chartViewport(){
   },
   choose,zoom,pan,back,
   source:h=>snapshot||h,
+  replaceSource(h){
+   snapshot=range?h:null;
+   detail=null;
+   state.dragging=false;
+  },
   use(detailHistory){detail=detailHistory;},
   history(h){
    if(!h||!range)return h;
@@ -78,6 +83,7 @@ function chartViewport(){
      const saved=r.slice();
      saved.resolution=width;
      saved.dnsFailed=r.dnsFailed;
+     saved.metricResolutions=r.metricResolutions;
      rows.set(r[0],saved);coarse=true;
     }else rows.set(r[0],r);
    }
@@ -99,7 +105,7 @@ function chartDetails(){
   return value;
  }
  async function points(name,v6,step,from,frame){
-  const six=v6&&!!ipv6Charts[name],family=six?'6':'4';
+  const six=v6&&!!ipv6Charts[name],family=performanceFamily(name,six);
   const marker=step<=30?frame.generation:frame.changes[step===180?3:4];
   const key=[name,family,step,marker].join('/');
   const saved=cache.get(key);
@@ -109,7 +115,7 @@ function chartDetails(){
   if(reply.code!==0)throw Error('History unavailable');
   const obj=JSON.parse(reply.stdout), data=new Map();
   if(obj.at>frame.at+120)throw Error('Clock changed');
-  unpackSeries(obj,{name,six,step,generation:frame.generation},data);
+  unpackSeries(obj,{name,six,family,step,generation:frame.generation},data);
   return keep(key,{start:obj.start,end:aligned(obj.at,step),name,six,data});
  }
  async function liveDetail(h,range,names,v6,frame){
@@ -137,7 +143,7 @@ function chartDetails(){
    }catch(err){ /* Try the next available resolution. */ }
   }
  }
- async function savedDetail(h,range){
+ async function savedDetail(h,range,names,v6){
   const [from,to]=range;
   const limits={hour:60,day:288,week:168};
   for(const [source,slots] of Object.entries(limits)){
@@ -149,7 +155,11 @@ function chartDetails(){
        !Number.isSafeInteger(obj.slots)||!Array.isArray(obj.rows)||native&&!sameProfile(cfg,obj.profile))continue;
     const origin=obj.start;
     const start=origin+Math.floor((from-origin)/step)*step;
-    const rows=obj.rows.filter(r=>Array.isArray(r)&&Number.isFinite(r[0])&&r[0]>=start&&r[0]<=to);
+    const rows=(native?performanceBase(obj):obj).rows.filter(r=>Array.isArray(r)&&Number.isFinite(r[0])&&r[0]>=start&&r[0]<=to);
+    // A finer WAN-only file cannot replace scoped points or erase a
+    // comparison that exists only at the parent resolution.
+    if(names.some(name=>!rows.some(r=>sampleCount(r,name,v6))&&
+       h.rows.some(r=>r[0]>=aligned(from,h.step)&&r[0]<=to&&sampleCount(r,name,v6))))continue;
     if(rows.length)return {start,step,rows,until:obj.start+obj.slots*step};
    }catch(err){ /* The base range is still usable. */ }
   }
@@ -157,7 +167,7 @@ function chartDetails(){
  return {
   clear(){cache.clear();},
   async read(h,range,names,v6,frame){
-   return (frame&&await liveDetail(h,range,names,v6,frame))||await savedDetail(h,range);
+   return (frame&&await liveDetail(h,range,names,v6,frame))||await savedDetail(h,range,names,v6);
   }
  };
 }
@@ -229,11 +239,17 @@ function chartAnnotations(report,h,metric,ipv6){
    const cadence=h.step===1?metricCadence(metric):h.step;
    if(to-from>=cadence*2)gaps.push({from,to});
   }
-  last=r[0];width=r.resolution||Math.max(h.step,h.step===1?metricCadence(metric):1);
+  last=r[0];width=r.metricResolutions?.[metric]||r.resolution||Math.max(h.step,h.step===1?metricCadence(metric):1);
  }
  // Mark the largest interruptions when a sparse chart contains many small gaps.
- for(const {from,to} of gaps.sort((a,b)=>(b.to-b.from)-(a.to-a.from)).slice(0,8))
-  add('gap@'+from,from,to,'No saved readings · '+stamp(from,true)+' to '+stamp(to,true),'gap');
+ for(const {from,to} of gaps.sort((a,b)=>(b.to-b.from)-(a.to-a.from)).slice(0,8)){
+  // The right endpoint is the first good sample. Show seconds for short
+  // interruptions even when the gap straddles the top of a minute.
+  const brief=to-from<60;
+  const when=ts=>displayClock.label(ts,{date:!brief,seconds:brief});
+  const label=h.live?'No '+metric.toLowerCase()+' readings':'No saved readings';
+  add('gap@'+from,from,to,label+' · '+when(from)+' – '+when(to-1)+' ('+durationText(to-from)+')','gap');
+ }
  return items.sort((a,b)=>a.from-b.from||a.to-b.to);
 }
 

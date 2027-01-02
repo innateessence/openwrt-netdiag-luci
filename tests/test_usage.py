@@ -33,20 +33,24 @@ class UsageTests(unittest.TestCase):
             stub.start()
             self.addCleanup(stub.stop)
 
-    def write(self, when, since=None, ports=None, **extra):
+    def write(self, when, since=None, ports=None, *, wan=None, **extra):
         path = self.history / (datetime.fromtimestamp(when, timezone.utc).date().isoformat() + ".jsonl")
         row = {"wan_interface": "wan0", "ts": when, **extra}
         if since is not None:
             row["traffic_usage"] = {"v": 1, "from": since, "ports": ports or {}}
+            if wan is not None:
+                row["traffic_usage"]["wan"] = wan
         elif ports is not None:
             row["ports"] = ports
         with path.open("a") as stream:
             stream.write(json.dumps(row) + "\n")
         return path
 
-    def rpc(self, start, end, port=None):
+    def rpc(self, start, end, port=None, *, scope=None):
         result = StringIO()
         args = ["usage", str(start), str(end)]
+        if scope is not None:
+            args.append("@" + scope)
         if port is not None:
             args.append(port)
         with redirect_stdout(result):
@@ -160,6 +164,37 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(len(daily["days"]), 30)
         self.assertEqual(daily["ports"][0][1], [str(1234567890*30), 1800, False])
 
+    def test_scope_preserves_exact_splits_historical_roles_and_cache(self):
+        t = MIDNIGHT
+        large = 9_007_199_254_740_999
+        self.write(t+30, t-30, {"wan0": [str(large), "20"], "lan0": [str(large), "10"]},
+                   wan={"lan0": [str(large-1), None]})
+        self.write(t+90, t+30, {"wan0": ["20", "30"], "lan0": ["80", "15"]},
+                   wan_interface="lan0", wan={"wan0": ["8", "31"]})
+        path = self.write(t+150, t+90, {"lan0": ["30", "16"]})
+        query = lambda scope, port=None: self.rpc(t-30, t+150, port, scope=scope)
+        self.assertEqual(query("Both"), self.rpc(t-30, t+150))
+        wan, lan = query("WAN"), query("LAN")
+        self.assertEqual(wan["ports"], [
+            ["wan0", [str(large+8), 120, False], ["20", 60, False]],
+            ["lan0", [str(large+79), 120, False], ["15", 60, False]],
+        ])
+        self.assertEqual(lan["ports"], [
+            ["wan0", ["12", 120, False], ["0", 60, False]],
+            ["lan0", ["1", 120, False], ["0", 60, False]],
+        ])
+        self.assertTrue(lan["split_limited"])
+        self.assertTrue(wan["split_limited"])
+        self.assertFalse(query("Both")["split_limited"])
+        scopes_and_ports = [(scope, port) for scope in usage.SCOPES for port in (None, "lan0", "wan0")]
+        expected = [query(scope, port) for scope, port in scopes_and_ports]
+        # The preceding midnight span and the ordinary daily rows both hit the cache.
+        usage.archives._build(path, t, t+150, path.stat(), [900], self.profile, None, {})
+        with patch.object(usage, "MAX_SCAN_BYTES", 0):
+            self.assertEqual([query(scope, port) for scope, port in scopes_and_ports], expected)
+        with self.assertRaises(ValueError):
+            query("other")
+
     def test_unsafe_links_are_never_followed(self):
         t = MIDNIGHT
         path = self.write(t+60, t, {"wan0": ["2", "1"]})
@@ -219,7 +254,8 @@ class UsageCollectorTests(unittest.TestCase):
         high = 18446744073709551000
         self.assertEqual(self.collect(0, 100, high, 20)["ports"], {})
         self.assertEqual(self.collect(60, 160, high+15, 45),
-                         {"v": 1, "from": MIDNIGHT, "ports": {"eth0": ["15", "25"]}})
+                         {"v": 1, "from": MIDNIGHT, "ports": {"eth0": ["15", "25"]},
+                          "wan": {"eth0": ["15", "25"]}})
         self.assertEqual(self.collect(120, 220, 5, 88)["ports"], {})  # Any reset drops the interval.
         self.assertEqual(self.collect(180, 280, 8, "", index=2)["ports"], {"eth0": ["3", None]})
         self.assertEqual(self.collect(240, 340, 9, 90, index=3)["ports"], {})  # Recreated device.
@@ -238,7 +274,8 @@ class UsageCollectorTests(unittest.TestCase):
         self.assertEqual(state["traffic_baseline"]["ts"], MIDNIGHT+60)
         self.assertEqual(state["traffic_baseline"]["boot"], "a")
         self.assertEqual(self.collect(120, 220, 55, 95),
-                         {"v": 1, "from": MIDNIGHT+60, "ports": {"eth0": ["25", "35"]}})
+                         {"v": 1, "from": MIDNIGHT+60, "ports": {"eth0": ["25", "35"]},
+                          "wan": {"eth0": ["25", "35"]}})
         self.collect(180, 280, 65, 115)
         result = usage.summarize(self.history, ["eth0"], MIDNIGHT, MIDNIGHT+180)
         self.assertEqual(result["ports"], [["eth0", ["45", 180, False], ["75", 180, False]]])
@@ -247,13 +284,15 @@ class UsageCollectorTests(unittest.TestCase):
         self.collect(0, 100, 20, 40)
         self.collect(40, 20, 300, 410, boot="b", startup=True)
         self.assertEqual(self.collect(100, 80, 320, 440, boot="b"),
-                         {"v": 1, "from": MIDNIGHT+40, "ports": {"eth0": ["20", "30"]}})
+                         {"v": 1, "from": MIDNIGHT+40, "ports": {"eth0": ["20", "30"]},
+                          "wan": {"eth0": ["20", "30"]}})
         self.profile["wan_expected_mbps"] = 2500
         with patch.object(native, "RUNTIME", self.root):
             worker.prepare_state(self.profile, self.data)
         self.collect(140, 120, 410, 500, boot="b", startup=True)
         self.assertEqual(self.collect(200, 180, 420, 510, boot="b"),
-                         {"v": 1, "from": MIDNIGHT+140, "ports": {"eth0": ["10", "10"]}})
+                         {"v": 1, "from": MIDNIGHT+140, "ports": {"eth0": ["10", "10"]},
+                          "wan": {"eth0": ["10", "10"]}})
 
     def test_preview_detects_a_reset_past_the_previous_scheduled_value(self):
         self.collect(0, 100, 20, 40)

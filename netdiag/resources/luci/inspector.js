@@ -35,7 +35,7 @@ function drawPortTraffic(plot,{at,rows},minutes,series,probe) {
   plot.append(div('empty',rows.length?'No '+scope+' rates in this window.':'Waiting for traffic samples…'));
   return;
  }
- const unit=unitFor(peak),zero=unit.includes('B')?'0 B/s':'0 b/s';
+ const unit=unitFor(peak);
  const width=Math.floor(plot.getBoundingClientRect().width)||820;
  const height=width<460?190:208,top=10,bottom=height-28,right=width-5;
  const graph=svg('svg',{viewBox:'0 0 '+width+' '+height,role:'img',
@@ -47,7 +47,7 @@ function drawPortTraffic(plot,{at,rows},minutes,series,probe) {
  const x=t=>left+(t-start)/(at-start)*(right-left);
  const ticks=[];
  for(let i=0;i<=4;i++){
-  const label=i===0?zero:peak?rateText(rate(peak*i/4,unit),unit):'';
+  const label=rateTick(rate(peak*i/4,unit),unit,i);
   const tick=svg('text',{class:'axis-rate',y:bottom-(bottom-top)*i/4+4,'text-anchor':'end'},label);
   graph.append(tick);
   ticks.push(tick);

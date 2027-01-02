@@ -282,7 +282,7 @@ def dispatch(args):
         print(json.dumps(series(*args[1:]), separators=(",", ":"), allow_nan=False))
     elif len(args) == 2 and args[0] == "history":
         print(json.dumps(history(args[1])))
-    elif len(args) in (3, 4) and args[0] == "usage":
+    elif len(args) in (3, 4, 5) and args[0] == "usage":
         print(json.dumps(usage(*args[1:]), separators=(",", ":"), allow_nan=False))
     elif len(args) == 2 and args[0] in ("apply", "repair"):
         if len(args[1].encode()) > 65536:
@@ -298,7 +298,7 @@ def dispatch(args):
             print("Configuration saved. Monitoring disabled.")
     else:
         raise ValueError("Usage: netdiagctl init | restart | suggest | alerts | test-alert | history PORT | "
-                         "series METRIC FAMILY STEP SINCE | usage START END [PORT] | apply JSON | repair JSON")
+                         "series METRIC FAMILY STEP SINCE | usage START END [@WAN|@LAN|@Both] [PORT] | apply JSON | repair JSON")
 
 
 def main(args):

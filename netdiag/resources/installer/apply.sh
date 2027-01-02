@@ -39,7 +39,7 @@ marker="netdiag-staged-${t##*/}"
 trap cleanup EXIT
 if [ "$mode" = install ] && [ "$newcollector" = 1 ]; then
     stage=$(mktemp -d /root/.netdiag.XXXXXX)
-    cp "$t/collect.sh" "$t/compute.uc" "$t/state.json" "$t/status.json" "$stage/"
+    cp "$t/collect.sh" "$t/lookup.uc" "$t/compute.uc" "$t/state.json" "$t/status.json" "$stage/"
     chmod 700 "$stage/collect.sh"
     mkdir "$stage/history"
     cp "$t/history/"*.jsonl "$stage/history/"

@@ -33,7 +33,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.10.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.11.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -41,11 +41,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.10.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.11.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.10.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.11.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -60,9 +60,15 @@ Use the negotiated WAN and LAN speeds for link checks. Set either to zero to acc
 
 ### Monitored interfaces
 
-The scope selector changes the upload and download columns, their sort order and the selected port’s traffic graph together. **Both** shows the full port rate. **LAN** shows local traffic and **WAN** shows internet traffic. The configured WAN port counts entirely as WAN. The browser remembers your selection.
+Choose **WAN**, **LAN** or **Both** next to the traffic units. The browser remembers your choice and starts on WAN if you have no saved choice. It applies to Performance, comparisons, Monitored interfaces, Recent history, Traffic usage, daily breakdowns and their exports. Each view keeps its own time range and refresh schedule.
 
-Select an interface name to open **Recent history**. The **Traffic** dropdown starts at **10m** and remembers your last choice in this browser. The top of the scale matches the highest visible rate in that interval. The four other ticks mark 75%, 50%, 25% and zero. Hide a direction to rescale to the other one. Missing readings leave gaps.
+- **WAN** measures internet traffic on the configured WAN port. Each LAN port shows its estimated share of internet traffic.
+- **LAN** shows local traffic on the selected LAN ports. The WAN port contributes zero. Performance counts traffic toward devices as download and traffic from devices as upload. A local transfer between two ports can therefore appear once in each direction.
+- **Both** shows full counters per port. Performance adds the WAN rate once to the local rates. It excludes duplicate bridge and stacked interface layers where the router exposes their relationships. Missing classification or topology can leave gaps. Speed tests, internet plan utilization and link speeds keep their original meaning.
+
+The collector starts saving the split with v0.11.0. Old WAN performance and full per-port totals remain available where recorded. Select **Both** in Traffic usage to review the original port totals. New LAN and combined Performance history builds from measured intervals. The dashboard leaves unavailable intervals blank.
+
+Select an interface name to open **Recent history**. The **Traffic** dropdown starts at **10m** and remembers your last choice in this browser. Both traffic charts show the unit beside each left-axis value. The top of the scale matches the highest visible rate in that interval. The four other ticks mark 75%, 50%, 25% and zero. Hide a direction to rescale to the other one. Missing readings leave gaps.
 
 The worker keeps one hour of per-second readings in RAM, using up to 72 kB per monitored port even with the dashboard closed. Restarting the worker clears this buffer. Opening the graph polls it every second and leaves the table refresh interval unchanged. Errors, drops, carrier changes and negotiated speed still use saved minute samples. **CRC Errors** counts new receive-side CRC errors since the preceding valid sample. A dash means no measurement.
 
@@ -87,7 +93,7 @@ Expand **Traffic usage and exports** and choose a time range. **Today**, **Yeste
 - **Received** and **Sent** come from the interface’s RX and TX byte counters measured over complete intervals. The display uses decimal units. Hover over a scaled amount or export CSV for the exact byte count. Count the WAN port once for internet usage. Adding its traffic to the LAN ports can count the same transfers twice.
 - **Coverage** shows how much of the requested time has valid counters. Gaps, resets, overlapping intervals and partial intervals at the range edges can reduce coverage. A dash means no measured interval. Rates recorded before v0.10.0 cannot reconstruct exact byte totals. Interface roles reflect your current settings.
 - Select an interface to see **daily usage** in UTC. An interval spanning two dates appears under **Across midnight**. The app caches daily totals in RAM and checks the underlying journal for changes. Reads of uncached data stop at 192 MiB or 10 seconds. The report flags an incomplete scan. For long ranges, check that your retention limits cover the period.
-- **Usage CSV** and **Daily usage CSV** include interface names, UTC bounds, exact bytes and covered seconds. **Chart CSV** exports the current Performance metric and viewport with timestamps, resolution and units. Traffic chart values use Mb/s.
+- **Usage CSV** and **Daily usage CSV** include interface names, traffic scope, UTC bounds, byte counts and covered seconds. LAN port splits are estimates. **Chart CSV** exports the current Performance metric and viewport with timestamps, resolution and units. Traffic chart values use Mb/s and identify the selected scope.
 - **Shareable diagnostics** downloads a JSON file locally. It includes timestamps, numeric health and network readings, categorized incidents, up to 120 recent points from the selected chart and any loaded usage totals. The report substitutes interface aliases and omits hostnames, addresses, topic URLs and raw incident messages. Review the file before sharing it.
 
 ## Inspect a chart
@@ -128,7 +134,9 @@ After an upgrade, a settings change or a restart, the collector restores up to o
 
 **Packet loss** combines Cloudflare and Google for the selected protocol. It divides missing replies by actual pings sent. **Loss** shows the rate per target in each time bucket, plus a **WAN total** for the chart range. The LAN access point is separate. A WAN check loses all replies only when both targets were probed and neither replied. A single missed ping out of 60 produces a 1.67% spike for that target, yet just 0.014% across an hour with 7,200 WAN pings.
 
-**Last 10 pings** shows the five most recent outcomes from each WAN target for the selected family. At the defaults five full minutes can include 600 WAN pings and 90 DNS queries for one family. Jitter is the mean absolute difference between consecutive reply times within each target's batch.
+**Last 10 pings** shows the five most recent outcomes from each WAN target for the selected family. At the defaults five full minutes can include 600 WAN pings and 90 DNS queries for one family. Jitter measures the absolute change between successive round-trip times for the same target. The live series carries the last reply into the next consecutive minute. A fresh start, missing boundary reply or break in collection needs a new baseline. Saved minute summaries use reply pairs within each batch.
+
+**DNS timing** measures the elapsed time for a local lookup, including starting `nslookup` and any resolver cache hits. The collector uses a monotonic clock with sub-millisecond precision. Earlier versions measured in 10 ms increments. A historical zero appears as **<10 ms** because its precise duration is unknown. A failed lookup has no latency value.
 
 ## WAN reliability
 

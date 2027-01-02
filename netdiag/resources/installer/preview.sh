@@ -7,7 +7,8 @@ if [ -e "$d" ]; then
     [ "$hasjob" = 1 ] || fail "Collector schedule is missing or disabled. Re-enable the original collector first"
     [ -f "$d/.profile-sha256" ] && [ "$(cat "$d/.profile-sha256")" = @ND_PROFILE@ ] ||
         fail "Existing collector has another or unknown configuration; preserved unchanged"
-    cmp -s "$d/collect.sh" "$t/collect.sh" && cmp -s "$d/compute.uc" "$t/compute.uc" ||
+    cmp -s "$d/collect.sh" "$t/collect.sh" && cmp -s "$d/compute.uc" "$t/compute.uc" &&
+        cmp -s "$d/lookup.uc" "$t/lookup.uc" ||
         fail "Existing collector uses different probes. Back it up and migrate it before installing this dashboard."
     src=$d
     echo 'Found your existing collector. Preserving files and history.'

@@ -26,7 +26,7 @@ async function setup(exec) {
     [paths.status]:{schema:1,host:'router',ts,active:{},events:[],sample,profile},
     [paths.traffic]:snapshot,
   };
-  const view = createView('dashboard-native',files,{exec});
+  const view = createView('dashboard-native',files,{exec, storage:{getItem:key=>key==='netdiag.trafficScope'?'Both':null}});
   const root = await view.render();
   const byClass = name=>root.walk().find(n=>n.className===name);
   const button = label=>root.walk().find(n=>n.tagName==='button'&&n.attributes['aria-label']===label);

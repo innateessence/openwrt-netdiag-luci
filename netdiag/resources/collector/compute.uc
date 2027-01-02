@@ -104,7 +104,7 @@ let trafficFresh = !startup && trafficContinuous && trafficSpan>=30 && elapsed>0
 // Startup previews never enter history. Keep the earlier counter endpoint
 // for the next scheduled sample as long as the preview confirms continuity.
 let carryTraffic = startup && trafficContinuous;
-let trafficPorts={}, trafficDeltas={};
+let trafficPorts={}, trafficDeltas={}, wanTrafficDeltas={};
 let events = prev.events ?? [], seq = prev.seq ?? 0, active = prev.active ?? {};
 let streaks = {}, timing = {}, signatures = {}, changes = [], alerts = [];
 let alertContext=native && ARGV[4] ? readObject(ARGV[4],fs.lstat(ARGV[4])) : null;
@@ -272,7 +272,11 @@ function lookup(name, ipv6) {
     // A resolver can successfully return no AAAA records. Distinguish this
     // from both a timed address lookup and an explicit DNS failure.
     if (ipv6 && !found && (empty || p[0]=='0')) return {ok:null};
-    return {ok: !!(p[0]=='0' && found), elapsed_ms:(+p[2] - +p[1])*1000};
+    let duration=match(p[2], /^ns:([0-9]{1,15})$/);
+    let elapsed=duration ? int(duration[1])/1000000.0 : (num(p[2])-num(p[1]))*1000;
+    if ((!duration && (num(p[2])==null || num(p[1])==null)) ||
+        elapsed<0 || (duration && elapsed==0)) return null;
+    return {ok: !!(p[0]=='0' && found), elapsed_ms:elapsed};
 }
 let dnsRounds=min(12,max(1,value(tmp+'dns_count') ?? 1));
 function dns(name, ipv6) {
@@ -373,11 +377,7 @@ for (let transition in sort(briefEvents,(a,b)=>a.at-b.at)) {
 }
 let ports={}, totals={};
 let errors=['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped','rx_missed_errors'];
-function byteDelta(before, after) {
-    // Linux exposes unsigned counters. Keep decimal arithmetic even above
-    // the signed ucode integer and JSON's interoperable integer ranges.
-    if (type(before)!='string' || !match(before,/^[0-9]{1,20}$/) ||
-        type(after)!='string' || !match(after,/^[0-9]{1,20}$/)) return null;
+function subtractBytes(before, after) {
     if (length(after)<length(before)) return false;
     let delta='', borrow=0, j=length(before)-1;
     for (let i=length(after)-1; i>=0; i--, j--) {
@@ -387,7 +387,81 @@ function byteDelta(before, after) {
     }
     return borrow ? false : replace(delta,/^0+/,'') || '0';
 }
-for (let label in @ND_PORTS@) {
+function byteDelta(before, after) {
+    // Linux exposes unsigned counters. Keep decimal arithmetic even above
+    // the signed ucode integer and JSON's interoperable integer ranges.
+    if (type(before)!='string' || !match(before,/^[0-9]{1,20}$/) ||
+        type(after)!='string' || !match(after,/^[0-9]{1,20}$/)) return null;
+    return subtractBytes(before,after);
+}
+function scaledBytes(bytes, wan, all) {
+    // Round down to a whole byte, using decimal long multiplication and
+    // division so even a large unsigned delta stays exact and bounded.
+    if (wan=='0') return '0';
+    if (wan==all) return bytes;
+    let digits=[];
+    for (let i=0; i<length(bytes); i++) {
+        let a=int(substr(bytes,length(bytes)-1-i,1));
+        for (let j=0; j<length(wan); j++) {
+            let b=int(substr(wan,length(wan)-1-j,1));
+            digits[i+j]=(digits[i+j] ?? 0)+a*b;
+        }
+    }
+    let product='', carry=0;
+    for (let digit in digits) {
+        let sum=digit+carry;
+        product=(sum%10)+product;
+        carry=int(sum/10);
+    }
+    if (carry) product=carry+product;
+    let remainder='0', result='';
+    for (let i=0; i<length(product); i++) {
+        let digit=0;
+        remainder=(remainder=='0' ? '' : remainder)+substr(product,i,1);
+        while (true) {
+            let next=subtractBytes(all,remainder);
+            if (next===false) break;
+            remainder=next;
+            digit++;
+        }
+        result+=digit;
+    }
+    return replace(result,/^0+/,'') || '0';
+}
+function accountingSnapshot() {
+    const path='../traffic.json';
+    let latest=readObject(path,fs.lstat(path)), reading=latest?.accounting;
+    let profile=text('profile.sha256');
+    // The independently sampled netdev counters must belong to this
+    // profile and to the same endpoint on both clocks.
+    if (!match(profile,/^[0-9a-f]{64}$/) || reading?.profile!=profile ||
+        type(reading.ports)!='object' || !numeric(latest.ts) ||
+        !numeric(latest.monotonic)) return null;
+    let monotonic=clock(true);
+    if (!monotonic) return null;
+    let age=monotonic[0]+monotonic[1]/1000000000.0-latest.monotonic, wallAge=now-latest.ts;
+    if (wallAge>2 || wallAge<=-1 || age>2 || age<0 ||
+        wallAge-age>1.5 || wallAge-age< -1.5) return null;
+    return reading;
+}
+function validSplit(row) {
+    if (type(row)!='array' || length(row)!=3 || type(row[0])!='string' ||
+        !match(row[0],/^[0-9a-f]{32}$/)) return false;
+    for (let i=1; i<3; i++)
+        if (type(row[i])!='string' || !match(row[i],/^(0|[1-9][0-9]{0,19})$/) ||
+            subtractBytes(row[i],'18446744073709551615')===false) return false;
+    return true;
+}
+function wanBytes(bytes, before, after) {
+    if (bytes==null || bytes=='0') return bytes;
+    if (!validSplit(before) || !validSplit(after) || before[0]!=after[0]) return null;
+    let wan=subtractBytes(before[1],after[1]), all=subtractBytes(before[2],after[2]);
+    if (wan===false || all===false || all=='0' || subtractBytes(wan,all)===false) return null;
+    return scaledBytes(bytes,wan,all);
+}
+let accounting=native ? accountingSnapshot() : null;
+let accountingPorts={}, aggregatePorts=[], labels=@ND_PORTS@;
+for (let label in labels) {
     let base='/sys/class/net/'+label+'/', up=value(base+'carrier');
     let speed=up==1 ? value(base+'speed') : null;
     let link={up:up==1, mbps:speed>0 ? speed : null, duplex:up==1 ? text(base+'duplex') : null, delta:{}};
@@ -403,6 +477,12 @@ for (let label in @ND_PORTS@) {
     if (native) {
         let index=value(base+'ifindex'), prior=previousTraffic?.ports?.[label];
         let last=prior?.[4] ?? prior;
+        if (label!='lo' && label!='@ND_WAN@' && type(accounting?.aggregate)=='array' &&
+            accounting.aggregate[length(aggregatePorts)]===label)
+            push(aggregatePorts,label);
+        let split=accounting?.ports?.[label];
+        split=[validSplit(split?.[0]) ? split[0] : null, validSplit(split?.[1]) ? split[1] : null];
+        if (split[0] || split[1]) accountingPorts[label]=split;
         if (!carryTraffic) trafficPorts[label]=[index,bytes.rx_bytes,bytes.tx_bytes,total.carrier_changes];
         if ((carryTraffic || trafficFresh) && index>0 && prior?.[0]==index &&
             !(total.carrier_changes!=null && last[3]!=null && total.carrier_changes<last[3])) {
@@ -414,7 +494,13 @@ for (let label in @ND_PORTS@) {
                 if (carryTraffic) {
                     let observed=[index,bytes.rx_bytes || last[1],bytes.tx_bytes || last[2],total.carrier_changes ?? last[3]];
                     trafficPorts[label]=[prior[0],prior[1],prior[2],prior[3],observed];
-                } else if (rx!=null || tx!=null) trafficDeltas[label]=[rx,tx];
+                } else if (rx!=null || tx!=null) {
+                    trafficDeltas[label]=[rx,tx];
+                    let oldAccounting=previousTraffic?.accounting;
+                    let before=oldAccounting?.profile==accounting?.profile ? oldAccounting?.ports?.[label] : null;
+                    wanTrafficDeltas[label]=label=='@ND_WAN@' ? [rx,tx] :
+                        [wanBytes(rx,before?.[0],split[0]),wanBytes(tx,before?.[1],split[1])];
+                }
             }
         }
     }
@@ -645,7 +731,9 @@ if (native) {
     sample.ap_id=@ND_AP_ENABLED@ ? '@ND_AP_IP@' : null;
     sample.ap6_id=@ND_AP_IPV6_ENABLED@ ? '@ND_AP_IPV6@' : null;
     sample.startup=startup;
-    sample.traffic_usage={v:1,from:trafficFresh ? previousTraffic.ts : null,ports:trafficDeltas};
+    sample.traffic_usage={v:1,from:trafficFresh ? previousTraffic.ts : null,ports:trafficDeltas,wan:wanTrafficDeltas};
+    if (type(accounting?.aggregate)=='array' && length(aggregatePorts)==length(accounting.aggregate))
+        sample.traffic_aggregate=aggregatePorts;
     for (let key, count in rttSamples) probes[key].rtt_samples=count;
 }
 if (speedNew) sample.speedtest=speed;
@@ -757,7 +845,8 @@ if (native) {
     state.signatures=signatures;
     state.brief=briefState;
     state.traffic_baseline=carryTraffic ? {...previousTraffic,ports:trafficPorts} :
-                            {ts:now,boot,uptime,ports:trafficPorts};
+                            {ts:now,boot,uptime,ports:trafficPorts,
+                             accounting:accounting ? {profile:accounting.profile,ports:accountingPorts} : null};
 }
 // A restart after committing the state must not strand a notification.
 if (native && length(alerts))

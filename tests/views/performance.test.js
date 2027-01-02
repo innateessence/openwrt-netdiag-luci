@@ -161,3 +161,24 @@ test('statistics are collapsed until requested and distinguish actual readings f
   await button(root,'Loss').listeners.click();
   assert.match(area.visibleText,/Longest run/);
 });
+
+test('traffic ticks follow the exact visible peak in the selected unit, also while paused',async()=>{
+  const {frame,root,view} = await dashboard();
+  await change(control(root,'Chart range'),10);
+  await change(control(root,'Traffic unit'),'MB/s');
+  const point = row(++frame.at);
+  point[14] = 736.64;
+  point[52] = [800,80,842,816.64];
+  frame.updates[1] = [point];
+  await view.tick();
+  const ticks = () => byClass(root,'plot').walk().filter(n=>n.attributes.class==='axis-rate').map(n=>n.textContent);
+  assert.deepEqual(ticks(),['0 B/s','23.02 MB/s','46.04 MB/s','69.06 MB/s','92.08 MB/s']);
+  await button(root,'WAN upload').listeners.click();
+  assert.equal(ticks().at(-1),'7.25 MB/s');
+  await button(root,'WAN upload').listeners.click();
+  await control(root,'Live dashboard updates').listeners.click();
+  await button(control(root,'Traffic scope'),'LAN').listeners.click();
+  assert.equal(ticks().at(-1),'100 MB/s');
+  assert.equal(control(root,'Live dashboard updates').textContent,'Paused');
+  assert.equal(control(root,'Chart range').value,'10');
+});

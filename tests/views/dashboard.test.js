@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {createView, fsError, paths, profile} = require('./harness.js');
 
+// These tests deliberately use old, unsplit interface byte counters.
+const combinedTraffic = {storage:{getItem:key=>key==='netdiag.trafficScope'?'Both':null}};
 const timestamp = Math.floor(Date.now() / 1000);
 const probe = () => ({sent: 5, received: 5, avg_ms: 5, jitter_ms: 0, loss_pct: 0});
 const port = () => ({up: true, mbps: 1000, duplex: 'full'});
@@ -448,7 +450,7 @@ test('automatic scales, directions and diagnostic counters survive unit and live
   Object.assign(reading.sample.ports.eth0, {rx_mbps:8000,tx_mbps:0.5,delta});
   Object.assign(reading.sample.ports.eth1, {rx_mbps:0.00008,tx_mbps:80,delta});
   files[paths.traffic] = {ts: timestamp-5, ports:{eth1:{rx_bytes:0,tx_bytes:0}}, profile};
-  const view = createView('dashboard-native', files);
+  const view = createView('dashboard-native', files, combinedTraffic);
   const root = await view.render();
   const ports = () => root.walk().find(node=>node.tagName==='tbody').children.map(tr=>tr.children.map(td=>td.textContent));
   assert.equal(select(root,'Traffic unit').value,'Auto');
@@ -529,7 +531,7 @@ test('partial live counter pairs preserve prior rates on other ports and keep re
   const traffic = (ts, rx, tx) => ({ts, profile, ports:{eth1:{rx_bytes:String(rx), tx_bytes:String(tx)}}});
   const files = {[paths.config]:profile, [paths.service]:running, [paths.status]:reading,
     [paths.traffic]:traffic(timestamp - 5, counter, counter)};
-  const view = createView('dashboard-native', files);
+  const view = createView('dashboard-native', files, combinedTraffic);
   const root = await view.render();
   const rates = () => root.walk().find(node => node.tagName === 'tbody').children.map(row =>
     row.children.slice(3, 5).map(cell => cell.textContent));
@@ -611,7 +613,7 @@ const portOrder = root => root.walk().find(n => n.tagName === 'tbody').children.
   tr.children[0].walk().find(n => n.tagName === 'strong').textContent);
 
 test('sorting respects natural names, raw rates, counter direction, unknowns last and saved settings', async () => {
-  const saved = new Map();
+  const saved = new Map([['netdiag.trafficScope','Both']]);
   const storage = {setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k)};
   const config = {...profile, monitored_interfaces:['eth10','eth2','eth1','eth0']};
   const data = {...report(), profile:config,port_hosts:{eth10:['nas2'],eth2:['nas10'],eth1:['router']}};
@@ -656,7 +658,7 @@ test('fast poll reorders original rows through a wall clock jump and uses WAN ca
   const counters={profile:config,ts:timestamp,monotonic:20,ports:{eth0:{rx_bytes:0,tx_bytes:0},eth1:{rx_bytes:0,tx_bytes:0}}};
   const files={[paths.config]:config,[paths.status]:{...report(),profile:config},
     [paths.service]:{...running,profile:config},[paths.traffic]:counters};
-  const view=createView('dashboard-native',files);
+  const view=createView('dashboard-native',files, combinedTraffic);
   const root=await view.render();
   const original=firstPort(root);
   namedButton(root,'Sort by Download').listeners.click();
@@ -711,7 +713,7 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
     [paths.traffic]:{at:timestamp,ts:timestamp,generation:'demo',profile,seconds:1,
       ports:{eth1:{rates:[20,80,10,20]}}},
     '/tmp/netdiag-app/charts/hour.json':chart};
-  const root=await createView('dashboard-native',files).render();
+  const root=await createView('dashboard-native',files, combinedTraffic).render();
   action(root, 'Latency').listeners.click();
   const find=cls=>root.walk().find(n=>n.className===cls);
   const ranges=select(root,'Chart range');
