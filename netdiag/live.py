@@ -108,6 +108,8 @@ def grouped(points, start, step, prefix=None):
                 checks[offset] += 1
                 checks[offset+1] += int(row[column] == 100)
         for i, value in row.items():
+            if step > 1 and value == -1 and i in (13, 14, 15, 28, 29, 30):
+                continue
             if i in FIELDS and value is not None and math.isfinite(value):
                 sums[i] += value
                 counts[i] += 1

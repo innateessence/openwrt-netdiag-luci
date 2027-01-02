@@ -124,7 +124,7 @@ function inspector(onSelect) {
   Faults:['count',8,'CRC Errors','Missed RX','Carrier Δ'],
   Link:['Mb/s',11,'Negotiated speed']
  };
- let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null,pendingAt=null;
+ let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null,pendingAt=null,paused=false;
  // The one-second ring contains only the latest hour.
  const durations=rollingSizes.filter(n=>n<=60);
  let minutes=Number(preference('portMinutes',durations.map(String),'10'));
@@ -137,8 +137,11 @@ function inspector(onSelect) {
  },durations);
  const heading=title(''),tabs=div('tabsx'),summary=cap(),legend=div('legend'),plot=div('plot port-plot');
  const close=button('close-inspector','Close',()=>choose(null));
+ const pause=button('port-chart-refresh','Pause',toggleUpdates,true);
+ pause.setAttribute('aria-label','Live port chart updates');
  const controls=div('spread inspector-controls',tabs,ranges);
- const panel=div('panel inset section port-history',row(heading,close),controls,row(legend,summary),plot);
+ const actions=div('rowx port-history-actions',pause,close);
+ const panel=div('panel inset section port-history',row(heading,actions),controls,row(legend,summary),plot);
  const feed=createTrafficFeed(()=>{if(selected&&mode==='Traffic')paint();});
  panel.hidden=true;
  plot.tabIndex=0;
@@ -165,26 +168,30 @@ function inspector(onSelect) {
   heading.replaceChildren('Recent history',sp('caption',selected+' · '+trafficScope));
   if(legend.children[0]!==lines[0])legend.replaceChildren(...lines);
   lines.forEach((line,i)=>line.setAttribute('aria-pressed',String(visible[i])));
-  if(readings.warning||!readings.rows.length)summary.replaceChildren(sp(readings.warning?'scope-warning':'',readings.warning||'Collecting…'));
+  if(paused)summary.replaceChildren(sp('port-paused','Paused'));
+  else if(readings.warning||!readings.rows.length)summary.replaceChildren(sp(readings.warning?'scope-warning':'',readings.warning||'Collecting…'));
   else summary.replaceChildren(sp('rowx',dot('var(--green)'),'Live · 1s'));
   clearPlot();
   drawPortTraffic(plot,readings,minutes,portSeries.filter((_,i)=>visible[i]),probe);
  }
  function paint(){
   if(!selected)return;
+  pause.textContent=paused?'Resume':'Pause';
+  pause.title=paused?'Resume port chart updates':'Pause port chart updates';
+  pause.setAttribute('aria-pressed',String(!paused));
   ranges.hidden=mode!=='Traffic';
   if(mode==='Traffic'){paintTraffic();return;}
   heading.replaceChildren('Recent history',sp('caption',selected));
   if(!history){
    clearPlot();
-   summary.textContent='';
+   summary.textContent=paused?'Paused':'';
    legend.replaceChildren();
    plot.append(div('empty','Recent history unavailable for this interface.'));
    return;
   }
   const [unit,start,...names]=modes[mode];
   legend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(colors[i]),name)));
-  summary.textContent=history.slots+' min · '+(unit==='count'?'Changes per minute':chartUnit(history,start));
+  summary.textContent=(paused?'Paused · ':'')+history.slots+' min · '+(unit==='count'?'Changes per minute':chartUnit(history,start));
   cursor=draw(plot,history,selected+' '+mode,new Set(),false,null,modes[mode]);
   pendingAt=locateIncident(history,pendingAt,cursor,text=>{summary.textContent=text;});
  }
@@ -192,9 +199,16 @@ function inspector(onSelect) {
   mode=next;
   clearProbe();
   for(const node of tabs.children)node.setAttribute('aria-pressed',String(node.textContent===mode));
-  const ready=feed.watch(mode==='Traffic'?selected:null);
+  const ready=feed.watch(selected,mode==='Traffic'&&!paused);
   paint();
   return ready;
+ }
+ function toggleUpdates(){
+  paused=!paused;
+  revision++;
+  const ready=feed.watch(selected,mode==='Traffic'&&!paused);
+  paint();
+  if(!paused)return Promise.all([ready,load()]);
  }
  for(const key of Object.keys(modes)){
   tabs.append(button('',key,()=>{
@@ -203,7 +217,7 @@ function inspector(onSelect) {
   },key===mode));
  }
  async function load(){
-  if(!selected)return;
+  if(!selected||paused)return;
   const id=++revision;
   try{
    const raw=await fs.read(files.hour);
@@ -230,9 +244,10 @@ function inspector(onSelect) {
   pendingAt=at??null;
   onSelect(selected);
   revision++;
+  paused=false;
   panel.hidden=!selected;
   history=payload=null;
-  if(!selected){clearPlot();return feed.watch(null);}
+  if(!selected){clearPlot();return feed.watch(null,false);}
   visible.fill(true);
   const ready=setMode(metric||'Traffic');
   if(mode!=='Traffic')plot.replaceChildren(div('empty','Reading history…'));

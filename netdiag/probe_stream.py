@@ -184,7 +184,9 @@ class _Batch:
                     ts = self.time_at(start)
                     if not self.epoch <= ts < self.epoch + 60 or ts > now:
                         continue
-                    output.setdefault(ts, {})[column] = elapsed
+                    # Keep confirmed failures separate from missing or NODATA
+                    # replies. The one-second chart decoder removes the marker.
+                    output.setdefault(ts, {})[column] = -1 if ok is False else elapsed
                     outcomes.append((ts, ok))
                 if len(outcomes) == 3:
                     attempted = [ok for _, ok in outcomes if ok is not None]

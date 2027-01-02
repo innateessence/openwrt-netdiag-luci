@@ -50,15 +50,16 @@ function decodeTraffic(payload,port,generation) {
 }
 
 function createTrafficFeed(onUpdate) {
- let stream=null;
+ let stream=null,running=false;
 
  async function refresh() {
   const s=stream;
-  if(!s||s.busy||document.hidden)return;
-  s.busy=true;
+  if(!running||!s||s.request||document.hidden)return;
+  const request=s.request={};
+  const current=()=>s===stream&&s.request===request;
   try {
    const snapshot=await trafficSnapshot();
-   if(s!==stream)return;
+   if(!current())return;
    const {generation,at}=snapshot;
    if(!generation||!Number.isSafeInteger(at)||at<=0||at>=2**32)throw Error('No live snapshot');
    const now=Date.now();
@@ -67,32 +68,33 @@ function createTrafficFeed(onUpdate) {
     if(now-s.seen>=5000||now<s.seen)s.error='Traffic updates stalled.';
     return;
    }
-   s.seen=now;
-   if(reset) {
-    s.generation=generation;
-    s.points.clear();
-    s.retry=0;
-   }
    // Small polling delays are covered by recent records in the snapshot.
    // After a longer pause (e.g. a hidden tab), backfill only this port.
    const backfill=reset||at-s.at>4||s.retry&&now>=s.retry;
-   s.at=at;
-   s.warning=snapshot.warning;
-   // A fixed browser/router clock offset is harmless once time advances.
-   s.error=reset&&Math.abs(now/1000-snapshot.ts)>15?'Checking traffic freshness…':null;
+   let samples,retry=s.retry;
    if(backfill) {
     try {
      const reply=await fs.exec('/usr/sbin/netdiagctl',['history',s.port]);
-     if(s!==stream)return;
+     if(!current())return;
      if(reply.code!==0)throw Error('History unavailable');
-     const samples=decodeTraffic(JSON.parse(reply.stdout),s.port,generation);
-     for(const [t,values] of samples)if(t<=at)s.points.set(t,values);
-     s.retry=0;
+     samples=decodeTraffic(JSON.parse(reply.stdout),s.port,generation);
+     retry=0;
     }catch(err){
      // Keep streaming even if the larger initial RPC failed.
-     s.retry=Date.now()+15000;
+     retry=Date.now()+15000;
     }
    }
+   if(!current())return;
+   // Commit together so a pause during history backfill keeps the same frame.
+   if(reset)s.points.clear();
+   for(const [t,values] of samples||[])if(t<=at)s.points.set(t,values);
+   s.generation=generation;
+   s.at=at;
+   s.seen=now;
+   s.retry=retry;
+   s.warning=snapshot.warning;
+   // A fixed browser/router clock offset is harmless once time advances.
+   s.error=reset&&Math.abs(now/1000-snapshot.ts)>15?'Checking traffic freshness…':null;
    const port=snapshot.ports[s.port];
    if(!s.warning&&port?.rates?.slice(0,2).some(Number.isFinite)&&
       !port.rates.slice(2,4).some(Number.isFinite))
@@ -104,20 +106,28 @@ function createTrafficFeed(onUpdate) {
    s.points.set(at,port?.rates);
    for(const t of s.points.keys())if(t<=at-3600)s.points.delete(t);
   }catch(err){
-   s.error='Live interface readings unavailable.';
+   if(current())s.error='Live interface readings unavailable.';
   }finally{
-   s.busy=false;
-   if(s===stream)onUpdate();
+   if(current()){
+    s.request=null;
+    onUpdate();
+   }
   }
  }
- function watch(port) {
-  if(port===stream?.port)return;
-  if(stream)poll.remove(refresh);
-  stream=null;
-  if(!port||!native||!cfg?.monitored_interfaces.includes(port))return;
-  stream={port,at:0,points:new Map()};
-  poll.add(refresh,1);
-  return refresh();
+ function watch(port,live){
+  if(port!==stream?.port){
+   if(running)poll.remove(refresh);
+   running=false;
+   stream=port&&native&&cfg?.monitored_interfaces.includes(port)?{port,at:0,points:new Map()}:null;
+  }
+  if(!stream||running===live)return;
+  running=live;
+  if(running){
+   poll.add(refresh,1);
+   return refresh();
+  }
+  poll.remove(refresh);
+  stream.request=null;
  }
  function read(minutes) {
   const s=stream, rows=[];

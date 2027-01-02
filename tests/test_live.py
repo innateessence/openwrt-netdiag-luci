@@ -53,6 +53,12 @@ class PerformanceTests(unittest.TestCase):
         fmt = "<8H" if name == "Loss" else "<" + "f"*len(live.COLUMNS[name]) + "3H"
         return list(struct.iter_unpack(fmt, base64.b64decode(data["data"], validate=True)))
 
+    def test_failed_query_is_not_a_negative_timing_or_missing_result(self):
+        points = {0: {13: -1, 28: -1}, 10: {13: 3, 28: 0}}
+        self.assertEqual(live.grouped(points, 0, 1)[10], -1)
+        self.assertEqual(live.grouped(points, 0, 30)[10], 3)
+        self.assertEqual(live.grouped(points, 0, 30)[25], 0)
+
     def test_live_cadence_and_late_replies_correct_the_prior_bucket(self):
         self.tick(29, [(NOW+29, {10: 100, 11: 100, 26: 0, 27: 100, 38: 0, 35: 100})])
         self.assertEqual(self.series("Loss", 1)[-1], (1, 0, 1, 0, 0, 0, 1, 1))

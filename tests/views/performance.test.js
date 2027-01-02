@@ -146,3 +146,18 @@ test('late corrections replace a lost packet instead of counting a new ping, DNS
   key(root,'ArrowLeft');
   assert.match(byClass(root,'plot').visibleText,/7 ms/);
 });
+
+test('statistics are collapsed until requested and distinguish actual readings from means',async()=>{
+  const {root} = await dashboard();
+  const area = byClass(root,'stats-detail');
+  assert.equal(area.hidden,true);
+  await byClass(root,'stats-open').listeners.click();
+  assert.equal(area.hidden,false);
+  assert.match(area.visibleText,/Saved averages/);
+  assert.doesNotMatch(area.visibleText,/≈/);
+  await change(control(root,'Chart range'),1);
+  assert.match(area.visibleText,/P95 P99/);
+  assert.match(area.visibleText,/WAN download 42 Mb\/s 42 Mb\/s 50 Mb\/s 58 Mb\/s 58 Mb\/s 58 Mb\/s ≈ 12.5 MB/);
+  await button(root,'Loss').listeners.click();
+  assert.match(area.visibleText,/Longest run/);
+});

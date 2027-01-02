@@ -32,6 +32,9 @@ def dashboard_source(*, native=False):
     script = script.replace("// INSERT TRAFFIC FEED", read_resource("luci/traffic.js"))
     script = script.replace("// INSERT PORT INSPECTOR", read_resource("luci/inspector.js"))
     script = script.replace("// INSERT PERFORMANCE FEED", read_resource("luci/performance.js"))
+    script = script.replace("// INSERT PORT TABLE", read_resource("luci/ports.js"))
+    script = script.replace("// INSERT CHART INTERACTION", read_resource("luci/chart-interaction.js"))
+    script = script.replace("// INSERT STATISTICS", read_resource("luci/statistics.js"))
     return view_source(script, dashboard_styles(), **paths)
 
 
@@ -54,7 +57,8 @@ def settings_source(directory):
 
 
 def dashboard_styles():
-    return read_resource("luci/theme.css") + read_resource("luci/dashboard.css")
+    parts = ("theme", "dashboard", "chart-interaction", "statistics", "ports")
+    return "\n".join(read_resource(f"luci/{part}.css") for part in parts)
 
 
 def dashboard_profile(config):

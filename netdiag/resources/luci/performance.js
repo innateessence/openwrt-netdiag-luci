@@ -23,6 +23,10 @@ function fillMetric(row,name,v6,values,pairs,count,checks,failed) {
   row[40].splice(base,6,...pairs);
   values=[0,2,4].map(i=>pairs[i]?lossFraction(pairs[i],pairs[i+1]):null);
  }
+ if(name==='DNS'){
+  row.dnsFailed=values.map(value=>value===-1);
+  values=values.map(value=>value===-1?null:value);
+ }
  values.forEach((value,i)=>row[chartColumn(name,start,six,i)]=Number.isFinite(value)?value:null);
  if(name==='DNS'){
   row[six?34:35]=checks;

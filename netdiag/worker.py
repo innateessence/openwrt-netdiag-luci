@@ -280,6 +280,18 @@ class WorkerWindows(LiveWindows):
                 print(f"Could not restore recent measurements: {exc}", file=sys.stderr, flush=True)
 
 
+def boot_time(path=Path("/proc/stat")):
+    """Use the kernel boot timestamp. A collector restart is not a reboot."""
+    try:
+        with path.open() as lines:
+            for line in lines:
+                if line.startswith("btime "):
+                    return int(line[6:].strip())
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
     data = router.RUNTIME / "data"
     history = router.history_path(profile)
@@ -326,6 +338,7 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
         windows.prepare(history, profile, initial=initial, now=report["ts"], recorded=recorded)
         report["windows"] = windows.update(report["sample"], initial=initial)
     report["profile"] = profile
+    report["boot_at"] = boot_time()
     report["port_hosts"] = port_hostnames(router.NETWORK, profile["monitored_interfaces"])
     router.atomic(router.RUNTIME / "status.json", json.dumps(report))
     persist(profile, read_object(data / "state.json"), report)

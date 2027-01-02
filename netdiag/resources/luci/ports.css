@@ -1,0 +1,110 @@
+#nd .port-panel-controls {justify-content:flex-end;gap:8px 12px}
+#nd .port-column-options {position:relative;color:var(--ink);margin-inline-start:auto}
+#nd .port-column-options summary {
+ display:flex;align-items:center;gap:7px;padding:5px 9px;border:1px solid var(--edge);
+ border-radius:3px;background:var(--paper);font-size:12px;font-weight:550;cursor:pointer;list-style:none;
+}
+#nd .port-column-options summary::-webkit-details-marker {display:none}
+#nd .port-column-options summary::after {
+ content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1px 1px 0;
+ transform:translateY(-2px) rotate(45deg);
+}
+#nd .port-column-options[open] summary::after {transform:translateY(1px) rotate(225deg)}
+#nd .port-column-options summary:hover,#nd .port-column-options[open] summary {background:var(--soft)}
+#nd .port-column-options summary:focus-visible,#nd .port-column-choice input:focus-visible {
+ outline:2px solid var(--blue);outline-offset:2px;
+}
+#nd .port-column-menu {
+ position:absolute;inset-block-start:calc(100% + 5px);inset-inline-end:0;z-index:5;
+ width:230px;padding:10px 12px;background:var(--paper);border:1px solid var(--edge);
+ border-radius:4px;box-shadow:0 2px 8px #0003;
+}
+#nd .port-column-choices {display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;margin:6px 0}
+#nd .port-column-choice {display:flex;align-items:center;gap:6px;min-height:26px;margin:0;color:var(--ink);font-size:12px}
+#nd .port-column-choice input {accent-color:var(--blue);width:14px;height:14px;margin:0}
+#nd .port-column-menu .reset-widths {padding:4px 6px;margin-inline-start:-6px;font-size:12px}
+#nd .port-column-menu .reset-widths:disabled {cursor:default}
+#nd .port-table .port-identity {
+ display:inline-grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px;max-width:100%;
+}
+#nd .port-table .portname {justify-self:start;min-width:0}
+#nd .port-table .pin-port {
+ display:inline-grid;place-content:center;width:24px;height:26px;padding:0;flex:none;
+ border:0;background:transparent;color:var(--muted);
+}
+#nd .port-table .pin-port .iconx {width:14px;height:14px}
+#nd .port-table .pin-port[aria-pressed=true] {color:var(--blue)}
+#nd .port-table .pin-port[aria-pressed=true] .iconx {fill:color-mix(in srgb,currentColor 28%,transparent)}
+#nd .port-table .pin-port:hover {background:var(--paper);color:var(--blue)}
+#nd .port-table .pin-port:focus-visible {outline-offset:-1px}
+#nd .port-table tbody tr:is(:hover,:focus-within) td {
+ background:color-mix(in srgb,var(--blue) 6%,var(--paper));
+}
+#nd .port-table tbody tr:is(:hover,:focus-within) td.chosen {
+ background:color-mix(in srgb,var(--blue) 11%,var(--paper));
+}
+#nd .port-table tbody tr:has([aria-expanded=true]):is(:hover,:focus-within) td {background:transparent}
+#nd .port-table .flow.faded {color:var(--muted);font-weight:500}
+#nd .port-table .counter-new {border-radius:3px;animation:nd-counter-emphasis 6s ease-out}
+@keyframes nd-counter-emphasis {
+ from {background:var(--warning);box-shadow:0 0 0 3px var(--warning)}
+ to {background:transparent;box-shadow:0 0 0 3px transparent}
+}
+@media (prefers-reduced-motion:reduce) {
+ #nd .port-table .counter-new {animation:none;font-weight:750;text-decoration:underline;text-underline-offset:2px}
+}
+#nd .port-table .column-resize {display:none}
+@container dashboard (min-width:702px) {
+ #nd .port-table {max-height:min(60vh,29rem);overflow:auto}
+ #nd .port-table table {border-collapse:separate}
+ #nd .port-table table th {position:sticky;top:0;z-index:1}
+ #nd .port-table table th:is([aria-sort=ascending],[aria-sort=descending]) {
+  background:color-mix(in srgb,var(--sort-accent,var(--blue)) 8%,var(--paper));
+ }
+ #nd .port-table table td {overflow-wrap:anywhere;white-space:normal}
+ #nd .port-table table td:first-child {padding-inline-end:2px}
+ #nd .port-table .porthost {min-width:0}
+ #nd .port-table .column-sort {padding-inline-end:14px}
+ #nd .port-table .sort-title {overflow-wrap:anywhere}
+ #nd .port-table .column-resize {
+  display:block;position:absolute;inset:0 0 0 auto;width:12px;cursor:col-resize;
+  touch-action:none;user-select:none;
+ }
+ #nd .port-table .column-resize::after {
+  content:"";position:absolute;inset:30% 2px;width:2px;border-radius:2px;background:var(--edge);opacity:0;
+ }
+ #nd .port-table th:is(:hover,:focus-within) .column-resize::after,
+ #nd .port-table .column-resize[data-dragging]::after {opacity:1}
+ #nd .port-table .column-resize:is(:hover,:focus-visible,[data-dragging])::after {background:var(--blue)}
+ #nd .port-table .column-resize:focus-visible {outline:2px solid var(--blue);outline-offset:-2px}
+}
+@container measurements (max-width:699px) {
+ #nd .port-table table {width:100% !important;min-width:0 !important}
+ #nd .port-table tbody tr:is(:hover,:focus-within) {background:color-mix(in srgb,var(--blue) 6%,var(--paper))}
+ #nd .port-table tbody tr:is(:hover,:focus-within) td {background:none}
+ #nd .port-table tbody tr:has([aria-expanded=true]):is(:hover,:focus-within) {
+  background:color-mix(in srgb,var(--blue) 10%,var(--paper));
+ }
+ #nd .port-table.filtered-columns tbody tr {display:flex;flex-wrap:wrap;gap:4px 5px}
+ #nd .port-table.filtered-columns tbody tr:has(td:nth-child(n+6):not([hidden]))::after {
+  content:"";flex-basis:100%;order:1;
+ }
+ #nd .port-table.filtered-columns table tbody tr td {
+  flex:1 1 58px;align-self:center;text-align:left;margin-top:0;font-size:12px;
+ }
+ #nd .port-table.filtered-columns table tbody tr td:first-child {flex-basis:81px}
+ #nd .port-table.filtered-columns table tbody tr td:nth-child(n+6) {order:2;flex-basis:44px;align-self:stretch}
+ #nd .port-table.filtered-columns table td:nth-child(3)::before {display:block}
+}
+@container measurements (max-width:535px) {
+ #nd .port-table .port-identity {gap:0}
+ #nd .port-table .pin-port {width:24px;height:24px}
+}
+@container dashboard (max-width:545px) {
+ #nd .port-panel-controls {justify-content:space-between}
+ #nd .port-panel-controls .port-controls {flex:1 1 210px}
+}
+#nd .port-history-actions {justify-content:flex-end;gap:4px}
+#nd .port-history-actions .port-chart-refresh {color:var(--blue)}
+#nd .port-history-actions .port-chart-refresh[aria-pressed=false] {color:var(--amber)}
+#nd .port-history .port-paused {color:var(--amber)}

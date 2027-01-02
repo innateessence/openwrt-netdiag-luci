@@ -1,0 +1,45 @@
+#nd .chart-range-controls,#nd .chart-tools {gap:5px;justify-content:flex-end}
+#nd .chart-tools:not([hidden]) {display:flex;align-items:center;flex-wrap:wrap}
+#nd .chart-tools button {min-width:29px;min-height:30px;padding:3px 6px;font:inherit;font-size:12px}
+#nd .chart-tools button[aria-pressed=true] {color:var(--blue);border-color:var(--blue)}
+#nd .chart-tools button:not(.chart-events):not(.chart-live) {font-size:16px}
+#nd .chart-viewport {margin-top:6px;text-align:right}
+#nd .chart-selection {fill:var(--blue);fill-opacity:.15;stroke:var(--blue);stroke-width:1;pointer-events:none}
+#nd .chart-empty-caption {position:absolute;inset:35% 10px auto;pointer-events:none;text-align:center}
+#nd .plot[data-chart-drag=pan] {cursor:grabbing}
+#nd .plot[data-chart-drag] {user-select:none}
+#nd .chart-band {pointer-events:none;fill:var(--amber);fill-opacity:.11;stroke:var(--amber);stroke-opacity:.58;stroke-width:1}
+#nd .chart-band.speed {stroke:var(--violet);stroke-dasharray:3 3}
+#nd .chart-band.boot {stroke:var(--blue);stroke-dasharray:3 3}
+#nd .chart-band.outage {fill:var(--red);stroke:var(--red)}
+#nd .chart-band.gap {fill:var(--muted);stroke:var(--muted);stroke-opacity:.38;stroke-dasharray:2 4}
+#nd .chart-annotations {position:absolute;inset:0;pointer-events:none}
+#nd .chart-annotations .chart-marker {
+ position:absolute;transform:translateX(-50%);width:22px;height:22px;padding:0;
+ border:0;background:transparent;pointer-events:auto;display:grid;place-items:center;z-index:2
+}
+#nd .chart-marker::before {
+ content:'';width:7px;height:7px;box-sizing:border-box;border:1px solid var(--amber);
+ border-radius:50%;background:var(--paper)
+}
+#nd .chart-marker.speed::before {border-radius:1px;border-color:var(--violet);transform:rotate(45deg)}
+#nd .chart-marker.boot::before {border-radius:1px;border-color:var(--blue)}
+#nd .chart-marker.outage::before {border-color:var(--red)}
+#nd .chart-marker.gap::before {width:8px;height:2px;border-radius:0;border-color:var(--muted)}
+#nd .chart-marker:is(:hover,:focus-visible)::before {outline:1px solid currentColor;outline-offset:2px}
+#nd .chart-marker-detail {
+ position:absolute;bottom:25px;left:8px;right:8px;padding:6px 8px;z-index:4;
+ border:1px solid var(--edge);border-radius:4px;background:var(--paper);color:var(--ink);
+ font-size:12px;overflow-wrap:anywhere
+}
+#nd .chart-instructions {
+ position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+}
+@media (pointer:coarse) {
+ #nd .chart-tools button {min-width:37px;min-height:38px}
+ #nd .chart-annotations .chart-marker {width:29px;height:29px}
+}
+@media (max-width:550px) {
+ #nd .chart-range-controls {flex-wrap:wrap}
+ #nd .chart-viewport {text-align:left}
+}

@@ -72,7 +72,7 @@ class ProbeStreamTests(unittest.TestCase):
         self.put("cloudflare.txt", "Name: cloudflare.com\nAddress: 192.0.2.2\n")
         self.put("openwrt6", "1 501.09 502.00\n")
         self.put("openwrt6.txt", "*** Can't find openwrt.org: No answer\n")
-        self.assertEqual(self.stream.read(1003), [(1001, {13: 40, 14: None, 15: 0, 28: None, 35: 33.33})])
+        self.assertEqual(self.stream.read(1003), [(1001, {13: 40, 14: -1, 15: 0, 28: None, 35: 33.33})])
 
     def test_cycle_rotation_mismatch_and_spool_permissions(self):
         self.put("cf.start", "50000\n")

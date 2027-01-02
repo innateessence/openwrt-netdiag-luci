@@ -382,6 +382,7 @@ if (speedNew && speed.ok) {
         break;
     }
 }
+if (speed!=null) speed.ts=latest;
 watch('speedtest',@ND_SPEEDTEST@ ? now-(lastSuccess ?? speedObservedSince)>=27*3600 : null,
       'No new successful daily speed test recorded in 27 hours',2);
 let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy,

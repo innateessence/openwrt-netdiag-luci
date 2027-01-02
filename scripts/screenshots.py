@@ -103,10 +103,13 @@ def performance_fixtures(traffic):
         end = now // step * step
         start = end - (slots - 1) * step
         data = bytearray()
+        rng = random.Random(step)
         for tick in range(start, end + 1, step):
             elapsed = (tick - now) / 60
-            wave = .7 * math.sin(elapsed / 13) + .2 * math.sin(elapsed / 1.9)
-            data.extend(record.pack(102 + 16 * wave, 20 + 6 * wave, 1, 0, 0))
+            baseline = 22 + 7 * math.sin(elapsed / 31) + 3 * rng.random()
+            burst = max(0, math.sin(elapsed / 63))**9 * (64 + 52 * rng.random())
+            upload = 4 + 4 * rng.random() + max(0, math.sin(elapsed / 43))**15 * 24
+            data.extend(record.pack(baseline + burst, upload, 1, 0, 0))
         series[str(step)] = dict(portion='Traffic', family='4', step=step, at=now, start=start,
                                  generation=traffic['generation'] if step < 180 else None,
                                  profile=PROFILE, data=base64.b64encode(data).decode('ascii'))
@@ -195,6 +198,19 @@ def main():
                     if width == 1280 and uplink and speedtest:
                         page.screenshot(path=str(dest / (tab + '-dark.png')), full_page=True)
                 if tab == 'dashboard' and uplink and speedtest:
+                    # Exercise the expanded states on phone, tablet and desktop.
+                    page.locator('.stats-open').click()
+                    expect(page.locator('.stats-table')).to_be_visible()
+                    page.get_by_role('button', name='Zoom in', exact=True).click()
+                    restore = page.get_by_role('button', name='Return to live range', exact=True)
+                    expect(restore).to_be_visible()
+                    for width in (320, 390, 768, 1280):
+                        page.set_viewport_size({'width': width, 'height': 1000})
+                        page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                    page.get_by_role('button', name='Pan earlier', exact=True).click()
+                    restore.click()
+                    expect(restore).to_be_hidden()
+                    page.locator('.stats-open').click()
                     page.get_by_role('button', name='View history for eth1').click()
                     page.locator('.axis-rate').first.wait_for()
                     for width in (1280, 1024, 760, 390, 320):

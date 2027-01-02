@@ -33,7 +33,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.7.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.8.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -41,11 +41,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.7.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.8.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.7.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.8.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -66,11 +66,21 @@ Select an interface name to open **Recent history**. The **Traffic** dropdown st
 
 The worker keeps one hour of per-second readings in RAM, using up to 72 kB per monitored port even with the dashboard closed. Restarting the worker clears this buffer. Opening the graph polls it every second and leaves the table refresh interval unchanged. Errors, drops, carrier changes and negotiated speed still use saved minute samples. **CRC Errors** counts new receive-side CRC errors since the preceding valid sample. A dash means no measurement.
 
+Pin a port to keep it above the sorted rows. Use **Columns** to select visible fields or reset widths. Drag a header divider or focus it and press the arrow keys to resize. Changes stay in this browser. The table holds its order while you interact with a row. Rates keep updating. Pause an open port chart separately from the table and Performance.
+
 The split uses passive counters in a separate nftables table named `netdev netdiag_luci`. On LAN ports it compares the remote IPv4 or IPv6 address with directly attached local networks and the router’s own addresses, then applies the measured WAN share to each direction’s byte rate. The counters do not change forwarding decisions. Remote subnets, VPNs or tagged traffic can affect classification. Traffic switched entirely outside the measured interface is invisible. Where counters are unavailable or hardware flow offloading is detected, use **Both** for interface totals.
 
 ### Hostnames
 
 The dashboard combines LuCI host hints and DHCP names with local neighbor and bridge forwarding tables. A port behind a switch or AP may show several devices, up to eight names per port. Silent devices and peers without a known name may appear as **Unknown**. Set a **Display name** beside any interface to override the detected names. Clear it and save to restore automatic labeling. These names only affect this app.
+
+## Inspect a chart
+
+Drag across a time interval to zoom, or use **+**. The selected window stays in place while collection continues. Use the arrows to pan, return to the previous zoom or choose **Live range**. Double-click the plot to reset. A finer series loads when the router has readings for the selected times.
+
+Click or tap a reading to pin it. With keyboard focus on the chart, use the arrow keys to inspect a point, Enter to pin it, Escape to dismiss it and Shift with the arrow keys to pan. Click a legend entry to hide a line or double-click to isolate it. **Events** shows known incidents, the last recorded speed test, boot time and gaps. A gap means measurements are absent.
+
+Expand **Statistics** for the visible interval. A one-second view can show individual readings, nearest-rank P95 and P99, per-domain DNS failures, longest consecutive packet loss and estimated traffic volume. DNS lookups without AAAA records are excluded from failures. Where only averages survive, the table summarizes plotted values and leaves unavailable observation-level statistics blank.
 
 ## Live measurements
 

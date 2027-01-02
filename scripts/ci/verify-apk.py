@@ -131,7 +131,9 @@ def check_payload(package, apk, archive_files):
             expect(attrs.st_uid == attrs.st_gid == 0, f'wrong extracted owner for {name}')
         styles = ROOT / 'netdiag/resources/luci'
         palette = (styles / 'theme.css').read_bytes()
-        expect((root / view_base / 'netdiag-app.css').read_bytes() == palette + (styles / 'dashboard.css').read_bytes(),
+        parts = ('theme', 'dashboard', 'chart-interaction', 'statistics', 'ports')
+        bundled = b'\n'.join((styles / f'{part}.css').read_bytes() for part in parts)
+        expect((root / view_base / 'netdiag-app.css').read_bytes() == bundled,
                'wrong dashboard theme or stylesheet')
         for name, source in sources.items():
             content = source.read_bytes()
