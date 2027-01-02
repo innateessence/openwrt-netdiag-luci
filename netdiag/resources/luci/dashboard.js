@@ -100,6 +100,9 @@ const icons={
  down:'M12 3v17m-7-7 7 7 7-7', up:'M12 21V4m-7 7 7-7 7 7'
 };
 const colors=['var(--blue)','var(--teal)','var(--violet)'];
+// Match the directions in Monitored interfaces, including comparison plots.
+const trafficColors=['var(--green)','var(--blue)'];
+const seriesColors=metric=>metric==='Traffic'?trafficColors:colors;
 function el(tag,cls,...parts) {
  const n=document.createElement(tag);
  if(cls) n.className=cls;
@@ -646,6 +649,7 @@ function lossSummary(history,ipv6) {
 }
 function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricName,ipv6)) {
  const [defaultUnit,start,...labels]=spec;
+ const palette=seriesColors(metricName);
  const traffic=defaultUnit==='Mb/s', unit=traffic?chartUnit(h,start):defaultUnit;
  const family=ipv6Charts[metricName]?(ipv6?' IPv6':' IPv4'):'';
  // New AP6 columns are appended to keep existing IPv6 offsets unchanged.
@@ -689,7 +693,7 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  }
  for(const i of all) {
    let path='',last=-2,only=null;
-   const point=(idx,v)=>svg('circle',{cx:x(idx),cy:y(v),r:3.1,fill:colors[i],stroke:'var(--paper)','stroke-width':1});
+   const point=(idx,v)=>svg('circle',{cx:x(idx),cy:y(v),r:3.1,fill:palette[i],stroke:'var(--paper)','stroke-width':1});
    for(const r of rows) {
     const k=at(r[0]),v=value(r,i);
     if(!Number.isFinite(v))continue;
@@ -697,7 +701,7 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
     only=k===last+1?null:[k,v];
     path+=(k===last+1?'L':'M')+x(k).toFixed(1)+' '+y(v).toFixed(1);last=k;
    }
-   if(path) g.append(svg('path',{d:path,stroke:colors[i],'stroke-width':1.9,'stroke-linejoin':'round','stroke-linecap':'round',fill:'none'}));
+   if(path) g.append(svg('path',{d:path,stroke:palette[i],'stroke-width':1.9,'stroke-linejoin':'round','stroke-linecap':'round',fill:'none'}));
    if(only)g.append(point(...only));
  }
  const mark=svg('g',{}), tip=div('tip');tip.hidden=true;
@@ -712,9 +716,9 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    if(!samples)tip.append('No sample');
    else for(const i of all) {
      const v=value(r,i);
-     if(Number.isFinite(v))mark.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:colors[i]}));
+     if(Number.isFinite(v))mark.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:palette[i]}));
      const text=traffic?speedLabel(r[start+i]):loss&&Number.isFinite(v)?percentageNumber(v)+' %':val(v,2,' '+unit);
-     tip.append(row(sp('rowx',dot(colors[i]),labels[i]),el('strong','',text)));
+     tip.append(row(sp('rowx',dot(palette[i]),labels[i]),el('strong','',text)));
    }
    if(samples)tip.append(cap(sampleLabel(samples,sampleColumns[metricName]!=null&&!Array.isArray(r[41]))));
    tip.hidden=false;
@@ -1031,7 +1035,7 @@ return view.extend({
     if(!comparison.hidden){
       const [unit,offset,...names]=chartSpec(compareMode,ipv6);
       compareTitle.textContent=compareMode+' · '+(compareMode==='Traffic'?chartUnit(history):unit);
-      compareLegend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(colors[i]),name)));
+      compareLegend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(seriesColors(compareMode)[i]),name)));
       cursors.push(draw(comparePlot,history,compareMode,new Set(),ipv6,scrub));
     }
   }
@@ -1046,7 +1050,7 @@ return view.extend({
     const family=mode==='DNS'?(ipv6?'AAAA':'A'):(ipv6?'IPv6':'IPv4');
     const scope=ipv6Charts[mode]?family+' · ':'';
     legend.replaceChildren(...names.map((n,i)=>{
-      const b=button('',[dot(colors[i]),n],()=>{
+      const b=button('',[dot(seriesColors(mode)[i]),n],()=>{
         if(hidden.has(i))hidden.delete(i);
         else if(hidden.size<names.length-1)hidden.add(i);
         b.setAttribute('aria-pressed',String(!hidden.has(i)));chartNote();paint();

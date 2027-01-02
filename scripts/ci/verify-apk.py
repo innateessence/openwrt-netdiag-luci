@@ -129,10 +129,16 @@ def check_payload(package, apk, archive_files):
             expect(stat.S_ISREG(attrs.st_mode), f'{name} must be a regular file')
             expect(stat.S_IMODE(attrs.st_mode) == archive_files[name], f'wrong extracted mode for {name}')
             expect(attrs.st_uid == attrs.st_gid == 0, f'wrong extracted owner for {name}')
+        styles = ROOT / 'netdiag/resources/luci'
+        palette = (styles / 'theme.css').read_bytes()
+        expect((root / view_base / 'netdiag-app.css').read_bytes() == palette + (styles / 'dashboard.css').read_bytes(),
+               'wrong dashboard theme or stylesheet')
         for name, source in sources.items():
             content = source.read_bytes()
+            if name == f'{view_base}/netdiag-settings.css':
+                content = palette + content
             if name == f'{view_base}/netdiag-settings.js':
-                digest = hashlib.sha256(source.with_suffix('.css').read_bytes()).hexdigest()[:16]
+                digest = hashlib.sha256(palette + source.with_suffix('.css').read_bytes()).hexdigest()[:16]
                 content = content.replace(b'@ND_CSS_REVISION@', digest.encode())
             expect((root / name).read_bytes() == content, f'wrong content for {name}')
         for view in ('netdiag-app', 'netdiag-settings'):

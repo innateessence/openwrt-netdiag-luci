@@ -133,6 +133,15 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout, b"verified\n")
 
+    def test_legacy_stylesheet_and_cache_key_include_the_shared_theme(self):
+        files = bundle_files(self.config)
+        styles = files["dashboard.css"]
+        self.assertEqual(styles, dashboard_styles())
+        self.assertIn("--background-color-high", styles)
+        revision = hashlib.sha256(styles.encode()).hexdigest()[:16]
+        self.assertIn("netdiag.css", files["dashboard.js"])
+        self.assertIn("?v=" + revision, files["dashboard.js"])
+
     @unittest.skipUnless(shutil.which("node"), "Node is optional")
     def test_shared_dashboard(self):
         self.assertIn("#nd", dashboard_styles())

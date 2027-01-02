@@ -1,0 +1,42 @@
+/* LuCI Bootstrap defines these colors on the page. Keep the variables
+   scoped to our two views so theme switches also recolor existing plots. */
+#nd, #nd-settings {
+  color-scheme: light;
+  --nd-font: var(--font-sans, "Helvetica Neue", Helvetica, Arial, sans-serif);
+  --paper: var(--background-color-high, #fff);
+  --soft: var(--background-color-low, #f5f5f5);
+  --ink: var(--text-color-high, #404040);
+  --strong: var(--text-color-highest, #000);
+  --muted: color-mix(in srgb, var(--ink) 84%, var(--paper));
+  --line: var(--border-color-medium, #ddd);
+  --edge: var(--border-color-high, #ccc);
+  --primary: var(--primary-color-high, #1976d2);
+  --on-primary: var(--on-primary-color, var(--paper));
+  --blue: var(--primary-color-medium, #1564c0);
+  --green: var(--success-color-low, #007936);
+  --amber: color-mix(in srgb, var(--warn-color-high, #efbd0b) 52%, var(--strong));
+  --red: var(--error-color-low, #d00000);
+  --healthy: color-mix(in srgb, var(--green) 10%, var(--paper));
+  --warning: color-mix(in srgb, var(--amber) 10%, var(--paper));
+  --teal: var(--green);
+  --violet: #7954ac;
+}
+
+/* Use the sampled body background only on themes without data-darkmode.
+   Lift status colors slightly for small text on dark, tinted surfaces. */
+html[data-darkmode="true"] :is(#nd, #nd-settings),
+html:not([data-darkmode]) :is(#nd, #nd-settings).nd-dark {
+  color-scheme: dark;
+  --paper: var(--background-color-high, #222);
+  --soft: var(--background-color-low, #2c2c2c);
+  --ink: var(--text-color-high, #bfbfbf);
+  --strong: var(--text-color-highest, #fff);
+  --line: var(--border-color-medium, #444);
+  --edge: var(--border-color-high, #555);
+  --primary: var(--primary-color-high, #4da1c0);
+  --blue: var(--primary);
+  --green: color-mix(in srgb, var(--success-color-high, #00a66c) 85%, var(--strong));
+  --amber: color-mix(in srgb, var(--warn-color-high, #a69461) 80%, var(--strong));
+  --red: color-mix(in srgb, var(--error-color-high, #d15653) 70%, var(--strong));
+  --violet: #c5a5f7;
+}

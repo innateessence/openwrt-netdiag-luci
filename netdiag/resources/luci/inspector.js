@@ -1,7 +1,7 @@
 // Selected interface. Per-second rates and slower diagnostic counters use separate sources.
 const portSeries=[
- {label:'Download',color:'var(--green)',column:1},
- {label:'Upload',color:'var(--blue)',column:2}
+ {label:'Download',color:trafficColors[0],column:1},
+ {label:'Upload',color:trafficColors[1],column:2}
 ];
 
 function portClock(ts) {

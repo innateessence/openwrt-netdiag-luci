@@ -986,3 +986,30 @@ test('saved long windows use measured coverage, separate retention and DNS denom
   await group.children[0].listeners.click();
   assert.match(root.visibleText,/10 of 10 WAN replies/);
 });
+
+test('traffic uses download green and upload blue across legends, lines, tooltips and comparisons', async () => {
+  const row = Array(24).fill(null);
+  Object.assign(row, {0: timestamp, 1: 1, 2: 0, 3: 0, 4: 4, 5: 7, 16: 80, 17: 8});
+  const chart = {version: 2, start: timestamp - 300, at: timestamp, slots: 2, step: 300, rows: [row], profile};
+  const view = createView('dashboard-native', {
+    [paths.config]: profile, [paths.status]: report(), [paths.service]: running, [paths.chart]: chart,
+  });
+  const root = await view.render();
+  const find = cls => root.walk().find(n => n.className === cls);
+  const palette = ['var(--green)', 'var(--blue)'];
+  const strokes = plot => plot.walk().filter(n => n.tagName === 'path').map(n => n.attributes.stroke);
+  const dots = node => node.walk().filter(n => n.className === 'dot').map(n => n.style.background);
+  const plot = find('plot');
+  change(select(root, 'Compare with'), 'Traffic');
+  const comparison = find('comparison-section');
+  assert.deepEqual(strokes(plot), ['var(--blue)', 'var(--teal)']);
+  assert.deepEqual(strokes(comparison), palette);
+  assert.deepEqual(dots(comparison), palette);
+  action(root, 'Traffic').listeners.click();
+  assert.deepEqual(strokes(plot), palette);
+  assert.deepEqual(dots(find('legend')), palette);
+  plot.onkeydown({key: 'End', preventDefault() {}});
+  assert.deepEqual(dots(plot), palette);
+  action(root, 'WAN download').listeners.click();
+  assert.deepEqual(strokes(plot), ['var(--blue)']);
+});

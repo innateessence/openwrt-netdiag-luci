@@ -40,15 +40,20 @@ def view_source(script, stylesheet, **paths):
     return substitute(script, {**paths, "CSS_REVISION": revision})
 
 
+def settings_styles(directory):
+    """Inline the shared palette so LuCI needs just one stylesheet per page."""
+    return read_resource("luci/theme.css") + (directory / "netdiag-settings.css").read_text(encoding="utf-8")
+
+
 def settings_source(directory):
     return view_source(
         (directory / "netdiag-settings.js").read_text(encoding="utf-8"),
-        (directory / "netdiag-settings.css").read_text(encoding="utf-8"),
+        settings_styles(directory),
     )
 
 
 def dashboard_styles():
-    return read_resource("luci/dashboard.css")
+    return read_resource("luci/theme.css") + read_resource("luci/dashboard.css")
 
 
 def dashboard_profile(config):
@@ -73,6 +78,8 @@ def legacy_assets(config):
             text = dashboard_profile(config)
         elif name == "dashboard.js":
             text = dashboard_source()
+        elif name == "dashboard.css":
+            text = dashboard_styles()
         else:
             text = render(read_resource(item["source"]))
         assets.append((name, item["target"], item["mode"], text))

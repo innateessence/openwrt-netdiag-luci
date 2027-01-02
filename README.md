@@ -2,6 +2,7 @@
 
 Open **Status → Diagnostic Dashboard** in LuCI. The **Dashboard** tab shows live interface rates, link health, latency, packet loss, DNS timing and incident history. Use **Settings** to change monitoring without SSH. The [prebuilt package](https://github.com/innateessence/openwrt-netdiag-luci/releases) retains the name `luci-app-netdiag` so existing installations can upgrade in place.
 
+- **Appearance** — Dashboard and Settings follow LuCI’s Bootstrap light and dark modes, including automatic changes. Green marks downloads and blue marks uploads across the interface table, traffic charts and comparisons.
 - **Live traffic** — Refresh the dashboard and the Monitored interfaces table independently. Both menus offer Off, 1, 2, 3, 5, 10, 15, 30 or 60 seconds. The defaults are 30 seconds for the dashboard and 2 seconds for interfaces. Open a port to see its traffic update every second, independently of both refresh menus. Polling pauses in hidden tabs.
 - **Sort interfaces** — Click a heading or use **Sort by** on mobile. Click again to reverse the order. Live updates maintain the selected order across units. Unavailable values sort last. **Errors** and **Drops** can rank combined counts, RX only or TX only. **Reset order** restores the configured order. The browser remembers sorting when local storage is available.
 - **Download and upload** — Green ↓ is traffic arriving from the WAN or going out to a LAN device. Blue ↑ is traffic sent to the WAN or coming in from a LAN device. Every monitored interface except the configured WAN uses the LAN convention. Choose **LAN**, **WAN** or **Both** to see local, internet or combined rates for each port. Error, missed packet, drop and carrier counters stay visible.
@@ -31,7 +32,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.5.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.5.1** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -39,11 +40,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.5.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.5.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.5.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.5.1.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.

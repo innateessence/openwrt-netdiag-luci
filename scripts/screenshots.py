@@ -99,6 +99,7 @@ def main():
     dest = ROOT / 'docs/screenshots'
     dest.mkdir(parents=True, exist_ok=True)
     check_layout = (ROOT / 'scripts/preview/check-layout.js').read_text(encoding='utf-8')
+    check_theme = (ROOT / 'scripts/preview/check-theme.js').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         package = Path(temp) / 'package'
         stage(package)
@@ -167,6 +168,8 @@ def main():
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                         if width == 1280:
                             page.locator('.port-history').screenshot(path=str(dest / 'traffic-dark.png'))
+                if uplink and speedtest:
+                    page.evaluate(check_theme, tab)
                 if errors:
                     raise RuntimeError(errors)
                 page.close()
