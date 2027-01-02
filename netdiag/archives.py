@@ -242,6 +242,7 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
     usage = UsageDay(start // DAY, profile.get("monitored_interfaces", ())) if 900 in steps else None
     buckets = {step: {} for step in steps}
     observation = bytearray(insights.DAY_MINUTES) if 900 in steps else None
+    targets = insights.TargetDay() if 900 in steps else None
     revisit = None
     try:
         reader, opened = _open(path)
@@ -272,6 +273,7 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
                     continue
                 if observation is not None:
                     insights.record(observation, row, profile["wan_interface"])
+                    targets.record(row, profile)
                 batch = _Batch(row, profile, probes, system)
                 for step, points in buckets.items():
                     key = timestamp // step * step
@@ -304,6 +306,9 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
                        "rows": rows, "digest": hashlib.sha256(rows.encode()).hexdigest()}
         if step == 900:
             built[step]["observation"] = "".join(format(code, "x") for code in observation)
+            counts = targets.packed()
+            built[step]["target_counts_v1"] = counts
+            built[step]["target_digest"] = hashlib.sha256(counts.encode()).hexdigest()
     return built
 
 
@@ -315,6 +320,12 @@ def _intact(value):
     rows = value.get("rows") if isinstance(value, dict) else None
     return (isinstance(rows, str) and rows.isascii()
             and hashlib.sha256(rows.encode()).hexdigest() == value.get("digest"))
+
+
+def _targets_intact(value):
+    counts = value.get("target_counts_v1")
+    return (insights.target_day_present(counts)
+            and hashlib.sha256(counts.encode()).hexdigest() == value.get("target_digest"))
 
 
 def _valid_rows(rows, start, at, step):
@@ -391,6 +402,9 @@ def refresh(history, profile, through, *, cancelled=None):
     active = {}
     cached, days = {}, {step: {} for step in SLOTS}
     earliest = {step: max(0, _edge(step, through) // DAY) for step in SLOTS}
+    # The oldest availability minutes can precede the first 15-minute chart
+    # bucket. Keep the preceding minute too, for outages already in progress.
+    earliest[900] = min(earliest[900], max(0, through // DAY - insights.HISTORY_DAYS))
     for step in SLOTS:
         old = _read(step, fingerprint)
         if old and old.get("source") == source and old["at"] <= through:
@@ -417,6 +431,7 @@ def refresh(history, profile, through, *, cancelled=None):
                 old = cached.get(step)
                 value = old["days"].get(name) if old else None
                 if (_intact(value) and value.get("stamp") == stamp
+                        and (step != 900 or _targets_intact(value))
                         and (value.get("revisit") is None or
                              (_counter(value["revisit"]) and value["revisit"] > through))):
                     days[step][name] = value
@@ -445,11 +460,14 @@ def refresh(history, profile, through, *, cancelled=None):
         native.atomic(_chart_file(step), payload)
     # Reuse the existing incremental journal scan. Read only the compact
     # minute states when updating coverage and reconciling missing dates.
-    series_days = [(date.fromisoformat(name).toordinal() - EPOCH, value.get("observation"))
-                   for name, value in days[900].items()]
     if cancelled is None or not cancelled():
+        dated = [(date.fromisoformat(name).toordinal() - EPOCH, value)
+                 for name, value in days[900].items()]
         result = dict(profile=profile, at=through,
-                      availability=insights.availability(series_days, through),
+                      availability=insights.availability(
+                          ((day, value.get("observation")) for day, value in dated), through),
+                      targets=insights.target_windows(
+                          ((day, value.get("target_counts_v1")) for day, value in dated), through),
                       load=insights.load_latency(profile, through))
         native.atomic(native.RUNTIME / "charts" / "insights.json",
                       json.dumps(result, separators=(",", ":"), allow_nan=False))

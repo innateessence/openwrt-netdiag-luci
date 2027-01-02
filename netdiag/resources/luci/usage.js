@@ -1,6 +1,6 @@
 const usageCalendar=[
  ['today','Today'],['yesterday','Yesterday'],['week','This week'],['month','This month'],
- ['last-month','Last month'],['billing','Custom billing cycle']
+ ['last-month','Last month'],['billing','Billing cycle']
 ];
 
 function usageRange(choice,billing,now=new Date()){
@@ -158,23 +158,59 @@ function shareableDiagnostics(report,history,metric,v6,profile,usage,scope='Both
   chart:shareableChart(history,metric,v6,120,scope),incidents:{active,journal},usage:usageSummary};
 }
 
-function usagePanel(prefs){
+function usagePanel(prefs,{setScope,exportWanHistory,canExportWanHistory}={}){
  let selected=prefs?.get('usageRange')??preference('usageRange',[...usageCalendar.map(([value])=>value),...rollingSizes.map(String)],'today');
  let billing=prefs?.get('usageBillingDay')??Number(preference('usageBillingDay',Array.from({length:31},(_,i)=>String(i+1)),'1'));
  let report=null,history=null,metric=null,ipv6=false,result=null;
- let request=0,dailyRequest=0,selection=null,dailyPort=null,busy=false;
- const summary=el('summary','spread usage-heading',sp('labelx','Traffic usage and exports'));
- const panel=el('details','panel section usage-panel report-panel',summary);
- const status=div('caption usage-status');
- status.setAttribute('role','status');
- const data=div('usage-data'),daily=div('usage-daily'),dayResult=div('usage-day-result');
- const range=selectControl('Usage range',[...usageCalendar,...rollingSizes.map(value=>[String(value),rangeLabel(value)])],
-  selected,value=>{
-   selected=value;
-   prefs?.save('usageRange',value);
-   billingControl.hidden=value!=='billing';
-   return load();
-  });
+ let request=0,dailyRequest=0,dailyPort=null,dailyData=null,busy=false,started=false;
+ let opened=true,sort='total',descending=true,showAllDays=false;
+ const panel=div('panel section usage-panel');
+ const body=div('usage-body');
+ body.id='nd-usage-body';
+ const toggle=button('usage-toggle','Traffic usage',()=>setOpen(!opened));
+ toggle.setAttribute('aria-expanded','true');
+ toggle.setAttribute('aria-controls',body.id);
+ const summary=sp('usage-summary');
+ summary.hidden=true;
+ const status=div('usage-status'),messages=div('usage-messages'),announce=sp('usage-sr');
+ status.hidden=messages.hidden=true;
+ announce.setAttribute('role','status');
+ const dayResult=div('usage-day-result');
+ dayResult.id='nd-usage-day-result';
+ const dayCell=el('td','',dayResult),dayRow=el('tr','usage-day-row',dayCell);
+ const narrow=window.matchMedia?.('(max-width: 659px)'),compact=window.matchMedia?.('(max-width: 490px)');
+ const resizeDay=()=>{dayCell.colSpan=compact?.matches?3:narrow?.matches?4:5;};
+ narrow?.addEventListener?.('change',resizeDay);
+ compact?.addEventListener?.('change',resizeDay);
+ resizeDay();
+ const scopeControls=div('usage-scope');
+ scopeControls.setAttribute('role','group');
+ scopeControls.setAttribute('aria-label','Dashboard traffic scope');
+ if(setScope)for(const scope of scopes){
+  const option=button('',scope,()=>setScope(scope),scope===trafficScope);
+  option.title={LAN:'Local traffic',WAN:'Internet traffic',Both:'Local and internet traffic'}[scope];
+  scopeControls.append(option);
+ }
+ const range=el('select','usage-range');
+ range.setAttribute('aria-label','Usage range');
+ const addRanges=(label,choices)=>{
+  const group=el('optgroup','');group.label=label;
+  for(const [value,text] of choices){
+   const option=el('option','',text);option.value=value;
+   group.append(option);
+  }
+  range.append(group);
+ };
+ addRanges('Rolling',rollingSizes.map(value=>[String(value),rangeLabel(value)]));
+ addRanges('Calendar',usageCalendar);
+ range.value=selected;
+ range.addEventListener('change',()=>{
+  selected=range.value;
+  prefs?.save('usageRange',selected);
+  billingControl.hidden=selected!=='billing';
+  setOpen(true,false);
+  return load();
+ });
  const day=el('input','usage-billing-day');
  day.type='number';day.min=1;day.max=31;day.step=1;day.value=billing;
  day.setAttribute('aria-label','Billing cycle start day');
@@ -183,12 +219,35 @@ function usagePanel(prefs){
   if(!Number.isInteger(value)||value<1||value>31){day.value=billing;return;}
   billing=value;
   prefs?.save('usageBillingDay',billing);
+  setOpen(true,false);
   return load();
  });
- const billingControl=el('label','rowx',sp('caption','Cycle start day'),day);
+ const billingControl=el('label','usage-billing',sp('caption','Cycle start day'),day);
  billingControl.hidden=selected!=='billing';
- const reload=button('','Refresh usage',()=>load());
- const csv=button('','Usage CSV',()=>{
+ const menu=div('usage-menu');
+ menu.hidden=true;
+ menu.id='nd-usage-menu';
+ const exportButton=button('usage-export','Export',()=>{
+  if(!menu.hidden){setMenu(false);return;}
+  const pending=setOpen(true);
+  setMenu(true);
+  return pending;
+ });
+ exportButton.setAttribute('aria-expanded','false');
+ exportButton.setAttribute('aria-controls',menu.id);
+ const exportBox=div('usage-export-box',exportButton,menu);
+ function setMenu(show,focus=false){
+  if(show)syncWanExport();
+  menu.hidden=!show;
+  exportButton.setAttribute('aria-expanded',String(show));
+  if(focus)exportButton.focus?.();
+ }
+ const menuAction=(label,run)=>button('',label,()=>{
+  setMenu(false,true);
+  return run();
+ });
+ const reload=menuAction('Refresh usage',()=>load());
+ const csv=menuAction('Usage CSV',()=>{
   if(!result)return;
   const rows=[['Interface','Traffic scope','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
    'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals',
@@ -200,7 +259,7 @@ function usagePanel(prefs){
   }
   usageDownload('netdiag-usage.csv','text/csv;charset=utf-8',usageCsv(rows));
  });
- const chart=button('','Chart CSV',()=>{
+ const chart=menuAction('Chart CSV',()=>{
   const data=shareableChart(history,metric,ipv6,Infinity,trafficScope);
   if(!data)return;
   const filtered=chartGroups.Ports.includes(metric);
@@ -212,28 +271,72 @@ function usagePanel(prefs){
    ...data.readings.map(([at,...values])=>[iso(at),...(filtered?[port]:[]),...(data.scope?[data.scope]:[]),...values])];
   usageDownload('netdiag-chart.csv','text/csv;charset=utf-8',usageCsv(rows));
  });
- const reportButton=button('','Shareable diagnostics',()=>{
+ const reportButton=menuAction('Shareable diagnostics',()=>{
   if(!cfg?.enabled||!report)return;
   const payload=shareableDiagnostics(report,history,metric,ipv6,cfg,result,trafficScope);
   usageDownload('netdiag-diagnostics.json','application/json;charset=utf-8',JSON.stringify(payload,null,2)+'\n');
  });
  reportButton.title='Download a report with identifying fields removed';
- const closeDays=button('','Close daily breakdown',()=>{
-  dailyRequest++;
-  dailyPort=null;
-  daily.hidden=true;
-  dayResult.replaceChildren();
+ const dailyCsv=menuAction('Daily usage CSV',exportDays);
+ dailyCsv.title='Expand an interface to load its daily usage';
+ const wanCsv=exportWanHistory?menuAction('WAN history CSV',exportWanHistory):null;
+ function syncWanExport(){if(wanCsv)wanCsv.disabled=canExportWanHistory?!canExportWanHistory():false;}
+ menu.append(...[csv,dailyCsv,wanCsv,chart,reportButton,reload].filter(Boolean));
+ exportBox.addEventListener('focusout',event=>{
+  if(event.relatedTarget&&!exportBox.contains(event.relatedTarget))setMenu(false);
  });
- daily.hidden=true;
- daily.append(div('rowx',closeDays),dayResult);
- panel.append(div('usage-body',
-  div('rowx usage-controls',el('label','rowx',sp('caption','Usage range'),range),billingControl,reload),
-  status,data,daily,
-  div('rowx usage-actions',csv,chart,reportButton)));
- panel.ontoggle=()=>{if(panel.open&&!result&&!busy)return load({preserveDaily:true});};
+ document.addEventListener?.('click',event=>{
+  if(!menu.hidden&&!exportBox.contains(event.target))setMenu(false);
+ });
+ panel.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!menu.hidden){event.stopPropagation();setMenu(false,true);}
+ });
+
+ const columns=[['name','Interface'],['down','Download','↓'],['up','Upload','↑'],['total','Total'],['coverage','Coverage']];
+ const pinned=el('tbody','usage-wan'),ports=el('tbody','usage-ports');
+ const headings=columns.map(([key,label,arrow])=>{
+  const icon=arrow?sp('usage-'+key,arrow):null;
+  icon?.setAttribute('aria-hidden','true');
+  const control=button('',[icon,label],()=>{
+   descending=sort===key?!descending:key!=='name'&&key!=='coverage';
+   sort=key;
+   renderUsage();
+  });
+  const heading=el('th',key==='coverage'?'usage-coverage':'',control);
+  heading.scope='col';
+  return heading;
+ });
+ const table=el('table','usage-table',el('thead','',el('tr','',headings)),pinned,ports);
+ table.setAttribute('aria-label','Traffic usage by interface');
+ const footerRange=sp('usage-window');
+ const help=div('usage-help',el('p','',
+  'Download and upload follow the device. Coverage counts complete intervals measured in each direction. Port names and roles reflect the current profile. ',
+  'WAN and LAN splits on LAN ports are estimates. Traffic may cross multiple interfaces, so the same bytes can appear in several rows. The two colors show the download and upload share of each row.'));
+ help.id='nd-usage-help';
+ help.hidden=true;
+ const how=button('usage-how','How usage is counted',()=>{
+  help.hidden=!help.hidden;
+  how.setAttribute('aria-expanded',String(!help.hidden));
+ });
+ how.setAttribute('aria-expanded','false');
+ how.setAttribute('aria-controls',help.id);
+ const footer=div('usage-footer',footerRange,how);
+ table.hidden=footer.hidden=true;
+ body.append(status,table,messages,footer,help,announce);
+ panel.append(div('usage-heading',el('h2','',toggle),summary,
+  div('usage-controls',setScope?scopeControls:null,range,exportBox),billingControl),body);
+
+ function setOpen(next,fetch=true){
+  const wasOpen=opened;
+  opened=next;
+  summary.hidden=next;
+  body.hidden=!next;
+  toggle.setAttribute('aria-expanded',String(next));
+  if(!next){setMenu(false);return;}
+  if(fetch&&!wasOpen&&!result&&!busy)return load({preserveDaily:true});
+ }
 
  function iso(at){return new Date(at*1000).toISOString();}
- const when=at=>displayClock.label(at,{date:true,year:true,seconds:true});
  function bytes(value){
   if(value==null)return '—';
   const exact=BigInt(value).toLocaleString()+' B';
@@ -247,8 +350,43 @@ function usagePanel(prefs){
   return label;
  }
  const coverage=(covered,span)=>!span?'—':covered>0&&covered*1000<span?'<0.1%':Math.floor(covered*1000/span)/10+'%';
- function reading(value,span){
-  return [bytes(value[0]),coverage(value[1],span)+(value[2]?' · overlap':'')];
+ function byteTotal(down,up){
+  return down==null&&up==null?null:BigInt(down??0)+BigInt(up??0);
+ }
+ function totalLabel(down,up){
+  const total=byteTotal(down,up);
+  if(total===null||down!=null&&up!=null)return bytes(total);
+  const partial=sp('', '≥',bytes(total));
+  partial.title='Only one direction was measured';
+  return partial;
+ }
+ function mixBar(down,up){
+  if(down==null||up==null)return null;
+  const total=byteTotal(down,up);
+  if(total===0n)return null;
+  const percent=100*Number(down)/Number(total);
+  const share=el('i','');
+  share.style.width=percent+'%';
+  const mix=div('usage-mix',share);
+  mix.setAttribute('role','img');
+  mix.setAttribute('aria-label',val(percent,1,'% download')+', '+val(100-percent,1,'% upload'));
+  return mix;
+ }
+ function rateCell(counter,span){
+  const info=el('small',counter[1]*100/span<95?'usage-warn':'',coverage(counter[1],span)+' covered');
+  return el('td','usage-rate',bytes(counter[0]),info);
+ }
+ function coverageCell(down,up,span){
+  const downPct=coverage(down[1],span),upPct=coverage(up[1],span);
+  const cell=el('td','usage-coverage'+(Math.min(down[1],up[1])*100/span<95?' usage-warn':''));
+  if(downPct===upPct)cell.append(downPct);
+  else for(const [arrow,dir,pct] of [['↓','Download',downPct],['↑','Upload',upPct]]){
+   const amount=sp('',arrow,' ',el('b','',pct));
+   amount.setAttribute('aria-label',dir+' '+pct);
+   cell.append(amount);
+  }
+  cell.title='Download '+down[1].toLocaleString()+' s · Upload '+up[1].toLocaleString()+' s';
+  return cell;
  }
  function validCounter(pair,span){
   return Array.isArray(pair)&&pair.length===3&&
@@ -292,38 +430,116 @@ function usagePanel(prefs){
   if(port)result.daily_flows=paired(result.days,result.daily_flows);
   return result;
  }
- function renderUsage(){
-  const {start,end,flows,legacy,limited,scope,split_limited}=result;
-  const scopeLabel=usageScopeLabel(scope);
-  const span=end-start;
-  status.textContent=scopeLabel+' · '+when(start)+' – '+when(end)+' · '+Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const rows=flows.map(([name,down,up])=>{
-   const display=cfg.port_names?.[name]||name;
-   const link=button('usage-port',display,()=>loadDaily(name,display));
-   link.title=scopeLabel+' daily usage for '+name;
-   const role=name===cfg.wan_interface?'WAN':name===cfg.lan_uplink?'LAN uplink':'';
-   return [[link,role?cap(role):null],...reading(down,span),...reading(up,span)];
+ function usageRow({name,display,down,up,role},span){
+  const active=dailyPort===name;
+  const displayId=display===name&&!role?null:el('small','',[display===name?'':name,role].filter(Boolean).join(' · '));
+  const port=button('usage-port',sp('',sp('usage-port-name',display),displayId),()=>{
+   if(!active)return loadDaily(name,true);
+   clearDaily();
+   renderUsage(name);
   });
+  port.dataset.port=name;
+  port.title=usageScopeLabel(result.scope)+' daily usage for '+name;
+  port.setAttribute('aria-expanded',String(active));
+  if(active)port.setAttribute('aria-controls',dayResult.id);
+  const tr=el('tr','usage-interface',
+   el('td','',port,div('usage-mobile-total',totalLabel(down[0],up[0]),mixBar(down[0],up[0]))),
+   rateCell(down,span),rateCell(up,span),
+   el('td','usage-total',totalLabel(down[0],up[0]),mixBar(down[0],up[0])),coverageCell(down,up,span));
+  return {port,nodes:active?[tr,dayRow]:[tr]};
+ }
+ function renderUsage(focus){
+  if(!result)return;
+  const {start,end,flows,legacy,limited,scope,split_limited}=result;
+  const span=end-start;
+  const data=flows.map(([name,down,up])=>({name,down,up,
+   display:cfg.port_names?.[name]||name,
+   role:name===cfg.wan_interface?'WAN':name===cfg.lan_uplink?'LAN uplink':''}));
+  const wan=data.find(row=>row.role==='WAN');
+  const clients=data.filter(row=>row!==wan);
+  const showWan=wan&&(scope!=='LAN'||!clients.length||
+   ![wan.down[0],wan.up[0]].every(value=>value!=null&&BigInt(value)===0n));
+  const key=row=>{
+   if(sort==='name')return row.display;
+   if(sort==='coverage')return Math.min(row.down[1],row.up[1]);
+   if(sort==='total')return byteTotal(row.down[0],row.up[0]);
+   return row[sort][0]==null?null:BigInt(row[sort][0]);
+  };
+  clients.sort((a,b)=>{
+   const x=key(a),y=key(b);
+   const byName=a.display.localeCompare(b.display)||a.name.localeCompare(b.name);
+   if(x===y)return byName;
+   if(x===null||y===null)return x===null?1:-1;
+   const order=sort==='name'?byName:x<y?-1:1;
+   return descending?-order:order;
+  });
+  if(!showWan&&dailyPort===wan?.name)clearDaily();
+  for(const [i,heading] of headings.entries()){
+   if(columns[i][0]===sort)heading.setAttribute('aria-sort',descending?'descending':'ascending');
+   else heading.removeAttribute?.('aria-sort');
+  }
+  const wanRow=showWan?usageRow(wan,span):null;
+  const clientRows=clients.map(row=>usageRow(row,span));
+  pinned.replaceChildren(...(wanRow?.nodes??[]));
+  ports.replaceChildren(...clientRows.flatMap(row=>row.nodes));
+  if(focus){
+   const active=[wanRow,...clientRows].find(row=>row?.port.dataset.port===focus);
+   active?.port.focus?.({preventScroll:true});
+  }
+  const tz=new Intl.DateTimeFormat('en-US',{timeZoneName:'short'});
+  const zone=at=>tz.formatToParts(new Date(at*1000)).find(part=>part.type==='timeZoneName')?.value;
+  const fromZone=zone(start),toZone=zone(end);
+  const year=new Date(start*1000).getFullYear()!==new Date(end*1000).getFullYear();
+  const when=at=>displayClock.label(at,{date:true,year,seconds:span<3600});
+  footerRange.textContent=when(start)+(fromZone!==toZone?' '+fromZone:'')+' – '+when(end)+' '+toZone;
+  footerRange.title=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  summary.replaceChildren(...(showWan?
+   ['↓ ',bytes(wan.down[0]),' · ↑ ',bytes(wan.up[0])]:
+   [clients.length+' interfaces']));
   const hasOverlap=flows.some(([,down,up])=>down[2]||up[2]);
   const any=flows.some(([,down,up])=>down[0]!=null||up[0]!=null);
-  data.replaceChildren(...[table(['Interface','Download','Down coverage','Upload','Up coverage'],rows,'usage-tables'),
-   cap('Coverage counts complete intervals in the selected range. Port names and roles reflect the current profile.'),
-   cap('WAN and LAN splits on LAN ports are estimates. Each row covers one interface, and the same traffic may appear on multiple interfaces.'),
-   split_limited?cap('WAN/LAN coverage is limited because some intervals lack a recorded split.'):null,
-   legacy?cap('Older readings contain rates only. Exact bytes are unavailable for those intervals.'):null,
-   limited?cap('The scan was incomplete. Totals cover only the intervals read.'):null,
-   hasOverlap?cap('Overlapping counter intervals were skipped.'):null,
-   any?null:cap('No exact byte intervals are available for this range.')].filter(Boolean));
+  messages.replaceChildren(...[
+   split_limited?'WAN/LAN coverage is limited because some intervals lack a recorded split.':null,
+   legacy?'Older readings contain rates only. Exact bytes are unavailable for those intervals.':null,
+   limited?'The scan was incomplete. Totals cover only the intervals read.':null,
+   hasOverlap?'Overlapping counter intervals were skipped.':null,
+   any?null:'No exact byte intervals are available for this range.'
+  ].filter(Boolean).map(message=>div('',message)));
+  messages.hidden=!messages.children.length;
+  status.hidden=true;
+  table.hidden=footer.hidden=false;
+  announce.textContent=usageScopeLabel(scope)+' usage · '+footerRange.textContent+
+   ' · Sorted by '+columns.find(([key])=>key===sort)[1]+' '+(descending?'descending':'ascending');
+ }
+ function clearDaily(){
+  dailyRequest++;
+  dailyPort=dailyData=null;
+  showAllDays=false;
+  dailyCsv.disabled=true;
+  dayResult.replaceChildren();
+ }
+ function clearUsage({preserveDaily=false}={}){
+  const port=preserveDaily?dailyPort:null;
+  clearDaily();
+  dailyPort=port;
+  result=null;
+  csv.disabled=true;
+  table.hidden=footer.hidden=messages.hidden=true;
+  pinned.replaceChildren();
+  ports.replaceChildren();
+  summary.replaceChildren();
+  announce.textContent='';
+ }
+ function showStatus(text){
+  status.textContent=text;
+  status.hidden=!text;
+  announce.textContent=text;
  }
  async function load({preserveDaily=false}={}){
+  if(!native||!cfg?.enabled)return;
+  started=true;
   const id=++request,scope=trafficScope;
-  dailyRequest++;
-  if(!preserveDaily)dailyPort=null;
-  daily.hidden=!dailyPort;
-  dayResult.replaceChildren();
-  selection=result=null;csv.disabled=true;
-  data.replaceChildren();
-  if(!cfg?.enabled)return;
+  clearUsage({preserveDaily});
   // For short rolling ranges, anchor on the last completed observation.
   // A wall-clock end halfway through a minute can exclude the only interval.
   const age=Date.now()/1000-report?.ts;
@@ -332,58 +548,78 @@ function usagePanel(prefs){
   const bounds=usageRange(selected,billing,anchor);
   if(bounds[1]<=bounds[0]){
    busy=false;reload.disabled=false;
-   status.textContent=usageScopeLabel(scope)+' · No completed counter intervals yet.';
+   showStatus(usageScopeLabel(scope)+' · No completed counter intervals yet.');
    return;
   }
-  busy=true;reload.disabled=true;status.textContent='Reading '+usageScopeLabel(scope)+' traffic history…';
-  if(dailyPort)dayResult.replaceChildren(cap('Reading '+usageScopeLabel(scope)+' daily usage…'));
+  busy=true;reload.disabled=true;
+  showStatus('Reading '+usageScopeLabel(scope)+' traffic history…');
   try{
    const valid=()=>id===request&&scope===trafficScope;
    const next=await read(bounds,null,scope,valid);
    if(!valid())return;
-   selection=bounds;result=next;csv.disabled=false;
-   renderUsage();
-   if(dailyPort)await loadDaily(...dailyPort);
+   result=next;csv.disabled=false;
+   if(dailyPort)await loadDaily(dailyPort);
+   else renderUsage();
   }catch(err){
-   if(id===request){
-    status.textContent=usageScopeLabel(scope)+' traffic usage could not be loaded.';
-    dayResult.replaceChildren();
-   }
+   if(id===request)showStatus(usageScopeLabel(scope)+' traffic usage could not be loaded.');
   }finally{
    if(id===request){busy=false;reload.disabled=false;}
   }
  }
- async function loadDaily(name,display){
-  const id=++dailyRequest,bounds=selection,scope=trafficScope;
-  if(!bounds)return;
-  dailyPort=[name,display];
-  daily.hidden=false;
-  const label=usageScopeLabel(scope);
+ function exportDays(){
+  if(!dailyData||!dailyPort)return;
+  const data=dailyData;
+  const header=['Interface','Traffic scope','Date (UTC)','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
+   'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals',
+   ...usageFlowHeaders];
+  const overlap=data.ports[0].slice(1).some(row=>row[2])||data.flows[0].slice(1).some(row=>row[2]);
+  usageDownload('netdiag-daily-usage.csv','text/csv;charset=utf-8',usageCsv([header,
+   ...data.days.map(([date,rx,tx],i)=>[dailyPort,data.scope,date??'Across midnight',iso(data.start),iso(data.end),
+    rx[0],tx[0],rx[1],tx[1],data.limited,data.split_limited,overlap,...usageFlowValues(...data.daily_flows[i].slice(1))])]));
+ }
+ function renderDays(){
+  const data=dailyData;
+  const headings=['Date','Download','Upload','Total'].map(text=>{
+   const heading=el('th','',text);heading.scope='col';return heading;
+  });
+  const columns=el('thead','',el('tr','',headings));
+  const rate=counter=>el('td','',bytes(counter[0]),el('small','',counter[1].toLocaleString()+' s'));
+  const days=data.daily_flows.slice(0,showAllDays?undefined:7).map(([date,down,up])=>
+   el('tr','',el('td','',date??'Across midnight'),rate(down),rate(up),el('td','',totalLabel(down[0],up[0]))));
+  const dailyTable=el('table','usage-days-table',columns,el('tbody','',days));
+  dailyTable.setAttribute('aria-label','Daily usage for '+dailyPort);
+  const more=days.length<data.daily_flows.length?button('usage-more','Show all '+data.daily_flows.length+' days',()=>{
+   showAllDays=true;
+   renderDays();
+   dayResult.focus?.({preventScroll:true});
+  }):null;
+  dayResult.tabIndex=-1;
+  dayResult.replaceChildren(...[
+   div('usage-days-head',el('h3','','Daily usage · UTC'),sp('','Time covered in seconds')),
+   days.length?dailyTable:cap('No exact byte intervals are available for this interface.'),
+   data.split_limited?cap('WAN/LAN coverage is limited because some intervals lack a recorded split.'):null,
+   data.limited?cap('The scan was incomplete.'):null,more
+  ].filter(Boolean));
+  dailyCsv.disabled=!days.length;
+ }
+ async function loadDaily(name,focus=false){
+  if(!result)return;
+  clearDaily();
+  const id=dailyRequest,scope=result.scope,bounds=[result.start,result.end];
+  dailyPort=name;
+  dayResult.replaceChildren(cap('Reading '+usageScopeLabel(scope)+' daily usage…'));
+  renderUsage(focus?name:null);
   const valid=()=>id===dailyRequest&&scope===trafficScope;
-  dayResult.replaceChildren(cap('Reading '+label+' daily usage…'));
+  if(!valid())return;
   try{
    const next=await read(bounds,name,scope,valid);
    if(!valid())return;
-   const rows=next.daily_flows.map(([date,down,up])=>[date??'Across midnight',bytes(down[0]),bytes(up[0]),
-    down[1].toLocaleString(),up[1].toLocaleString()]);
-   const exportDays=button('','Daily usage CSV',()=>{
-    if(!valid())return;
-    const header=['Interface','Traffic scope','Date (UTC)','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
-     'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals',
-     ...usageFlowHeaders];
-    const overlap=next.ports[0].slice(1).some(row=>row[2])||next.flows[0].slice(1).some(row=>row[2]);
-    usageDownload('netdiag-daily-usage.csv','text/csv;charset=utf-8',usageCsv([header,
-     ...next.days.map(([date,rx,tx],i)=>[name,scope,date??'Across midnight',iso(next.start),iso(next.end),
-      rx[0],tx[0],rx[1],tx[1],next.limited,next.split_limited,overlap,...usageFlowValues(...next.daily_flows[i].slice(1))])]));
-   });
-   dayResult.replaceChildren(...[title(display+' · '+label+' daily usage'),rows.length?
-    table(['Date (UTC)','Download','Upload','Down seconds','Up seconds'],rows,'usage-tables'):
-    cap('No exact byte intervals are available for this interface.'),
-    next.split_limited?cap('WAN/LAN coverage is limited because some intervals lack a recorded split.'):null,
-    next.limited?cap('The scan was incomplete.'):null,rows.length?exportDays:null].filter(Boolean));
-  }catch(err){if(valid())dayResult.replaceChildren(cap(label+' daily usage could not be loaded.'));}
+   dailyData=next;
+   renderDays();
+   announce.textContent='Daily usage for '+(cfg.port_names?.[name]||name)+' loaded.';
+  }catch(err){if(valid())dayResult.replaceChildren(cap(usageScopeLabel(scope)+' daily usage could not be loaded.'));}
  }
- csv.disabled=chart.disabled=reportButton.disabled=true;
+ csv.disabled=dailyCsv.disabled=chart.disabled=reportButton.disabled=true;
  return {
   node:panel,
   update(next,selectedHistory,selectedMetric,v6){
@@ -392,27 +628,31 @@ function usagePanel(prefs){
     isPortMetric(metric,selectedInterface)?history.rows.some(row=>row.portSampleCounts?.[metric]>0):history.rows.length);
    chart.disabled=!available;
    reportButton.disabled=!report;
+   if(!menu.hidden)syncWanExport();
+   if(opened&&report&&!started)return load();
   },
   scopeChanged(){
+   for(const option of scopeControls.children)option.setAttribute('aria-pressed',String(option.textContent===trafficScope));
    if(metric==='Traffic'){
     history=null;
     chart.disabled=true;
    }
-   if(panel.open)return load({preserveDaily:true});
-   request++;dailyRequest++;
-   selection=result=null;busy=false;
-   csv.disabled=true;reload.disabled=false;
-   status.textContent='';
-   data.replaceChildren();dayResult.replaceChildren();daily.hidden=true;
+   if(opened&&report)return load({preserveDaily:true});
+   request++;
+   started=busy=false;
+   reload.disabled=false;
+   clearUsage({preserveDaily:true});
+   showStatus('');
   },
   reset(){
-   request++;dailyRequest++;selection=dailyPort=null;result=report=history=null;busy=false;
-   csv.disabled=chart.disabled=reportButton.disabled=true;
+   request++;
+   started=busy=false;
+   report=history=null;
+   chart.disabled=reportButton.disabled=true;
    reload.disabled=false;
-   daily.hidden=true;
-   status.textContent='';
-   data.replaceChildren();dayResult.replaceChildren();
-   panel.open=false;
+   clearUsage();
+   showStatus('');
+   setMenu(false);
   }
  };
 }

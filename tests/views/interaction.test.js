@@ -19,7 +19,7 @@ function drag(plot, from, to, extra={}) {
   return pointer(plot,'up',to,extra);
 }
 
-async function dashboard(extra={}) {
+async function dashboard(extra={}, savedRates=[]) {
   const frame = {profile,generation:'a',started:at-90000,at,buffered:true,
     changes:['1','1','1','1','1'],updates:{}};
   const port = {up:true,mbps:1000,duplex:'full'};
@@ -30,6 +30,12 @@ async function dashboard(extra={}) {
   for(const [name,step,slots] of [['hour',60,60],['day',300,288],['week',3600,168],['month',10800,240]]){
     files['/tmp/netdiag-app/charts/'+name+'.json'] = {
       profile,version:3,step,slots,at,start:aligned(at,step)-(slots-1)*step,rows:[]};
+  }
+  if(savedRates.length){
+    frame.started=at-90;
+    files['/tmp/netdiag-app/charts/hour.json'].rows=savedRates.map(([time,down,up])=>
+      Object.assign(Array(42).fill(null),{0:time,1:1,2:0,3:0,16:down,17:up,
+        31:0,32:0,33:0,34:0,35:0,39:0,40:Array(12).fill(0),41:Array(11).fill(1)}));
   }
   const samples = {
     1: [[at-90,71],[at-7,73],[at,79]],
@@ -61,6 +67,33 @@ async function dashboard(extra={}) {
   const root=await view.render();
   return {root,view,frame,requests};
 }
+
+test('mixed WAN traffic inspects the saved mean over its minute and preserves missing time',async()=>{
+  const start=at-479;
+  const {root}=await dashboard({},[[start,32,951],[start+60,21,967],[start+180,28,930]]);
+  const range=control(root,'Chart range');
+  range.value='15';
+  await range.listeners.change();
+  const plot=byClass(root,'plot'),axes=plot.chartAxes;
+  const hover=time=>{
+    pointer(plot,'move',axes.x(axes.at(time)));
+    return byClass(plot,'tip').visibleText;
+  };
+  assert.match(root.visibleText,/Mixed intervals/);
+  assert.match(hover(start),/951 Mb\/s/);
+  for(const offset of [30,1,59])assert.match(hover(start+offset),/1m saved mean.*951 Mb\/s/);
+  assert.match(hover(start+60),/967 Mb\/s/);
+  assert.match(hover(start+150),/No sample/);
+  assert.match(hover(start+210),/930 Mb\/s/);
+  assert.match(hover(at-90),/71 Mb\/s/);
+  assert.match(hover(at-40),/No sample/);
+  const x=axes.x(axes.at(start+92));
+  pointer(plot,'down',x,{pointerType:'touch'});
+  pointer(plot,'up',x,{pointerType:'touch'});
+  assert.match(hover(at),/Pinned.*967 Mb\/s/);
+  key(plot,'ArrowRight');
+  assert.match(byClass(plot,'tip').visibleText,/930 Mb\/s/);
+});
 
 test('mouse zoom selects finer readings, pan and previous zoom remain independent of polling',async()=>{
   const {root,view,frame,requests}=await dashboard();

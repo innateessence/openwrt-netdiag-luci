@@ -84,6 +84,7 @@ const displayWindowKeys = ['summaryMinutes', 'reachabilityMinutes', 'dnsMinutes'
 const displayChoices = {
  ...Object.fromEntries(displayWindowKeys.map(key => [key, [null, ...displayWindowChoices]])),
  performanceMinutes: displayWindowChoices,
+ reliabilityDays: [1, 7, 30],
  usageRange: [...displayUsageCalendar.map(([key]) => key), ...displayWindowChoices.map(String)],
  usageBillingDay: Array.from({length: 31}, (_, day) => day + 1),
  interfaceRefreshSeconds: displayRefreshChoices,
@@ -92,7 +93,7 @@ const displayChoices = {
 };
 const displayDefaults = {
  ...Object.fromEntries(displayWindowKeys.map(key => [key, null])),
- performanceMinutes: 1440, usageRange: 'today', usageBillingDay: 1, interfaceRefreshSeconds: 2,
+ performanceMinutes: 1440, reliabilityDays: 1, usageRange: 'today', usageBillingDay: 1, interfaceRefreshSeconds: 2,
  linkUnit: 'auto-bits',
 };
 

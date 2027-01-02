@@ -296,7 +296,9 @@ function summarize(s,window,ipv6) {
   latency:weighted('avg_ms',0),jitter:weighted('jitter_ms',1),
   loss:complete?lossFraction(sent,received):null};
 }
-function reachability(s,stats,ipv6,dnsStats,reachControls,dnsControls) {
+// INSERT CONNECTIVITY
+
+function legacyReachability(s,stats,ipv6,dnsStats) {
  const keys=[...stats.keys];
  if(!ipv6&&cfg.access_point_ipv4)keys.push('ap');
  if(ipv6&&cfg.access_point_ipv6)keys.push('ap6');
@@ -314,12 +316,11 @@ function reachability(s,stats,ipv6,dnsStats,reachControls,dnsControls) {
    sp(!total?'faded':passed<total?'bad':'good',total?percentageNumber(100*passed/total)+'%':'—')];
  });
  const route='IPv4 route '+(s.route4?'present':'missing')+'  /  IPv6 route '+(s.route6?'present':'missing');
- return div('',panel('Reachability · '+(ipv6?'IPv6':'IPv4'),native?reachControls:route,
+ return div('',panel('Reachability · '+(ipv6?'IPv6':'IPv4'),route,
    table(['Ping target','Replies / sent','Mean latency','Jitter','Loss'],rows,'probes-table'),
-   native?div('inset caption route-status',route):null,
    recentPings(s,stats.keys),
    !ipv6&&s.https_fallback!=null?div('inset caption','IPv4 HTTPS fallback '+(s.https_fallback?'succeeded':'failed')):null),
-  panel('Local DNS · '+(ipv6?'AAAA':'A')+' records',native?dnsControls:'Local resolver',
+  panel('Local DNS · '+(ipv6?'AAAA':'A')+' records','Local resolver',
    table(['Domain','Successful / sent','Mean time','Success'],dns,'dns-table')));
 }
 
@@ -492,6 +493,14 @@ function metricCadence(metric){
  if(ipv6Charts[metric])return cfg?.ping_interval||1;
  return 1;
 }
+// Shared by the tooltip and gap markers. Whole-network buckets start at
+// their timestamp. Fine port counters end there, including the last second.
+function trafficInterval(row,step){
+ const span=row.metricResolutions?.Traffic||row.resolution||step;
+ const endsHere=step===1&&isPortMetric('Traffic',selectedInterface);
+ const start=endsHere?row[0]+1-span:row[0];
+ return [start,start+span];
+}
 function clearChartInput(node) {
  node.onpointermove=node.onpointerdown=node.onpointerup=node.onpointerleave=
   node.onpointercancel=node.onlostpointercapture=node.ondblclick=node.onblur=node.onkeydown=null;
@@ -514,7 +523,15 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const timed=new Map(rows.map(r=>[at(r[0]),r]));
  const hasVisibleRate=r=>r&&all.some(i=>Number.isFinite(value(r,i)));
  const finePortTraffic=metricName==='Traffic'&&h.step===1&&isPortMetric(metricName,selectedInterface);
- const coarseTraffic=metricName==='Traffic'&&h.step===1&&rows.some(r=>resolution(r)>1&&hasVisibleRate(r));
+ const savedRates=metricName==='Traffic'?rows.filter(r=>resolution(r)>h.step&&hasVisibleRate(r))
+   .map(r=>[...trafficInterval(r,h.step),at(r[0])]):[];
+ const coarseTraffic=savedRates.length>0;
+ function savedIndex(index){
+   if(!coarseTraffic||hasVisibleRate(timed.get(index)))return index;
+   const time=h.start+index*h.step;
+   const match=savedRates.find(([start,end])=>start<=time&&time<end);
+   return match?match[2]:index;
+ }
  let maximum=0,measured=false;
  if(link){
   for(const i of all)for(const [from,to,speed] of h.portLinkData?.[i]||[]){
@@ -588,7 +605,8 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
     const interval=resolution(r);
     const width=interval?interval/h.step:h.step===1?metricCadence(metricName):1;
     // Fine interface records are timestamped at the end of their interval.
-    const connected=last!=null&&k-last<=(finePortTraffic?width:Math.max(width,lastWidth));
+    const reach=finePortTraffic?width:metricName==='Traffic'?lastWidth:Math.max(width,lastWidth);
+    const connected=last!=null&&k-last<=reach;
     if(!connected&&only)g.append(point(...only));
     only=connected?null:[k,v];
     path+=(connected?'L':'M')+x(k).toFixed(1)+' '+y(v).toFixed(1);
@@ -606,12 +624,14 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  let pos=count-1;
  const hide=()=>{tip.hidden=true;mark.replaceChildren();};
  function show(i) {
-   pos=Math.max(0,Math.min(count-1,i)); const xx=x(pos),r=timed.get(pos);
+   // Comparison charts can receive a cursor directly from a different metric.
+   pos=savedIndex(Math.max(0,Math.min(count-1,i)));
+   const xx=x(pos),r=timed.get(pos);
    mark.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)','stroke-dasharray':'3 3'}));
    const when=r?.[0]??h.start+pos*h.step;
    const interval=resolution(r);
    tip.replaceChildren(cap((h.step<60?stamp(when):stamp(when,true))+
-     (interval?' · '+durationText(interval)+' saved':'')+
+     (interval?' · '+durationText(interval)+(metricName==='Traffic'&&interval>1?' saved mean':' saved'):'')+
      (interaction?.state.pinned?' · Pinned':'')));
    const samples=link?Number(all.some(j=>Number.isFinite(portLinkValue(h,pos,j)))):r?sampleCount(r,metricName,ipv6):0;
    if(!samples)tip.append('No sample');
@@ -649,14 +669,13 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    }
    return index;
   }
+  // A nearby saved point must never cover time outside its recorded interval.
+  if(coarseTraffic)return savedIndex(index);
   if(!h.live||h.step!==1)return index;
-  // A narrow plot can fit several seconds in one pixel. Keep saved traffic
-  // points reachable while leaving the gaps between them inspectable.
-  const distance=coarseTraffic?1+Math.ceil(3*(count-1)/Math.max(1,right-left)):metricCadence(metricName);
+  const distance=metricCadence(metricName);
   for(let d=0;d<distance;d++){
    for(const k of direction?[index+direction*d]:[index-d,index+d]){
     const r=timed.get(k);
-    if(coarseTraffic&&d>0&&!(resolution(r)>1))continue;
     if(r&&sampleCount(r,metricName,ipv6))return k;
    }
   }
@@ -936,20 +955,21 @@ return view.extend({
   const scopeSelector=div('segments port-scope');
   scopeSelector.setAttribute('role','group');
   scopeSelector.setAttribute('aria-label','Traffic scope');
+  function selectTrafficScope(scope){
+    if(scope===trafficScope||!scopes.includes(scope))return;
+    trafficScope=scope;
+    remember('trafficScope',scope);
+    for(const b of scopeSelector.children)b.setAttribute('aria-pressed',String(b.textContent===scope));
+    // Refresh each view from its own snapshot. Scope never schedules polls.
+    const tasks=[usage.scopeChanged(),rescopeChart()];
+    live=live?snapshotRates(previousCounters):null;
+    if(live)live.paused=portInterval==='0';
+    portPanel?.updateRates(service?.state==='running'?live:null);
+    if(!live&&portInterval!=='0')tasks.push(refreshTraffic(true));
+    return Promise.all(tasks);
+  }
   for(const scope of scopes) {
-    const option=button('',scope,()=>{
-      if(scope===trafficScope)return;
-      trafficScope=scope;
-      remember('trafficScope',scope);
-      for(const b of scopeSelector.children)b.setAttribute('aria-pressed',String(b===option));
-      // Refresh each view from its own snapshot. Scope never schedules polls.
-      const tasks=[usage.scopeChanged(),rescopeChart()];
-      live=live?snapshotRates(previousCounters):null;
-      if(live)live.paused=portInterval==='0';
-      portPanel?.updateRates(service?.state==='running'?live:null);
-      if(!live&&portInterval!=='0')tasks.push(refreshTraffic(true));
-      return Promise.all(tasks);
-    },scope===trafficScope);
+    const option=button('',scope,()=>selectTrafficScope(scope),scope===trafficScope);
     option.title={LAN:'Local traffic',WAN:'Internet traffic',Both:'Local and internet traffic'}[scope];
     scopeSelector.append(option);
   }
@@ -967,8 +987,13 @@ return view.extend({
   refresh.setAttribute('aria-label','Live dashboard updates');
   const state=sp(''), meta=div('meta'), alertbox=div(''),tiles=div('tiles');
   const interfaceDetails=div(''),routerDetails=div(''),reachabilityDetails=div(''),incidentDetails=div('');
-  const reliability=reliabilityPanel();
-  const usage=usagePanel(prefs);
+  let targetHistory=null;
+  const reliability=reliabilityPanel(prefs.get('reliabilityDays'),days=>prefs.save('reliabilityDays',days),setFamily,next=>{
+    targetHistory=next;
+    if(next&&current)updateProbes();
+  });
+  const usage=usagePanel(prefs,{setScope:selectTrafficScope,
+    exportWanHistory:reliability.exportHistory,canExportWanHistory:reliability.canExportHistory});
   const actions=div('actionsx',div('traffic-controls',native?scopeSelector:sp('caption','Traffic'),unitControls.menu),refresh);
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
@@ -990,14 +1015,15 @@ return view.extend({
   plot.setAttribute('aria-describedby','nd-chart-instructions');
   const protocols=div('segments'),coverage=sp('caption');
   protocols.setAttribute('role','group');protocols.setAttribute('aria-label','Address family');
-  for(const version of [4,6]){
-    protocols.append(button('','IPv'+version,()=>{
-      pendingAt=null;
-      ipv6=version===6;
-      remember('protocol',String(version));
-      lastKey='';hidden.clear();compareHidden.clear();sync();return selectedChart();
-    },ipv6===(version===6)));
+  function setFamily(six){
+    if(ipv6===six)return;
+    pendingAt=null;
+    ipv6=six;
+    remember('protocol',six?'6':'4');
+    lastKey='';hidden.clear();compareHidden.clear();sync();return selectedChart();
   }
+  for(const version of [4,6])
+    protocols.append(button('','IPv'+version,()=>setFamily(version===6),ipv6===(version===6)));
   let archive=null,windowRequest=0,windowError=false;
   // The worker publishes live status before the slower historical rollup.
   // Never substitute the latest minute for a missing long window.
@@ -1033,6 +1059,7 @@ return view.extend({
   const windows=sectionWindow('summaryMinutes','Health summary window','rolling-ranges',v=>minutes=v);
   const reachWindow=sectionWindow('reachabilityMinutes','Reachability window','reach-range',v=>reachMinutes=v);
   const dnsWindow=sectionWindow('dnsMinutes','Local DNS window','dns-range',v=>dnsMinutes=v);
+  const probes=native?connectivityProbes(reliability,reachWindow,dnsWindow):null;
   const measurements=div('spread measurement-controls',title('Health summary'),
     div('rowx',coverage,native?windows:null));
   actions.append(protocols);
@@ -1116,9 +1143,8 @@ return view.extend({
     ['performance','Performance',main],
     ['interfaces','Monitored interfaces',interfaceDetails],
     ['router','Router health',routerDetails],
-    ['reachability','Reachability',reachabilityDetails],
-    ['reliability','Reliability',reliability.node],
-    ['usage','Traffic usage and exports',usage.node],
+    native?['connectivity','Connectivity',reliability.node]:['reachability','Reachability',reachabilityDetails],
+    ['usage','Traffic usage',usage.node],
     ['incidents','Incident timeline',incidentDetails],
   ]);
   actions.append(layout.actions);
@@ -1477,6 +1503,28 @@ return view.extend({
    write_failed:'The latest sample could not be written to history.',
    ram_limit:'The latest sample could not fit within the RAM history limit.'
   };
+  function updateProbes(){
+    const s=current.sample;
+    const group=n=>n>60?archive?.windows[n]:current.windows?.[n];
+    const reach=group(reachMinutes),resolver=group(dnsMinutes);
+    const stats=summarize(s,reach||(reachMinutes>60?{}:null),ipv6);
+    const dns=summarize(s,resolver||(dnsMinutes>60?{}:null),ipv6);
+    if(!native){
+      reachabilityDetails.replaceChildren(legacyReachability(s,stats,ipv6,dns));
+      return;
+    }
+    function period(data,size,keys){
+      const coverage=data?.coverage?.[ipv6?'6':'4'];
+      const partial=keys.some(key=>coverage?.[key]<data?.minutes);
+      const note=windowMessage(data,size)||(partial?'Partial coverage':'');
+      const at=size>60?archive?.at:current.ts;
+      const targets=data&&at===targetHistory?.at?targetHistory?.targets?.[size]:null;
+      const start=size>60?data?.start:(Math.floor(at/60)+1-size)*60;
+      return {note,size,at,start,targets};
+    }
+    probes.update(s,ipv6,stats,dns,period(reach,reachMinutes,['latency','jitter','loss']),
+      period(resolver,dnsMinutes,['dns']));
+  }
   function sync() {
     const r=current;
     if(!r||!cfg?.enabled)unitControls.preview(null,null);
@@ -1485,7 +1533,8 @@ return view.extend({
     alertbox.replaceChildren();
     meta.replaceChildren();
     tiles.hidden=!r;
-    layout.available({health:cfg?.enabled,performance:cfg?.enabled,interfaces:r,router:r,reachability:r,reliability:native&&r,usage:native&&r,incidents:r});
+    layout.available({health:cfg?.enabled,performance:cfg?.enabled,interfaces:r,router:r,
+      reachability:r,connectivity:r,usage:native&&r,incidents:r});
     protocols.children[0].setAttribute('aria-pressed',String(!ipv6));
     protocols.children[1].setAttribute('aria-pressed',String(ipv6));
     windows.children[0].value=String(minutes);
@@ -1546,7 +1595,6 @@ return view.extend({
     const long=minutes>60;
     const windowFor=n=>n>60?archive?.windows[n]:r.windows?.[n];
     const selected=windowFor(minutes);
-    const reach=windowFor(reachMinutes),resolver=windowFor(dnsMinutes);
     const measured=selected?.coverage?.[ipv6?'6':'4'];
     if(collectorReady) {
       if(missed)label('Refresh failed');
@@ -1620,17 +1668,7 @@ return view.extend({
     routerDetails.replaceChildren(div(healthLayout,links,systemPanel(s.system),
       cfg.speedtest_enabled?speedPanel(r.latest_speedtest,s.speedtest_running):null));
     filters.populate(r.port_hosts);
-    function sectionControls(data,size,input,keys){
-      const coverage=data?.coverage?.[ipv6?'6':'4'];
-      const partial=keys.some(key=>coverage?.[key]<data?.minutes);
-      const text=windowMessage(data,size)||(partial?'Partial coverage':'');
-      return div('rowx window-control',text?sp('caption',text):null,input);
-    }
-    reachabilityDetails.replaceChildren(reachability(s,
-      summarize(s,reach||(reachMinutes>60?{}:null),ipv6),ipv6,
-      summarize(s,resolver||(dnsMinutes>60?{}:null),ipv6),
-      sectionControls(reach,reachMinutes,reachWindow,['latency','jitter','loss']),
-      sectionControls(resolver,dnsMinutes,dnsWindow,['dns'])));
+    updateProbes();
     reliability.update(r,ipv6);
     usage.update(r,visibleHistory,mode,ipv6);
     showTimeline(incidentDetails,r,inspectIncident);

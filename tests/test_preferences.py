@@ -54,12 +54,22 @@ class PreferencesTests(unittest.TestCase):
 
     def test_invalid_fields_never_create_a_file(self):
         for key, value in (("summaryMinutes", True), ("dnsMinutes", 25), ("performanceMinutes", None),
+                           ("reliabilityDays", 2), ("reliabilityDays", "7"), ("reliabilityDays", True),
                            ("usageRange", 43200), ("usageBillingDay", 32), ("trafficUnit", "Auto"),
                            ("trafficUnit", "binary-MB/s"), ("linkUnit", "kib/s"),
                            ("interfaceRefreshSeconds", 4), ("history_dir", "/etc")):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 preferences.update(request({key: value}))
         self.assertFalse(preferences.path().exists())
+
+    def test_reliability_range_persists_without_changing_other_ranges(self):
+        preferences.update(request({"performanceMinutes": 60, "usageRange": "week"}))
+        previous = None
+        for days in (7, 30, 1):
+            preferences.update(request({"reliabilityDays": days}, reliabilityDays=previous))
+            self.assertEqual(json.loads(preferences.path().read_text()), {
+                "reliabilityDays": days, "performanceMinutes": 60, "usageRange": "week"})
+            previous = days
 
     def test_all_rate_formats_and_scales_can_be_saved_for_traffic_and_links(self):
         before = None

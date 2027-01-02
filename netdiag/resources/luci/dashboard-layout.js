@@ -4,6 +4,16 @@ function dashboardLayout(sections){
  const defaults=sections.map(([id])=>id);
  let saved;
  try{saved=JSON.parse(window.localStorage.getItem('netdiag.'+layoutPreference));}catch(err){}
+ // In older layouts the probe table and WAN reliability were separate.
+ // Keep their first position. Hide the merged section only if both were hidden.
+ if(defaults.includes('connectivity')&&saved&&typeof saved==='object'){
+  const old=['reachability','reliability'];
+  if(Array.isArray(saved.order))saved.order=saved.order.map(id=>old.includes(id)?'connectivity':id);
+  for(const key of ['hidden','collapsed']){
+   const values=saved[key];
+   if(Array.isArray(values)&&old.every(id=>values.includes(id)))values.push('connectivity');
+  }
+ }
  const listed=value=>Array.isArray(value)?value.filter(id=>defaults.includes(id)):[];
  let order=[...new Set([...listed(saved?.order),...defaults])];
  const hidden=new Set(listed(saved?.hidden)),collapsed=new Set(listed(saved?.collapsed));

@@ -44,6 +44,9 @@ class ArchiveTests(unittest.TestCase):
     def refresh(self, through=NOW):
         archives.refresh(self.history, self.profile, through)
 
+    def insights(self):
+        return json.loads((native.RUNTIME / "charts" / "insights.json").read_bytes())
+
     def test_open_bucket_keeps_pre_restart_totals_and_adds_only_new_probes(self):
         ping = {"sent": 60, "received": 59, "avg_ms": 3}
         self.write(NOW, [sample(NOW + 60, probes={"cf": ping, "google": ping})])
@@ -125,6 +128,72 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(archives.series(dict(self.profile, wan_interface="eth3"), 180), (0, []))
         self.refresh()
         self.assertEqual([r[0] for r in archives.series(self.profile, 180)[1]], [shortest, NOW])
+
+    def test_insight_uses_oldest_available_minutes_before_chart_edge(self):
+        through = NOW // archives.DAY * archives.DAY + archives.DAY - 900 + 23
+        start = (through // 60 + 1) * 60 - 30 * archives.DAY
+        failed = {"sent": 60, "received": 0}
+        good = {"sent": 60, "received": 60}
+        wan = self.profile["wan_interface"]
+
+        def batch(at, counter, **extra):
+            return sample(at, wan_interface=wan, probes={"cf": counter, "google": counter}, **extra)
+
+        self.write(start, [batch(start - 60, failed), batch(start, failed), batch(start + 60, good)])
+        self.write(through, [batch(through - 60, failed, startup=True), batch(through, good),
+                             batch(through + 1, failed)])
+        self.refresh(through)
+        cache = self.insights()
+        data = cache["availability"]["4"]
+        self.assertEqual((data["1"]["known"], data["1"]["lost"]), (1, 0))
+        self.assertEqual((data["30"]["known"], data["30"]["lost"]), (3, 1))
+        first = data["30"]["segments"][0]
+        self.assertEqual(first, dict(start=start, end=start + 43200, known=2, missing=718,
+                                     lost=1, first_outage=None))
+        month = cache["targets"]["43200"]
+        self.assertEqual(month["start"], start + 14 * 60)
+        self.assertEqual(month["probes"]["cf"][0], [0, 0, 0, 1439])
+        self.assertEqual(cache["targets"]["1"]["probes"]["cf"], [[60, 60, 0, 0]])
+        self.assertEqual([row[0] for row in archives.series(self.profile, 900)[1]], [through // 900 * 900])
+
+    def test_target_history_rebuilds_legacy_and_corrupt_date_caches_then_reuses(self):
+        past = NOW - 2 * archives.DAY
+        good = {"sent": 6, "received": 6}
+        source = self.write(past, [sample(past, wan_interface=self.profile["wan_interface"],
+                                          probes={"cf": good, "google": good})])
+        self.refresh()
+        archive = native.RUNTIME / "charts" / "archive-900.json"
+        day = source.stem
+        for counts in (None, "misleading-cache"):
+            with self.subTest(counts=counts):
+                data = json.loads(archive.read_bytes())
+                entry = data["days"][day]
+                if counts is None:
+                    del entry["target_counts_v1"], entry["target_digest"]
+                else:
+                    entry["target_counts_v1"] = counts
+                archive.write_text(json.dumps(data))
+                with patch.object(archives, "_build", wraps=archives._build) as build:
+                    self.refresh(NOW + 60)
+                    self.assertEqual([(call.args[0], call.args[4]) for call in build.call_args_list],
+                                     [(source, [900])])
+                bins = self.insights()["targets"]["10080"]["probes"]["cf"]
+                self.assertEqual(sum(part[0] for part in bins), 6)
+        with patch.object(archives, "_build", wraps=archives._build) as build:
+            self.refresh(NOW + 120)
+            build.assert_not_called()
+
+        self.write(past, [sample(past, wan_interface=self.profile["wan_interface"],
+                                 probes={"cf": {"avg_ms": 2}, "google": good})])
+        self.refresh(NOW + 180)
+        probes = self.insights()["targets"]["10080"]["probes"]
+        self.assertTrue(all(part[:3] == [0, 0, 0] for part in probes["cf"]))
+        self.assertEqual(sum(part[0] for part in probes["google"]), 6)
+
+        source.unlink()
+        self.refresh(NOW + 240)
+        bins = self.insights()["targets"]["10080"]["probes"]["google"]
+        self.assertTrue(all(part[:3] == [0, 0, 0] for part in bins))
 
     def test_corrupt_date_cache_recovers_and_files_are_private(self):
         self.write(NOW, [sample(NOW)])

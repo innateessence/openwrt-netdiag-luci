@@ -752,6 +752,8 @@ return view.extend({
             displayField('reachabilityMinutes', _('Reachability window'), inheritedWindows),
             displayField('dnsMinutes', _('Local DNS window'), inheritedWindows),
             displayField('performanceMinutes', _('Performance window'), windows),
+            displayField('reliabilityDays', _('WAN reliability window'),
+              displayChoices.reliabilityDays.map(days => [String(days), displayWindowLabel(days * 1440)])),
             row('nd-setting-timeFormat', _('Time format'), _('This browser only.'), timeFormat),
             displayField('interfaceRefreshSeconds', _('Interface refresh'),
               displayRefreshChoices.map(seconds => [String(seconds), seconds ? seconds + ' ' + _('s') : _('Off')])),

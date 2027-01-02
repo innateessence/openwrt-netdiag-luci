@@ -460,6 +460,10 @@ test('section ranges use all supported windows and can return to the inherited p
     if (inherited) assert.match(control.children[0].textContent, /Default \(1h\)/);
     assert.equal(control.value, key === 'reachabilityMinutes' ? '720' : inherited ? '' : '1440');
   }
+  const reliability = field(root, 'reliabilityDays');
+  assert.deepEqual(reliability.children.map(o => o.textContent), ['24h', '7d', '30d']);
+  assert.equal(reliability.value, '1');
+  reliability.value = '7';
   field(root, 'summaryMinutes').value = '43200';
   field(root, 'reachabilityMinutes').value = '';
   field(root, 'usageRange').value = 'billing';
@@ -470,8 +474,8 @@ test('section ranges use all supported windows and can return to the inherited p
   assert.equal(saved.ping_interval, 2);
   assert.equal(saved.rolling_minutes, 60);
   assert.deepEqual(saved.display_preferences, {
-    changes: {summaryMinutes: 43200, reachabilityMinutes: null, usageRange: 'billing', usageBillingDay: 31},
-    expected: {summaryMinutes: null, reachabilityMinutes: 720, usageRange: null, usageBillingDay: null},
+    changes: {summaryMinutes: 43200, reachabilityMinutes: null, reliabilityDays: 7, usageRange: 'billing', usageBillingDay: 31},
+    expected: {summaryMinutes: null, reachabilityMinutes: 720, reliabilityDays: null, usageRange: null, usageBillingDay: null},
   });
   assert.equal(displayWrites(view).length, 0);
   assert.equal(field(await view.render(), 'reachabilityMinutes').value, '');

@@ -175,6 +175,15 @@ class JournalWindows(unittest.TestCase):
         self.assertEqual({k: v["sent"] for k, v in result.items()},
                          {"cf": 300, "google": 300, "ap": 180, "ap6": 180})
 
+    def test_legacy_dns_booleans_retain_the_single_observed_query(self):
+        self.append(self.sample(self.now - 60, dns={"openwrt": {"ok": True, "elapsed_ms": 5},
+                                                    "google": {"ok": False}, "cloudflare": {"ok": None}}))
+        dns = self.restore()["5"]["dns"]
+        self.assertEqual((dns["openwrt"]["sent"], dns["openwrt"]["received"],
+                          dns["openwrt"]["elapsed_ms"]), (1, 1, 5))
+        self.assertEqual((dns["google"]["sent"], dns["google"]["received"]), (1, 0))
+        self.assertNotIn("cloudflare", dns)
+
     def test_merge_on_storage_recovery_then_skip_future_rows_on_clock_rollback(self):
         self.live.update(self.sample(self.now - 120))
         self.live.restore(None, self.profile, self.now)

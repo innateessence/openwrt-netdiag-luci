@@ -7,6 +7,10 @@ const test = require('node:test');
 const {createView, paths, profile} = require('./harness.js');
 
 process.env.TZ = 'America/New_York';
+const find=(parent,name)=>parent.walk().find(node=>node.className?.split(' ').includes(name));
+const button=(parent,label)=>parent.walk().find(node=>node.tagName==='button'&&node.textContent===label);
+const portButton=(parent,name)=>parent.walk().find(node=>node.dataset.port===name&&node.className==='usage-port');
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname,'../../netdiag/resources/luci/usage.js'),'utf8');
 const {usageRange,shareableDiagnostics} = new Function('charts','chartSpec','chartColumn','chartValue','ipv6Charts','scopedMinuteRate',
   source+'\nreturn {usageRange,shareableDiagnostics};')({Traffic:true},()=>['Mb/s',16,'WAN RX','WAN TX'],
@@ -70,7 +74,7 @@ test('shareable diagnostics contain real numeric data and omit identifying input
   assert.doesNotMatch(JSON.stringify(result),/secret-router|192\.0\.2\.77|password|https:\/\/|eth[01]|private-desktop|aa:bb:cc|private\.example|not allowed/);
 });
 
-test('usage starts collapsed, uses one range request and loads daily readings only when requested',async()=>{
+test('usage starts open, loads the range once and reads daily usage only when requested',async()=>{
   const now=Math.floor(Date.now()/1000);
   const ports={eth0:{up:true,mbps:1000,duplex:'full'},eth1:{up:true,mbps:1000,duplex:'full'}};
   const status={schema:1,profile,host:'router',ts:now,active:{},events:[],
@@ -78,7 +82,8 @@ test('usage starts collapsed, uses one range request and loads daily readings on
   const requests=[];
   const view=createView('dashboard-native',{
     [paths.config]:profile,[paths.status]:status,
-    [paths.service]:{profile,state:'running',ts:now,message:''}
+    [paths.service]:{profile,state:'running',ts:now,message:''},
+    '/etc/netdiag/display.json':{usageRange:'5'}
   },{storage:{getItem:key=>key==='netdiag.trafficScope'?'WAN':null},exec(args){
     if(args[0]!=='usage')return;
     requests.push(args);
@@ -92,18 +97,25 @@ test('usage starts collapsed, uses one range request and loads daily readings on
     return {code:0,stdout:JSON.stringify(result)};
   }});
   const root=await view.render();
-  const panel=root.walk().find(n=>n.className?.includes('usage-panel'));
+  await settle();
+  const panel=find(root,'usage-panel');
   assert.ok(panel);
-  assert.equal(Boolean(panel.open),false);
-  assert.deepEqual(requests,[]);
-  panel.open=true;
-  await panel.ontoggle();
+  const toggle=button(panel,'Traffic usage');
+  assert.equal(toggle.attributes['aria-expanded'],'true');
+  assert.equal(requests.length,1);
   assert.deepEqual(requests[0].slice(3),['@WAN']);
   assert.match(panel.visibleText,/eth0.*123 B.*eth1/);
   assert.match(panel.visibleText,/Older readings contain rates only/);
-  const eth0=panel.walk().find(n=>n.className==='usage-port'&&n.textContent==='eth0');
-  await eth0.listeners.click();
+  toggle.listeners.click();
+  assert.equal(find(panel,'usage-body').hidden,true);
+  await toggle.listeners.click();
+  assert.equal(find(panel,'usage-body').hidden,false);
+  assert.equal(requests.length,1);
+  assert.equal(button(panel,'Daily usage CSV').disabled,true);
+  await portButton(panel,'eth0').listeners.click();
   assert.deepEqual(requests[1].slice(3),['@WAN','eth0']);
+  assert.equal(portButton(panel,'eth0').attributes['aria-expanded'],'true');
+  assert.equal(button(panel,'Daily usage CSV').disabled,false);
   assert.match(panel.visibleText,/2026-01-01/);
   const range=panel.walk().find(n=>n.attributes['aria-label']==='Usage range');
   range.value='billing';
@@ -115,6 +127,13 @@ test('usage starts collapsed, uses one range request and loads daily readings on
   assert.deepEqual(requests[3].slice(3),['@WAN']);
   await view.tick();
   assert.equal(requests.length,4);
+  await button(panel,'Export').listeners.click();
+  assert.equal(find(panel,'usage-menu').hidden,false);
+  assert.ok(button(panel,'Chart CSV'));
+  assert.ok(button(panel,'Shareable diagnostics'));
+  await button(panel,'Refresh usage').listeners.click();
+  assert.equal(find(panel,'usage-menu').hidden,true);
+  assert.equal(requests.length,5);
 });
 
 for(const withFlows of [false,true]){
@@ -157,11 +176,9 @@ for(const withFlows of [false,true]){
       return node;
     };
     const root=await view.render();
-    const find=(parent,name)=>parent.walk().find(node=>node.className?.split(' ').includes(name));
-    const button=(parent,label)=>parent.walk().find(node=>node.tagName==='button'&&node.textContent===label);
+    await settle();
     const panel=find(root,'usage-panel');
     const scopeControls=find(root,'port-scope');
-    const table=container=>find(panel,container).walk().find(node=>node.tagName==='table');
     const cells=row=>row.children.map(cell=>cell.textContent);
     const headings=table=>cells(table.children[0].children[0]);
     const rows=table=>table.children[1].children.map(cells);
@@ -174,9 +191,7 @@ for(const withFlows of [false,true]){
         return text.trimEnd().split('\r\n').map(line=>line.slice(1,-1).split('","'));
       }finally{URL.revokeObjectURL(url);}
     }
-    panel.open=true;
-    await panel.ontoggle();
-    await button(panel,'MiniPC').listeners.click();
+    await portButton(panel,'eth2').listeners.click();
     for(const [index,scope] of scopeNames.entries()){
       if(index)await button(scopeControls,scope).listeners.click();
       const delta=index*10;
@@ -186,14 +201,18 @@ for(const withFlows of [false,true]){
       const coverage=withFlows?['50%','20%']:['60%','30%'];
       const seconds=withFlows?['150','60']:['180','90'];
       const daySeconds=withFlows?['75','60']:['120','15'];
-      const main=table('usage-data'),daily=table('usage-day-result');
-      assert.deepEqual(headings(main),['Interface','Download','Down coverage','Upload','Up coverage']);
-      assert.deepEqual(headings(daily),['Date (UTC)','Download','Upload','Down seconds','Up seconds']);
-      assert.ok(find(panel,'usage-status').textContent.startsWith(scope==='Both'?'Both (WAN + LAN) ·':scope+' ·'));
-      const [wan,,client]=rows(main);
-      assert.deepEqual(wan.slice(1),[121+delta+' B','50%',24+delta+' B','40%']);
-      assert.deepEqual(client,['MiniPC',download+' B',coverage[0],upload+' B',coverage[1]]);
-      assert.deepEqual(rows(daily),[[date,dayDown+' B',dayUp+' B',...daySeconds]]);
+      const main=find(panel,'usage-table'),daily=find(panel,'usage-days-table');
+      assert.deepEqual(headings(main),['Interface','↓Download','↑Upload','Total','Coverage']);
+      assert.deepEqual(headings(daily),['Date','Download','Upload','Total']);
+      assert.equal(button(find(panel,'usage-scope'),scope).attributes['aria-pressed'],'true');
+      const [wan]=rows(main);
+      const [client]=find(panel,'usage-ports').children.map(cells);
+      assert.deepEqual(wan.slice(1),[121+delta+' B50% covered',24+delta+' B40% covered',145+2*delta+' B','↓ 50%↑ 40%']);
+      assert.match(client[0],/^MiniPCeth2/);
+      assert.deepEqual(client.slice(1),[download+' B'+coverage[0]+' covered',upload+' B'+coverage[1]+' covered',
+        Number(download)+Number(upload)+' B','↓ '+coverage[0]+'↑ '+coverage[1]]);
+      assert.deepEqual(rows(daily),[[date,dayDown+' B'+daySeconds[0]+' s',dayUp+' B'+daySeconds[1]+' s',
+        Number(dayDown)+Number(dayUp)+' B']]);
       const [header,...intervals]=await csv('Usage CSV','netdiag-usage.csv');
       const [dailyHeader,dailyInterval]=await csv('Daily usage CSV','netdiag-daily-usage.csv');
       const exportFields=['Download bytes','Upload bytes','Download covered seconds','Upload covered seconds'];
@@ -232,26 +251,71 @@ test('scope switches invalidate published usage and retain an open daily breakdo
     return reply;
   }});
   const root=await view.render();
-  const panel=root.walk().find(n=>n.className?.includes('usage-panel'));
-  const scope=root.walk().find(n=>n.className?.includes('port-scope'));
-  const button=(parent,label)=>parent.walk().find(n=>n.tagName==='button'&&n.textContent===label);
-  panel.open=true;
-  await panel.ontoggle();
-  await button(panel,'eth0').listeners.click();
-  assert.match(panel.visibleText,/eth0 · WAN daily usage/);
+  await settle();
+  const panel=find(root,'usage-panel');
+  const scope=find(panel,'usage-scope');
+  await portButton(panel,'eth0').listeners.click();
+  assert.equal(find(panel,'usage-days-table').attributes['aria-label'],'Daily usage for eth0');
   const csv=button(panel,'Usage CSV');
   assert.equal(csv.disabled,false);
 
   const lan=button(scope,'LAN').listeners.click();
   assert.equal(csv.disabled,true);
   assert.doesNotMatch(panel.visibleText,/99 B|Daily usage CSV/);
-  await new Promise(resolve=>setImmediate(resolve));
+  await settle();
   const both=button(scope,'Both').listeners.click();
   completeLAN();
   await Promise.all([lan,both]);
-  await new Promise(resolve=>setImmediate(resolve));
+  await settle();
   assert.deepEqual(requests,[['@WAN'],['@WAN','eth0'],['@LAN'],['@Both'],['@Both','eth0']]);
-  assert.match(panel.visibleText,/eth0 · Both \(WAN \+ LAN\) daily usage/);
+  assert.equal(button(find(root,'port-scope'),'Both').attributes['aria-pressed'],'true');
+  assert.equal(find(panel,'usage-days-table').attributes['aria-label'],'Daily usage for eth0');
   assert.doesNotMatch(panel.visibleText,/2 B|99 B/);
   assert.equal(csv.disabled,false);
+});
+
+test('sorting pins WAN, keeps an expanded interface with its daily rows and skips fresh scans',async()=>{
+  const now=Math.floor(Date.now()/1000);
+  const config={...profile,monitored_interfaces:['eth0','eth1','eth2'],port_names:{eth1:'Zeta',eth2:'Alpha'}};
+  const status={schema:1,profile:config,host:'router',ts:now,active:{},events:[],
+    sample:{wan_interface:'eth0',ports:{},system:{},probes:{},dns:{}}};
+  const requests=[];
+  const view=createView('dashboard-native',{
+    [paths.config]:config,[paths.status]:status,
+    [paths.service]:{profile:config,state:'running',ts:now,message:''},
+    '/etc/netdiag/display.json':{usageRange:'10080'}
+  },{exec(args){
+    if(args[0]!=='usage')return;
+    requests.push(args.slice(3));
+    const [,from,to,scopeArg,port]=args;
+    const scope=scopeArg.slice(1);
+    const amounts={eth0:scope==='LAN'?'0':'1',eth1:'100',eth2:'50'};
+    const reading=amount=>[amount,60,false];
+    const data={start:Number(from),end:Number(to),scope,legacy:false,limited:false,split_limited:false,
+      ports:(port?[port]:config.monitored_interfaces).map(name=>[name,reading(amounts[name]),reading(amounts[name])])};
+    if(port)data.days=Array.from({length:8},(_,i)=>['2026-01-0'+(i+1),reading('1'),reading('1')]);
+    return {code:0,stdout:JSON.stringify(data)};
+  }});
+  const root=await view.render();
+  await settle();
+  const panel=find(root,'usage-panel'),table=find(panel,'usage-table');
+  const order=()=>find(panel,'usage-ports').children.map(row=>find(row,'usage-port')?.dataset.port??'daily');
+  const head=table.children[0].children[0].children;
+  assert.equal(head[3].attributes['aria-sort'],'descending');
+  assert.equal(find(find(panel,'usage-wan'),'usage-port').dataset.port,'eth0');
+  assert.deepEqual(order(),['eth1','eth2']);
+  await portButton(panel,'eth1').listeners.click();
+  assert.deepEqual(order(),['eth1','daily','eth2']);
+  button(table,'Interface').listeners.click();
+  assert.equal(head[0].attributes['aria-sort'],'ascending');
+  assert.deepEqual(order(),['eth2','eth1','daily']);
+  const mix=find(find(panel,'usage-ports'),'usage-mix');
+  assert.equal(mix.attributes['aria-label'],'50% download, 50% upload');
+  assert.equal(mix.children[0].style.width,'50%');
+  button(table,'Show all 8 days').listeners.click();
+  assert.equal(find(panel,'usage-days-table').children[1].children.length,8);
+  assert.equal(requests.length,2);
+  await button(find(panel,'usage-scope'),'LAN').listeners.click();
+  assert.equal(find(panel,'usage-wan').children.length,0);
+  assert.deepEqual(order(),['eth2','eth1','daily']);
 });

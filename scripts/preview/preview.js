@@ -104,7 +104,9 @@ async function renderPreview() {
         const ports = names.map(name => {
           const ratio = name === profile.wan_interface ? 1 : 0.72;
           const part = scope === 'Both' ? 1 : scope === 'WAN' ? ratio : 1-ratio;
-          return [name, counter(Math.round(19407855321*part)), counter(Math.round(2039755000*part))];
+          const [rx, tx] = {eth0:[19407855321, 48509621182], eth1:[1689244100, 15704982301],
+                            eth2:[65219847000, 11120567988], eth3:[0, 0]}[name];
+          return [name, counter(Math.round(rx*part)), counter(Math.round(tx*part))];
         });
         const days = [[new Date(start*1000).toISOString().slice(0, 10), ...ports[0].slice(1)]];
         return {code: 0, stdout: JSON.stringify({start, end, ports, days, scope, split_limited:false, legacy:false, limited:false})};

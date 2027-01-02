@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from package.build import stage
 from netdiag.live import LIMITS, SCOPED_POINTS, grouped, traffic_rates
 from netdiag.windows import LiveWindows
-from netdiag import alert_rules
+from netdiag import alert_rules, insights
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
              lan_expected_mbps=2500,access_point_ipv4='192.0.2.10',storage='disk',
@@ -46,8 +46,39 @@ status=dict(schema=1,port_hosts=hosts,host='demo-router',ts=now,seq=2,active={},
     dict(seq=2,ts=now-1500,since=now-1600,key='lan_link',action='recovered',message='LAN uplink recovered')],
     latest_speedtest=dict(local_time='Demo result',ok=True,idle_ms=4.45,jitter_ms=.2,loss_pct=0,download_mbps=4899,upload_mbps=4590,down_added_ms=.8,up_added_ms=.2),sample=sample)
 windows=LiveWindows()
+target_days = {}
 for age in range(4, -1, -1):
-    status['windows']=windows.update(dict(sample, ts=now-age*60))
+    reading = dict(sample, ts=now-age*60, ap_id=PROFILE["access_point_ipv4"],
+                   ap6_id=PROFILE["access_point_ipv6"], lan_bridge=PROFILE["lan_bridge"])
+    if age == 2:
+        reading["probes"] = dict(sample["probes"], google=dict(sample["probes"]["google"], received=59))
+    if age == 3:
+        reading["dns"] = dict(sample["dns"], openwrt=dict(sample["dns"]["openwrt"], received=5))
+    status["windows"] = windows.update(reading)
+    day = reading["ts"] // 86400
+    if day not in target_days:
+        target_days[day] = insights.TargetDay()
+    target_days[day].record(reading, PROFILE)
+
+
+def insight_fixtures():
+    # Use the same bin boundaries as retained history, including across midnight.
+    day = now // 86400
+    states = {d: ["5"] * 1440 for d in range(day-30, day+1)}
+    for age in (412, 413, 414, 415, 2480, 2481, 16440):
+        d, m = divmod(now//60-age, 1440)
+        states[d][m] = "a"
+    for age in range(990, 1020):
+        d, m = divmod(now//60-age, 1440)
+        states[d][m] = "0"
+    return dict(profile=PROFILE, at=now, load={family: {
+        "idle": dict(ms=6.1, n=2160), "down": dict(ms=7.6, n=185), "up": dict(ms=9.2, n=74)}
+        for family in ("4", "6")},
+        availability=insights.availability([(d, "".join(s)) for d, s in states.items()], now),
+        targets=insights.target_windows([(d, v.packed()) for d, v in target_days.items()], now))
+
+
+
 charts={}
 for k,step,slots in [('hour',60,60),('day',300,288),('week',3600,168),('month',10800,240)]:
     start=now//step*step-step*(slots-1)
@@ -151,11 +182,7 @@ def main():
         feed, series = performance_fixtures(traffic)
         fixtures = dict(
             traffic=traffic, histories=histories, live=feed, series=series,
-            insights=dict(profile=PROFILE, at=now, load={f: {
-                'idle': dict(ms=6.1,n=2160), 'down':dict(ms=7.6,n=185), 'up':dict(ms=9.2,n=74)}
-                for f in ('4', '6')},availability={f:{
-                    str(d):dict(known=1440*d,lost=d-1,outages=min(3,d-1),longest=min(15,d-1))
-                    for d in (1,7,30)} for f in ('4','6')}),
+            insights=insight_fixtures(), display=dict(usageRange="60"),
             windows=dict(profile=PROFILE, at=now, windows={
                 str(minutes): dict(status['windows']['5'], start=now-(minutes-1)*60)
                 for minutes in (360, 720, 1440, 4320, 10080, 43200)
@@ -249,20 +276,44 @@ def main():
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest, editing=True))
                         expect(page.locator('.layout-toolbar').first).to_be_visible()
                     page.locator('.layout-customize').click()
-                    page.locator('.usage-panel summary').click()
-                    page.locator('.usage-port').first.click()
-                    expect(page.get_by_text('Daily usage CSV', exact=True)).to_be_visible()
+                    usage_range = page.locator('.usage-range')
+                    usage_range.select_option('billing')
+                    expect(page.locator('.usage-billing-day')).to_be_visible()
+                    for width in (320, 390, 768, 1280):
+                        page.set_viewport_size({'width': width, 'height': 1000})
+                        page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                    usage_range.select_option('60')
+                    page.locator('.usage-port[data-port="eth1"]').click()
+                    expect(page.locator('.usage-day-result')).to_be_visible()
                     for text, filename in [('Usage CSV', 'netdiag-usage.csv'), ('Chart CSV', 'netdiag-chart.csv'),
                                            ('Shareable diagnostics', 'netdiag-diagnostics.json'),
-                                           ('Daily usage CSV', 'netdiag-daily-usage.csv')]:
+                                           ('Daily usage CSV', 'netdiag-daily-usage.csv'),
+                                           ('WAN history CSV', 'netdiag-wan-history.csv')]:
+                        page.locator('.usage-export').click()
                         with page.expect_download() as event:
                             page.get_by_role('button', name=text, exact=True).click()
                         download = event.value
                         assert download.suggested_filename == filename and download.path().stat().st_size > 40
+                        expect(page.locator('.usage-menu')).to_be_hidden()
                     page.locator('.stats-open').click()
                     expect(page.locator('.stats-box .stats-table')).to_be_visible()
-                    page.locator('.reliability summary').click()
-                    expect(page.locator('.load-insight')).to_be_visible()
+                    page.locator('.reliability-details summary').click()
+                    expect(page.locator('.probe-last').first).to_be_visible()
+                    slider = page.locator('.reach .probe-slider').first
+                    slider.focus()
+                    slider.press('Home')
+                    expect(page.locator('.reach .probe-result')).to_contain_text('Cloudflare')
+                    slider.press('Escape')
+                    expect(page.locator('.reach .probe-result')).to_contain_text('WAN')
+                    reliability = page.get_by_label('WAN reliability window', exact=True)
+                    reliability.select_option('7')
+                    expect(page.locator('.reliability-strip > *')).to_have_count(42)
+                    expect(page.locator('.reach-range select')).to_have_value('5')
+                    expect(page.locator('.dns-range select')).to_have_value('5')
+                    page.locator('.reliability-families').get_by_text('IPv6').click()
+                    expect(page.locator('.probe-kind')).to_have_text('AAAA records')
+                    page.locator('.reliability-families').get_by_text('IPv4').click()
+                    reliability.select_option('1')
                     page.get_by_role('button', name='Zoom in', exact=True).click()
                     restore = page.get_by_role('button', name='Return to live range', exact=True)
                     expect(restore).to_be_visible()
@@ -284,13 +335,17 @@ def main():
                         for field in (traffic_format, traffic_scale, link_format, link_scale):
                             expect(field).to_be_visible()
                     page.locator('.unit-trigger').click()
-                    scope = page.get_by_role('group', name='Traffic scope')
+                    scope = page.get_by_role('group', name='Traffic scope', exact=True)
                     for value, series in [('LAN', 'LAN'), ('Both', 'Total'), ('WAN', 'WAN')]:
-                        scope.get_by_role('button', name=value, exact=True).click()
+                        mirror = page.locator('.usage-scope')
+                        (mirror if value == 'LAN' else scope).get_by_role('button', name=value, exact=True).click()
+                        for group in (scope, mirror):
+                            expect(group.get_by_role('button', name=value, exact=True)).to_have_attribute('aria-pressed', 'true')
                         expect(page.get_by_role('button', name=series + ' download', exact=True)).to_be_visible()
                         label = 'Both (WAN + LAN)' if value == 'Both' else value
-                        expect(page.locator('.usage-day-result')).to_contain_text(label + ' daily usage')
-                        expect(page.get_by_text('Daily usage CSV', exact=True)).to_be_visible()
+                        expect(page.locator('.usage-port[data-port="eth1"]')).to_have_attribute('title', label + ' daily usage for eth1')
+                        expect(page.locator('.usage-day-result')).to_be_visible()
+                        expect(page.get_by_text('Daily usage CSV', exact=True)).to_be_enabled()
                         expect(page.locator('.plot:not(.comparison):not(.port-plot) .axis-rate').last).to_contain_text('MB/s')
                         expect(restore).to_be_visible()
                         for width in (320, 390, 768, 1280):

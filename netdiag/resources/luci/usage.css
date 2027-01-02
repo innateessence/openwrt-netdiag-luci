@@ -1,41 +1,219 @@
-#nd .usage-body,#nd .usage-data,#nd .usage-day-result {display:grid;grid-template-columns:minmax(0,1fr);gap:9px;min-width:0}
-#nd .usage-body {padding:0 16px 16px}
-#nd .usage-controls,#nd .usage-actions {gap:8px 12px}
-#nd .usage-actions {padding-top:9px;border-top:1px solid var(--line)}
-#nd .usage-controls button,#nd .usage-actions button,#nd .usage-daily button {padding:5px 9px}
-#nd .usage-billing-day {
- width:56px;max-width:100%;padding:6px;border:1px solid var(--edge);border-radius:4px;
- background:var(--paper);color:var(--ink)
+#nd .usage-panel {
+ --usage-pad:18px;
+ --usage-control:32px;
+ --usage-ink:var(--ink);
+ --usage-accent:var(--blue);
+ --usage-down:var(--green);
+ --usage-up:var(--blue);
+ --usage-head:color-mix(in srgb,var(--ink) 6%,var(--paper));
+ --usage-pinned:color-mix(in srgb,var(--usage-accent) 5%,var(--paper));
+ --usage-detail:color-mix(in srgb,var(--strong) 3%,var(--paper));
+ color:var(--usage-ink);font-variant-numeric:tabular-nums;
 }
-#nd .usage-status {overflow-wrap:anywhere}
-#nd .usage-tables {overflow:auto}
-#nd .usage-tables td {font-variant-numeric:tabular-nums;white-space:nowrap}
-#nd .usage-tables .usage-port {padding:0;border:0;color:var(--blue);text-align:left}
-#nd .usage-day-result {margin:8px 0}
-#nd .usage-day-result>button {justify-self:start}
-@media (pointer:coarse) {
- #nd .usage-tables .usage-port,#nd .usage-controls button,#nd .usage-actions button {min-height:36px}
+html[data-darkmode="true"] #nd .usage-panel,
+html:not([data-darkmode]) #nd.nd-dark .usage-panel {
+ --usage-ink:color-mix(in srgb,var(--strong) 65%,var(--ink));
+ --usage-accent:color-mix(in srgb,var(--blue) 77%,var(--strong));
+ --usage-down:color-mix(in srgb,var(--green) 82%,var(--strong));
+ --usage-up:var(--usage-accent);
+ --usage-detail:color-mix(in srgb,var(--paper) 85%,#000);
 }
-#nd .usage-size {cursor:help}
-#nd .usage-tables .usage-port {
- max-width:18ch;white-space:normal;overflow-wrap:anywhere;
+#nd .usage-panel .usage-heading,
+#nd .usage-panel .usage-controls,
+#nd .usage-panel .usage-scope,
+#nd .usage-panel .usage-billing,
+#nd .usage-panel .usage-footer,
+#nd .usage-panel .usage-days-head {
+ display:flex;align-items:center;
 }
-@media (max-width:740px) {
- #nd .usage-tables table,#nd .usage-tables tbody {display:block}
- #nd .usage-tables thead {
-  position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;
+#nd .usage-panel .usage-heading {
+ gap:8px 16px;flex-wrap:wrap;min-height:58px;padding:12px var(--usage-pad);
+}
+#nd .usage-panel :is(h2,h3) {
+ color:var(--strong);font:600 17px/1.3 var(--nd-font);margin:0;padding:0;
+}
+#nd .usage-panel h3 {font-size:14px}
+#nd .usage-panel button {
+ min-height:var(--usage-control);border:1px solid transparent;
+ padding:0;line-height:1.35;background:transparent;border-radius:4px;flex-wrap:nowrap;
+}
+#nd .usage-panel button:not(:disabled):hover {color:var(--usage-accent)}
+#nd .usage-panel button:disabled {cursor:default}
+#nd .usage-panel .usage-toggle {font:inherit;color:inherit;gap:12px}
+#nd .usage-panel .usage-toggle:before,
+#nd .usage-panel .usage-export:after,
+#nd .usage-panel .usage-port:before,
+#nd .usage-panel [aria-sort] button:after {
+ content:"";display:inline-block;flex:none;
+ width:7px;height:7px;border:solid currentColor;border-width:0 1.6px 1.6px 0;
+ color:var(--muted);margin-left:1px;transform:rotate(-45deg);
+}
+#nd .usage-panel :is(.usage-toggle,.usage-port)[aria-expanded=true]:before,
+#nd .usage-panel .usage-export:after,
+#nd .usage-panel [aria-sort] button:after {transform:translateY(-2px) rotate(45deg)}
+#nd .usage-panel .usage-controls {gap:9px;margin-left:auto;min-width:0}
+#nd .usage-panel .usage-scope {gap:2px;background:var(--usage-head);border-radius:4px}
+#nd .usage-panel .usage-scope button {padding:0 11px;font-weight:600}
+#nd .usage-panel .usage-scope button[aria-pressed=true] {
+ background:var(--usage-pinned);color:var(--usage-accent);border-color:var(--primary);
+}
+#nd .usage-panel :is(.usage-range,.usage-billing-day,.usage-export) {
+ min-height:var(--usage-control);min-width:71px;padding:0 8px;
+ border:1px solid var(--edge);border-radius:4px;
+ color:var(--strong);background:var(--paper);font:600 13px/1.35 var(--nd-font);
+}
+#nd .usage-panel :is(.usage-range,.usage-export):hover {border-color:var(--usage-accent)}
+#nd .usage-panel .usage-range {
+ width:75px;max-width:100%;max-height:none;appearance:auto;margin:0;cursor:pointer;box-shadow:none;
+}
+#nd .usage-panel .usage-range:has(optgroup[label=Calendar] option:checked) {width:132px}
+#nd .usage-panel .usage-range:focus-visible,
+#nd .usage-panel .usage-billing-day:focus-visible {outline:2px solid var(--blue);outline-offset:3px}
+#nd .usage-panel .usage-billing {gap:8px}
+#nd .usage-panel .usage-billing-day {min-width:0;width:58px;margin:0}
+#nd .usage-panel .usage-export-box {position:relative;flex:none}
+#nd .usage-panel .usage-export {gap:6px}
+#nd .usage-panel .usage-menu {
+ position:absolute;right:0;top:calc(100% + 5px);z-index:5;
+ padding:5px;min-width:175px;border:1px solid var(--edge);border-radius:5px;
+ background:var(--paper);box-shadow:0 5px 14px #0003;
+}
+#nd .usage-panel .usage-menu button {width:100%;padding:7px 10px;text-align:left}
+#nd .usage-panel .usage-menu button:not(:disabled):hover {background:var(--usage-head)}
+#nd .usage-panel .usage-menu button:last-child {border-top:1px solid var(--line);border-radius:0}
+#nd .usage-panel .usage-summary,
+#nd .usage-panel .usage-status,
+#nd .usage-panel .usage-footer,
+#nd .usage-panel .usage-help,
+#nd .usage-panel .usage-messages {
+ color:var(--muted);font-size:12px;overflow-wrap:anywhere;
+}
+#nd .usage-panel .usage-status {padding:10px var(--usage-pad);border-top:1px solid var(--line)}
+#nd .usage-panel .usage-footer {
+ justify-content:space-between;gap:0 10px;flex-wrap:wrap;
+ padding:5px var(--usage-pad);border-top:1px solid var(--line);
+}
+#nd .usage-panel .usage-help {padding:0 var(--usage-pad) 12px}
+#nd .usage-panel .usage-help p {margin:0}
+#nd .usage-panel .usage-messages {padding:8px var(--usage-pad);border-top:1px solid var(--line)}
+#nd .usage-panel .usage-how,
+#nd .usage-panel .usage-more {color:var(--usage-accent);font-size:12px}
+#nd .usage-panel .usage-how:hover,
+#nd .usage-panel .usage-more:hover {text-decoration:underline}
+#nd .usage-panel .usage-table {table-layout:fixed}
+#nd .usage-panel .usage-table th,
+#nd .usage-panel .usage-table td {padding:8px var(--usage-pad) 8px 0}
+#nd .usage-panel .usage-table th {
+ background:var(--usage-head);font-size:13px;padding-top:2px;padding-bottom:2px;
+}
+#nd .usage-panel .usage-table tr > :first-child {padding-left:var(--usage-pad)}
+#nd .usage-panel .usage-table thead th:first-child {width:28%}
+#nd .usage-panel .usage-table th button {
+ display:inline-flex;color:var(--muted);font-size:inherit;font-weight:600;gap:4px;
+}
+#nd .usage-panel .usage-table th[aria-sort] button {color:var(--strong)}
+#nd .usage-panel [aria-sort] button:after {
+ width:6px;height:6px;margin-left:3px;color:var(--usage-accent);
+}
+#nd .usage-panel [aria-sort=ascending] button:after {transform:translateY(1px) rotate(225deg)}
+#nd .usage-panel .usage-down {color:var(--usage-down)}
+#nd .usage-panel .usage-up {color:var(--usage-up)}
+#nd .usage-panel .usage-table td {font-size:14px}
+#nd .usage-panel .usage-port {
+ text-align:left;color:var(--usage-accent);font-weight:600;font-size:inherit;gap:11px;
+ white-space:normal;max-width:100%;overflow-wrap:anywhere;
+}
+#nd .usage-panel .usage-port>span {min-width:0;overflow-wrap:anywhere}
+#nd .usage-panel .usage-port-name {display:block;white-space:normal;word-break:normal;overflow-wrap:anywhere;text-wrap:balance}
+#nd .usage-panel .usage-port:hover .usage-port-name {text-decoration:underline}
+#nd .usage-panel .usage-port:before {width:6px;height:6px}
+#nd .usage-panel .usage-size {cursor:help}
+#nd .usage-panel .usage-table small {
+ display:block;margin-top:2px;color:var(--muted);font:400 12px/1.35 var(--nd-font);white-space:normal;
+}
+#nd .usage-panel .usage-rate small,
+#nd .usage-panel .usage-mobile-total {display:none}
+#nd .usage-panel .usage-table td.usage-coverage {color:var(--muted);font-size:13px;font-weight:400}
+#nd .usage-panel .usage-coverage span {display:block}
+#nd .usage-panel .usage-coverage b {display:inline-block;min-width:44px;font-weight:400}
+#nd .usage-panel .usage-table :is(td,small).usage-warn {color:var(--amber)}
+#nd .usage-panel .usage-mix {
+ display:flex;margin:7px 0 5px auto;width:min(100%,112px);height:5px;
+ border-radius:2px;overflow:hidden;background:var(--usage-up);
+}
+#nd .usage-panel .usage-mix i {display:block;height:100%;background:var(--usage-down)}
+#nd .usage-panel .usage-wan .usage-interface {font-weight:600;background:var(--usage-pinned)}
+#nd .usage-panel .usage-wan:not(:empty)+.usage-ports .usage-interface:first-child td {
+ border-top:2px solid var(--edge);
+}
+#nd .usage-panel .usage-table .usage-interface:hover td {background:var(--usage-head)}
+#nd .usage-panel .usage-table .usage-day-row > td {
+ background:var(--usage-detail);padding:12px var(--usage-pad);
+}
+#nd .usage-panel .usage-days-head {
+ justify-content:space-between;gap:6px 10px;flex-wrap:wrap;
+ padding-bottom:8px;color:var(--muted);font-size:12px;
+}
+#nd .usage-panel .usage-table .usage-days-table :is(th,td) {font-size:12px;padding:6px 0 6px 4px}
+#nd .usage-panel .usage-table .usage-days-table th {background:transparent}
+#nd .usage-panel .usage-table .usage-days-table :is(th,td):first-child {width:28%;padding-left:0}
+#nd .usage-panel .usage-table .usage-days-table small {font-size:11px}
+#nd .usage-panel .usage-sr {
+ position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
+}
+@media(max-width:840px) {
+ #nd .usage-panel {--usage-pad:14px}
+}
+@media(max-width:659px) {
+ #nd .usage-panel .usage-table thead th:first-child {width:33%}
+ #nd .usage-panel .usage-table .usage-coverage {display:none}
+ #nd .usage-panel .usage-rate small {display:block}
+}
+@media(max-width:560px) {
+ #nd .usage-panel {--usage-pad:12px}
+ #nd .usage-panel .usage-heading {gap:4px 8px;padding-top:8px;padding-bottom:8px}
+ #nd .usage-panel h2 {font-size:16px}
+ #nd .usage-panel .usage-controls {gap:6px}
+ #nd .usage-panel .usage-scope button {padding:0 8px}
+ #nd .usage-panel .usage-summary {order:3;width:100%}
+ #nd .usage-panel .usage-table :is(th,td) {padding-right:9px}
+ #nd .usage-panel .usage-table td {font-size:13px}
+ #nd .usage-panel .usage-table th {font-size:12px}
+ #nd .usage-panel .usage-table small {font-size:11px}
+ #nd .usage-panel .usage-port {gap:7px}
+ #nd .usage-panel button.usage-port {font-size:inherit}
+ #nd .usage-panel .usage-footer {padding-top:8px}
+}
+@media(max-width:490px) {
+ #nd .usage-panel .usage-heading {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px 4px;
  }
- #nd .usage-tables tbody tr {
-  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 12px;
-  padding:9px 0;border-top:1px solid var(--line);
- }
- #nd .usage-tables tbody td {
-  display:block;white-space:normal;overflow-wrap:anywhere;text-align:left;padding:0;border:0;
- }
- #nd .usage-tables tbody td:first-child {
-  display:flex;align-items:center;gap:8px;grid-column:1/-1;font-weight:600;
- }
- #nd .usage-tables tbody td:not(:first-child)::before {
-  content:attr(data-label);display:block;color:var(--muted);font-size:12px;
- }
+ #nd .usage-panel .usage-controls {display:contents}
+ #nd .usage-panel :is(.usage-summary,.usage-billing) {grid-column:1/-1}
+ #nd .usage-panel :is(.usage-scope,.usage-export-box) {grid-column:2;justify-self:end}
+ #nd .usage-panel .usage-range {grid-column:1}
+ #nd .usage-panel .usage-toggle {gap:7px;white-space:normal;text-align:start}
+ #nd .usage-panel .usage-scope button {padding:0 6px}
+ #nd .usage-panel .usage-table thead th:first-child {width:34%}
+ #nd .usage-panel :is(.usage-table > thead th:nth-child(4),.usage-total) {display:none}
+ #nd .usage-panel .usage-range {min-width:0}
+ #nd .usage-panel .usage-mobile-total {display:block;margin-left:14px;font:400 11px/1.35 var(--nd-font)}
+ #nd .usage-panel .usage-mobile-total .usage-mix {width:min(100%,74px);margin:3px auto 0 0;height:4px}
+ #nd .usage-panel .usage-table .usage-days-table :is(th,td) {font-size:11px}
+ #nd .usage-panel .usage-port:before {width:5px;height:5px}
+}
+@media(max-width:360px) {
+ #nd .usage-panel {--usage-pad:9px}
+ #nd .usage-panel .usage-scope button {padding:0 5px}
+ #nd .usage-panel .usage-range {width:78px;min-width:0;padding:0 5px}
+ #nd .usage-panel .usage-table :is(th,td) {padding-right:6px}
+ #nd .usage-panel .usage-table th {font-size:11px}
+ #nd .usage-panel .usage-table td {font-size:12px}
+ #nd .usage-panel .usage-table th button {gap:2px}
+}
+@media(pointer:coarse) {
+ #nd .usage-panel {--usage-control:44px}
+ #nd .usage-panel .usage-scope button {min-width:44px}
+ #nd .usage-panel .usage-range,
+ #nd .usage-panel .usage-billing-day {font-size:16px}
 }

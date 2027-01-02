@@ -134,7 +134,7 @@ def check_payload(package, apk, archive_files):
         styles = ROOT / 'netdiag/resources/luci'
         palette = (styles / 'theme.css').read_bytes()
         parts = ('theme', 'dashboard', 'chart-interaction', 'statistics', 'ports', 'insights',
-                 'dashboard-layout', 'usage', 'navigation')
+                 'connectivity', 'dashboard-layout', 'usage', 'navigation')
         bundled = b'\n'.join((styles / f'{part}.css').read_bytes() for part in parts)
         expect((root / view_base / 'netdiag-app.css').read_bytes() == bundled,
                'wrong dashboard theme or stylesheet')

@@ -22,6 +22,7 @@ USAGE_RANGES = ("today", "yesterday", "week", "month", "last-month", "billing", 
 CHOICES = {
     **{key: (None, *WINDOWS) for key in INHERITED_WINDOWS},
     "performanceMinutes": WINDOWS,
+    "reliabilityDays": (1, 7, 30),
     "usageRange": USAGE_RANGES,
     "usageBillingDay": range(1, 32),
     "interfaceRefreshSeconds": (0, 1, 2, 3, 5, 10, 15, 30, 60),

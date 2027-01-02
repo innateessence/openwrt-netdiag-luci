@@ -747,7 +747,8 @@ test('IPv6 AP can be reached without WAN IPv6 and has separate historical metric
   assert.equal(dashboardLabel(root),'Operational');
   action(root,'IPv6').listeners.click();
   assert.match(root.visibleText,/No IPv6 WAN route/);
-  assert.match(root.visibleText,/Access point · LAN\s+fe80::51\s+5 \/ 5\s+0\.35 ms/);
+  assert.match(root.visibleText,/Access point\s+5 \/ 5\s+0\.35 ms/);
+  assert.match(root.textContent,/Access point · LAN\s*fe80::51/);
   for (const [mode,expected] of [['Latency','0.35 ms'],['Jitter','0.09 ms'],['Loss','4.5 %']]) {
     action(root,mode).listeners.click();
     const plot=root.walk().find(n=>n.className==='plot');

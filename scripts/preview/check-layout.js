@@ -33,16 +33,16 @@ async ({tab, uplink, speedtest, editing}) => {
     check(cardGap >= 12 && cardGap <= 24, 'General and Display cards need consistent spacing');
     const display = one('#nd-settings .nd-display-grid');
     const choices = [...display.querySelectorAll('select')];
-    check(choices.length === 8, 'All ordinary Display choices must be visible');
+    check(choices.length === 9, 'All ordinary Display choices must be visible');
     const controls = choices.map(box);
     for (const [index, choice] of choices.entries()) {
       const label = box(choice.labels[0]), control = controls[index];
       check(control.width >= 132 && control.left - label.right >= 7 && control.right <= cards[1].right,
             'A Display control is clipped or crowded');
     }
-    const half = controls.length / 2;
+    const half = Math.ceil(controls.length / 2);
     if (controls[half].left > controls[0].left) {
-      check(controls.slice(0, half).every((control, index) => Math.abs(control.top - controls[index + half].top) <= 1),
+      check(controls.slice(half).every((control, index) => Math.abs(control.top - controls[index].top) <= 1),
             'Display choices must align across columns');
     } else {
       check(controls.every((control, index) => index === 0 ||
@@ -95,10 +95,10 @@ async ({tab, uplink, speedtest, editing}) => {
           /[bB]\/s$/.test(t.textContent)), 'Traffic label clipped or missing units');
     check(rates.slice(1).every((t,i) => box(t).bottom <= box(rates[i]).top), 'Overlapping traffic ticks');
   }
-  if (document.querySelector('.usage-panel[open]')) {
+  if (document.querySelector('.usage-panel .usage-body')?.getClientRects().length) {
     const usage = one('.usage-body');
     check(!/null|undefined/.test(usage.innerText), 'Unexpected placeholder in usage report');
-    for (const table of usage.querySelectorAll('.usage-tables'))
+    for (const table of usage.querySelectorAll('.usage-table'))
       check(table.scrollWidth <= table.clientWidth + 1, 'Usage report requires horizontal scrolling');
   }
   const toggle = one('.headrow button.live-toggle');
@@ -152,11 +152,26 @@ async ({tab, uplink, speedtest, editing}) => {
     const badge = box(role);
     check(badge.left - name.right >= 5 || badge.top - name.bottom >= 4, 'Interface role touches its name');
   }
-  for (const selector of ['.pingstrip', '.port-note']) {
-    const style = getComputedStyle(one(selector));
+  {
+    const style = getComputedStyle(one('.port-note'));
     check(parseFloat(style.paddingLeft) >= 10 && parseFloat(style.paddingTop) >= 8,
-          'Missing footer spacing in ' + selector);
+          'Missing footer spacing in .port-note');
   }
-  check(one('.pingmarks').offsetWidth > 50, 'Recent ping markers are missing');
+  for (const selector of ['.connectivity', '.usage-body', '.reach', '.resolver']) {
+    const section = one(selector);
+    check(section.scrollWidth <= section.clientWidth + 1, selector + ' content overflows');
+  }
+  const head = one('.reliability-head');
+  check(getComputedStyle(head).position !== 'fixed' && box(head).top >= box(one('.connectivity')).top,
+        'Connectivity header has escaped its panel');
+  for (const selector of ['.reach', '.resolver']) {
+    const strip = one(selector + ' .probe-track');
+    check(strip.offsetWidth > 100 && strip.children.length === Math.min(30, Number(one(selector + ' select').value)), selector + ' history missing');
+    const panel = box(one(selector));
+    for (const cell of one(selector).querySelectorAll('.probe-row .probe-grid > span')) {
+      check(box(cell).right <= panel.right && cell.scrollWidth <= cell.clientWidth + 1,
+            'Clipped target reading ' + cell.textContent);
+    }
+  }
   check(one('.port-table tbody tr').cells.length === 10, 'Incomplete diagnostic counters');
 }

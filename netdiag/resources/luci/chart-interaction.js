@@ -260,17 +260,16 @@ function chartAnnotations(report,h,metric,ipv6){
    'Router started · '+stamp(report.boot_at,true),'boot');
  }
  const [,column]=chartSpec(metric,ipv6);
- let last=null,width=0;
+ let lastEnd=null;
  const gaps=[];
  if(metric!=='Link')for(const r of h.rows){
   if(!sampleCount(r,metric,ipv6)&&
      !names.some((_,i)=>Number.isFinite(chartValue(r,metric,ipv6,i,chartColumn(metric,column,ipv6,i)))))continue;
-  if(last!=null){
-   const from=last+width,to=r[0];
-   const cadence=h.step===1?metricCadence(metric):h.step;
-   if(to-from>=cadence*2)gaps.push({from,to});
-  }
-  last=r[0];width=r.metricResolutions?.[metric]||r.resolution||Math.max(h.step,h.step===1?metricCadence(metric):1);
+  const cadence=h.step===1?metricCadence(metric):h.step;
+  const width=r.metricResolutions?.[metric]||r.resolution||cadence;
+  const [start,end]=metric==='Traffic'?trafficInterval(r,h.step):[r[0],r[0]+width];
+  if(lastEnd!=null&&start-lastEnd>=cadence*2)gaps.push({from:lastEnd,to:start});
+  lastEnd=Math.max(lastEnd??end,end);
  }
  // Mark the largest interruptions when a sparse chart contains many small gaps.
  for(const {from,to} of gaps.sort((a,b)=>(b.to-b.from)-(a.to-a.from)).slice(0,8)){

@@ -96,9 +96,8 @@ def _mean(rows, field, subtract=0):
     return (round(total / weight, 4) if weight else None), weight
 
 
-def _record(sample, profile=None):
-    """Keep only measured targets, without retaining interfaces or raw replies."""
-    record = {name: {} for name in TARGETS}
+def measured_targets(sample, profile=None):
+    """Yield target counters within the configured WAN and LAN measurement scope."""
     same_wan = profile is None or sample.get("wan_interface") in (None, profile["wan_interface"])
     for group, targets in TARGETS.items():
         source = sample.get(group)
@@ -117,21 +116,35 @@ def _record(sample, profile=None):
             elif group == "probes" and not same_wan:
                 continue
             sent, received = row.get("sent"), row.get("received")
+            # Older DNS samples recorded a single result as a boolean.
+            if group != "probes" and sent is None and received is None and type(row.get("ok")) is bool:
+                sent, received = 1, int(row["ok"])
             if type(sent) is not int or type(received) is not int or not 0 <= received <= sent <= 60:
                 continue
-            item = {"sent": sent, "received": received}
-            if group == "probes":
-                samples = row.get("rtt_samples", received)
-                item["rtt_samples"] = samples if type(samples) is int and 0 <= samples <= received else 0
-                for field in ("avg_ms", "jitter_ms"):
-                    if _duration(row.get(field)):
-                        item[field] = row[field]
-            else:
-                nodata = row.get("nodata", 0)
-                item["nodata"] = nodata if type(nodata) is int and 0 <= nodata <= 12 else 0
-                if _duration(row.get("elapsed_ms")):
-                    item["elapsed_ms"] = row["elapsed_ms"]
-            record[group][key] = item
+            yield group, key, row, sent, received
+
+
+def no_address(row):
+    value = row.get("nodata", 0)
+    return value if type(value) is int and 0 <= value <= 12 else 0
+
+
+def _record(sample, profile=None):
+    """Keep only measured targets, without retaining interfaces or raw replies."""
+    record = {name: {} for name in TARGETS}
+    for group, key, row, sent, received in measured_targets(sample, profile):
+        item = {"sent": sent, "received": received}
+        if group == "probes":
+            samples = row.get("rtt_samples", received)
+            item["rtt_samples"] = samples if type(samples) is int and 0 <= samples <= received else 0
+            for field in ("avg_ms", "jitter_ms"):
+                if _duration(row.get(field)):
+                    item[field] = row[field]
+        else:
+            item["nodata"] = no_address(row)
+            if _duration(row.get("elapsed_ms")):
+                item["elapsed_ms"] = row["elapsed_ms"]
+        record[group][key] = item
     return record
 
 

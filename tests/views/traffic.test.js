@@ -321,10 +321,30 @@ test('saved interface readings are inspectable without connecting direction-spec
   key('ArrowRight');
   assert.match(tip.visibleText,/Download\s+42 Mb\/s\s+Upload\s+—/);
   const {at,x}=plot.chartAxes;
-  plot.onpointermove({clientX:x(at(ts-29))});
+  plot.onpointermove({clientX:x(at(ts-121))});
+  assert.match(tip.visibleText,/Download\s+42 Mb\/s\s+Upload\s+—/);
+  plot.onpointermove({clientX:x(at(ts-60))});
   assert.match(tip.visibleText,/Download\s+—\s+Upload\s+24 Mb\/s/);
-  plot.onpointermove({clientX:x(at(ts-15))});
+  plot.onpointermove({clientX:x(at(ts-30))});
+  assert.match(tip.visibleText,/Download\s+—\s+Upload\s+24 Mb\/s/);
+  plot.onpointermove({clientX:x(at(ts-29))});
   assert.match(tip.visibleText,/No sample/);
+});
+
+test('port gap markers exclude the entire final saved minute and stop at the first live rate',async()=>{
+  const u=await setup(()=>[[ts-120,60,60,36],[ts-60,60,72,31],[ts-1,1,78,34]]);
+  await u.choose('eth1');
+  const plot=u.plot(), {at,x}=plot.chartAxes;
+  const gaps=plot.walk().filter(node=>node.className==='chart-marker gap');
+  assert.equal(gaps.length,1);
+  assert.match(gaps[0].attributes['aria-label'],/\(58s\)/);
+  const tip=plot.walk().find(node=>node.className==='tip');
+  plot.onpointermove({clientX:x(at(ts-119))});
+  assert.match(tip.visibleText,/1m saved mean.*72 Mb\/s/);
+  plot.onpointermove({clientX:x(at(ts-32))});
+  assert.match(tip.visibleText,/No sample/);
+  plot.onpointermove({clientX:x(at(ts-1))});
+  assert.match(tip.visibleText,/78 Mb\/s/);
 });
 
 test('scrolling a ten-minute port plot labels saved minute readings separately from live seconds',async()=>{

@@ -9,7 +9,7 @@ const find = (root, label) => root.walk().find(node => node.attributes['aria-lab
 const getSection = (root, key) => root.walk().find(node => node.attributes['data-section'] === key);
 const shownOrder = root => root.walk().filter(node => node.attributes['data-section'] && !node.hidden)
   .map(node => node.attributes['data-section']);
-const defaults = ['health', 'performance', 'interfaces', 'router', 'reachability', 'reliability', 'usage', 'incidents'];
+const defaults = ['health', 'performance', 'interfaces', 'router', 'connectivity', 'usage', 'incidents'];
 const control = (root, key) => root.walk().find(node => node.attributes.id === 'nd-setting-'+key);
 const byText = (root, string) => root.walk().find(node => node.tagName === 'button' && node.textContent === string);
 
@@ -38,22 +38,22 @@ test('dashboard sections can move, hide, collapse and restore without replacing 
   assert.equal(getSection(root, 'interfaces').children[3].hidden, true);
   find(root, 'Move Monitored interfaces up').listeners.click();
   find(root, 'Hide Router health').listeners.click();
-  find(root, 'Collapse Reachability').listeners.click();
+  find(root, 'Collapse Connectivity').listeners.click();
   find(root, 'Done customizing dashboard').listeners.click();
-  assert.deepEqual(shownOrder(root), ['health', 'interfaces', 'performance', 'reachability', 'reliability', 'usage', 'incidents']);
-  assert.equal(heading('reachability').hidden, false);
-  assert.equal(getSection(root,'reachability').children[3].hidden,true);
+  assert.deepEqual(shownOrder(root), ['health', 'interfaces', 'performance', 'connectivity', 'usage', 'incidents']);
+  assert.equal(heading('connectivity').hidden, false);
+  assert.equal(getSection(root,'connectivity').children[3].hidden,true);
   assert.equal(root.walk().find(node => node.className === 'tblwrap port-table'), initial);
   const next = await createView('dashboard-native', files, {storage: saved}).render();
   assert.deepEqual(shownOrder(next), shownOrder(root));
-  assert.equal(getSection(next,'reachability').children[3].hidden,true);
-  heading('reachability').listeners.click();
-  assert.equal(getSection(root,'reachability').children[3].hidden,false);
+  assert.equal(getSection(next,'connectivity').children[3].hidden,true);
+  heading('connectivity').listeners.click();
+  assert.equal(getSection(root,'connectivity').children[3].hidden,false);
   find(root, 'Customize dashboard').listeners.click();
   byText(root, 'Restore defaults').listeners.click();
   find(root, 'Done customizing dashboard').listeners.click();
   assert.deepEqual(shownOrder(root), defaults);
-  assert.equal(heading('reachability').hidden,true);
+  assert.equal(heading('connectivity').hidden,true);
   assert.equal(root.walk().find(node => node.className === 'tblwrap port-table'), initial);
 });
 
@@ -136,4 +136,18 @@ test('navigation warns for unsaved router and ntfy edits but ignores browser pre
   assert.equal(topic.value,'');
   assert.match(root.visibleText,/Configuration saved/);
   assert.doesNotMatch(JSON.stringify([...view.calls].filter(([kind])=>kind==='exec')),/private-example/);
+});
+
+test('Connectivity takes the first former position and preserves jointly hidden or collapsed panels',async()=>{
+  for(const values of [['reliability'],['reachability','reliability']]){
+    const saved=storage();
+    saved.setItem('netdiag.dashboardLayout',JSON.stringify({
+      order:['usage','reliability','interfaces','reachability'],hidden:values,collapsed:values
+    }));
+    const root=await createView('dashboard-native',dashboardFiles(),{storage:saved}).render();
+    const section=getSection(root,'connectivity');
+    assert.equal(section.hidden,values.length===2);
+    assert.equal(section.children[3].hidden,values.length===2);
+    assert.deepEqual(shownOrder(root).slice(0,2),['usage',values.length===2?'interfaces':'connectivity']);
+  }
 });

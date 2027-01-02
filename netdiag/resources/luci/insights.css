@@ -1,11 +1,184 @@
-#nd .report-panel summary {cursor:pointer;min-height:38px;padding:10px 16px;list-style:none}
-#nd .report-panel summary:focus-visible {outline:2px solid var(--blue);outline-offset:-3px}
-#nd .report-panel summary::-webkit-details-marker {display:none}
-#nd .report-panel summary .labelx:before {content:'';display:inline-block;width:6px;height:6px;margin:0 10px 2px 0;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
-#nd .report-panel[open] summary .labelx:before{transform:rotate(45deg)}
-#nd .reliability-detail,#nd .load-insight{display:grid;gap:9px;min-width:0;grid-template-columns:minmax(0,1fr)}
-#nd .reliability-detail {padding:0 16px 16px}
-#nd .load-insight {padding-top:10px}
+#nd .connectivity {
+ --cx-pad:18px;
+ --cx-control-height:32px;
+ --cx-line:var(--line);
+ --cx-muted:var(--ink);
+ --cx-good:var(--green);
+ --cx-warn:var(--amber);
+ --cx-red:var(--red);
+ --cx-accent:var(--blue);
+ --cx-heading:color-mix(in srgb,var(--ink) 24%,var(--strong));
+ --cx-track:color-mix(in srgb,var(--ink) 18%,var(--paper));
+ --cx-gap-dark:color-mix(in srgb,var(--muted) 58%,var(--paper));
+ --cx-gap-light:color-mix(in srgb,var(--muted) 28%,var(--paper));
+ --cx-online:color-mix(in srgb,var(--cx-good) 83%,var(--paper));
+ color:color-mix(in srgb,var(--ink) 48%,var(--strong));
+ font-size:13px;
+}
+html[data-darkmode="true"] #nd .connectivity,
+html:not([data-darkmode]) #nd.nd-dark .connectivity {
+ --cx-good:color-mix(in srgb,var(--green) 70%,var(--strong));
+ --cx-warn:var(--warn-color-high,#ebbe79);
+ --cx-red:color-mix(in srgb,var(--red) 84%,var(--strong));
+ --cx-accent:color-mix(in srgb,var(--blue) 77%,var(--strong));
+ --cx-online:color-mix(in srgb,var(--cx-good) 88%,var(--paper));
+}
+#nd .connectivity :is(h2,h3) {color:inherit;font-weight:650;line-height:1.3;margin:0;padding:0}
+#nd .connectivity h2 {font-size:17px}
+#nd .connectivity h3 {font-size:15px}
+#nd .connectivity-head,#nd .connectivity-line,#nd .reliability-head {
+ display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+#nd .connectivity-head,#nd .connectivity-line {font-size:12px;color:var(--cx-muted)}
+#nd .connectivity-head {min-height:var(--cx-control-height);margin-block-end:10px}
+#nd .connectivity-head h3 {color:var(--cx-heading)}
+#nd .connectivity .selector select {
+ min-height:var(--cx-control-height);min-width:74px;padding:4px 27px 4px 11px;
+ border-radius:4px;background:color-mix(in srgb,var(--soft) 40%,var(--paper));
+}
+#nd .connectivity .selector select:hover {border-color:var(--cx-accent)}
+#nd .reliability-head {padding:11px var(--cx-pad);flex-wrap:wrap;gap:8px 16px}
+#nd .connectivity .reliability-families {margin-inline-start:auto;padding:0}
+#nd .connectivity .reliability-families button {
+ min-height:var(--cx-control-height);padding:0 12px;font-weight:650;border-radius:4px;
+}
+#nd .connectivity .reliability-families button[aria-pressed=true] {
+ color:var(--cx-accent);
+ border-color:color-mix(in srgb,var(--cx-accent) 75%,var(--edge));
+ background:color-mix(in srgb,var(--cx-accent) 9%,var(--paper));
+}
+#nd .connectivity .reliability-toggle {
+ color:inherit;font-size:inherit;font-weight:inherit;min-height:var(--cx-control-height);padding:0;
+ gap:11px;flex-wrap:nowrap;border:none;
+}
+#nd .connectivity .reliability-toggle:hover {background:transparent;color:var(--cx-accent)}
+#nd .reliability-toggle::before,#nd .reliability-details > summary::before {
+ content:'';width:7px;height:7px;flex:none;display:inline-block;transform:rotate(-45deg);
+ border:solid var(--cx-muted);border-width:0 1.5px 1.5px 0;margin-inline-start:1px;
+}
+#nd .reliability-toggle[aria-expanded=true]::before,#nd .reliability-details[open] > summary::before {transform:translateY(-2px) rotate(45deg)}
+#nd .reliability-summary,#nd .connectivity-route {font-size:12px;color:var(--cx-muted)}
+#nd .connectivity-pair {
+ display:grid;grid-template-columns:minmax(0,1.17fr) minmax(0,1fr);border-block-start:1px solid var(--cx-line);
+}
+#nd .connectivity-pair>section,#nd .connectivity-probe-details>section {
+ min-width:0;padding:13px var(--cx-pad) 15px;
+}
+#nd :is(.reliability-body,.connectivity-probes)>section+section,#nd .connectivity-probe-details>section {
+ border-inline-start:1px solid var(--cx-line);
+}
+#nd .connectivity-probes:empty {display:none}
+#nd .reliability-stats {display:flex;justify-content:space-between;gap:6px;color:var(--cx-muted);font-size:12px}
+#nd .reliability-stats strong {
+ display:block;white-space:nowrap;font-size:20px;line-height:33px;color:var(--cx-heading);font-weight:650;
+}
+#nd .reliability-stats>div:first-child strong {font-size:26px;letter-spacing:-.45px}
+#nd .reliability-history {position:relative;display:flex;align-items:center;height:38px;margin-block-start:6px}
+#nd .reliability-strip {width:100%;height:22px;display:flex;align-items:stretch;gap:3px}
+#nd .reliability-state {border-radius:2px;background:var(--cx-online);flex:1;min-width:0;display:block}
+#nd .reliability-state.reliability-outage {background:var(--cx-red);height:128%;align-self:center}
+#nd .reliability-state.reliability-missing {
+ background:repeating-linear-gradient(135deg,var(--cx-gap-dark) 0 3px,var(--cx-gap-light) 3px 5px);
+}
+#nd .reliability-state[data-selected] {box-shadow:0 0 0 1.5px var(--strong)}
+#nd input.reliability-slider {
+ position:absolute;inset:0;appearance:auto;opacity:0;margin:0;padding:0;width:100%;height:100%;touch-action:pan-y;
+ cursor:crosshair;
+}
+#nd .reliability-history:focus-within {outline:1px dotted var(--strong);outline-offset:3px}
+#nd .reliability-ticks,#nd .reliability-legend {
+ display:flex;align-items:center;justify-content:space-between;color:var(--cx-muted);
+}
+#nd .reliability-ticks {font-size:11px}
+#nd .reliability-status {margin-block-start:11px;min-height:18px;color:var(--cx-muted);font-size:12px}
+#nd .reliability-legend {justify-content:flex-start;flex-wrap:wrap;gap:5px 13px}
+#nd .reliability-legend span {display:flex;align-items:center;gap:5px}
+#nd .reliability-legend .reliability-state {width:9px;height:9px}
+#nd .reliability-observed {margin-inline-start:auto}
+#nd .reliability-rate {
+ display:grid;align-items:center;grid-template-columns:70px minmax(12px,1fr) 76px 72px;
+ gap:7px;min-height:35px;text-align:right;white-space:nowrap;
+}
+#nd .reliability-rate>span:first-child {text-align:left}
+#nd .reliability-rate>span:last-child,#nd .reliability-rate-head {color:var(--cx-muted);font-size:12px}
+#nd .reliability-rate-head {min-height:21px}
+#nd .reliability-track {height:6px;background:var(--cx-track);border-radius:3px}
+#nd .reliability-track i {background:var(--cx-muted);display:block;height:100%;border-radius:3px}
+#nd .reliability-rate:nth-child(2) .reliability-track i {background:var(--cx-good)}
+#nd .reliability-rate:nth-child(3) .reliability-track i {background:var(--cx-accent)}
+#nd .reliability-rate>span.reliability-warning:last-child,#nd .reliability-load-status .reliability-warning {color:var(--cx-warn)}
+#nd .reliability-load-status {margin-block-start:9px;flex-wrap:wrap}
+#nd .reliability-rates>.caption {margin-block-start:10px}
+#nd .reliability-details {
+ margin:0;padding:0;border:0;border-block-start:1px solid var(--cx-line);background:transparent;
+}
+#nd .reliability-details>summary {
+ display:flex;align-items:center;gap:10px;min-height:43px;padding:7px var(--cx-pad);
+ list-style:none;cursor:pointer;font-size:13px;
+}
+#nd .reliability-details>summary::-webkit-details-marker {display:none}
+#nd .reliability-details>summary>span:first-of-type {font-weight:650}
+#nd .reliability-details>summary:hover>span:first-of-type {color:var(--cx-accent)}
+#nd .reliability-details>summary:focus-visible {outline:2px solid var(--cx-accent);outline-offset:-3px}
+#nd .connectivity-route {margin-inline-start:auto;text-align:right}
+#nd .connectivity-details h3 {font-size:14px;margin-block-end:9px}
+#nd .connectivity-details .caption {margin-block-start:7px;overflow-wrap:anywhere}
+#nd .connectivity-probe-details {display:contents}
+#nd .reliability-period-details {grid-column:1;grid-row:1}
+#nd .reliability-load-details {grid-column:1;grid-row:2}
+#nd .connectivity-probe-details>section {grid-column:2;grid-row:1}
+#nd .connectivity-probe-details>section+section {grid-row:2}
+#nd .reliability-load-details,#nd .connectivity-probe-details>section+section {border-block-start:1px solid var(--cx-line)}
+#nd .reliability-table :is(td,th) {padding:4px 0 4px 5px;border:0;font-size:12px;background:transparent}
+#nd .reliability-table :is(td,th):first-child {padding-inline-start:0}
+#nd .reliability-table :is(td,th):last-child {padding-inline-end:0}
+#nd .reliability-table th {font-weight:500;color:var(--cx-muted)}
+
+@container dashboard (max-width:960px) {
+ #nd .connectivity {--cx-pad:14px}
+ #nd .reliability-strip {gap:2px}
+}
+@container dashboard (min-width:730px) and (max-width:834px) {
+ #nd .connectivity {--cx-pad:12px}
+ #nd .reliability-rate {grid-template-columns:60px minmax(10px,1fr) 68px 61px;gap:5px;font-size:12px}
+ #nd .reliability-stats strong {font-size:18px}
+ #nd .reliability-stats>div:first-child strong {font-size:22px}
+ #nd .reliability-legend {gap:7px}
+ #nd .reliability-status,#nd .reliability-rate-head {font-size:11px}
+ #nd .reliability-strip {gap:1.5px}
+}
+@container dashboard (max-width:729px) {
+ #nd .connectivity-pair {grid-template-columns:minmax(0,1fr)}
+ #nd :is(.reliability-body,.connectivity-probes)>section+section,#nd .connectivity-probe-details>section {
+  border-inline-start:0;border-block-start:1px solid var(--cx-line);
+ }
+ #nd .connectivity-details :is(.reliability-load-details,.connectivity-probe-details>section) {grid-column:auto;grid-row:auto}
+ #nd .reliability-period-details {order:-1}
+ #nd .reliability-load-details {order:1}
+ #nd .connectivity-probe-details>section+section {order:2}
+ #nd .reliability-rate {min-height:30px}
+ #nd .reliability-rate-head {min-height:18px}
+ #nd .reliability-summary {order:3;width:100%}
+}
+@container dashboard (max-width:510px) {
+ #nd .connectivity {--cx-pad:12px}
+ #nd .connectivity-pair>section,#nd .connectivity-probe-details>section {padding-block:11px 13px}
+ #nd .connectivity h2 {font-size:16px}
+ #nd .connectivity .reliability-families button {padding-inline:9px}
+ #nd .connectivity-head {margin-block-end:6px}
+ #nd .reliability-stats strong {font-size:18px}
+ #nd .reliability-stats>div:first-child strong {font-size:22px}
+ #nd .reliability-status,#nd .reliability-stats,#nd .connectivity-route,#nd .reliability-rate-head {font-size:11px}
+ #nd .reliability-legend {gap:6px 9px}
+ #nd .reliability-rate {grid-template-columns:61px minmax(12px,1fr) 71px 65px;gap:5px;font-size:12px}
+ #nd .reliability-strip {gap:1.5px}
+}
+@media (pointer:coarse) {
+ #nd .connectivity {--cx-control-height:44px}
+ #nd .connectivity .selector select {font-size:16px}
+ #nd .reliability-details>summary,#nd .reliability-history {min-height:44px}
+}
+
 #nd .event-inspect {min-width:0}
 #nd .event-inspect summary {cursor:pointer;line-height:1.55}
 #nd .event-inspect .caption {margin:6px 0 4px}
