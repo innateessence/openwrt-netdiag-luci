@@ -711,6 +711,8 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
   const event={key:'loss',since:timestamp-180,message:'Packet loss'};
   const reading={...report(),events:[{...event,action:'open',ts:event.since},{...event,action:'recovered',ts:timestamp}]};
   const files={[paths.config]:profile,[paths.status]:reading,[paths.service]:running,
+    [paths.traffic]:{at:timestamp,ts:timestamp,generation:'demo',profile,seconds:1,
+      ports:{eth1:{rates:[20,80,10,20]}}},
     '/tmp/netdiag-app/charts/hour.json':chart};
   const root=await createView('dashboard-native',files).render();
   const find=cls=>root.walk().find(n=>n.className===cls);
@@ -926,4 +928,61 @@ test('AP and WAN incident jumps respect the recorded measurement identity',async
     const linked=event.walk().some(n=>n.className==='event-time');
     assert.equal(linked,event.visibleText.includes('Current'),event.visibleText);
   }
+});
+
+test('one and five minute charts slice the last hour, 12h slices the day, and a single point has finite coordinates',async()=>{
+  const chart=(step,slots)=>({
+    profile,version:3,at:timestamp,step,slots,start:timestamp-step*(slots-1),
+    rows:Array.from({length:slots},(_,i)=>measuredRow(timestamp-step*(slots-i-1)))
+  });
+  const files={[paths.config]:profile,[paths.status]:report(),[paths.service]:running,
+    [paths.chart]:chart(300,288),'/tmp/netdiag-app/charts/hour.json':chart(60,60)};
+  const root=await createView('dashboard-native',files).render();
+  const ranges=root.walk().filter(n=>n.dataset.id);
+  assert.deepEqual(ranges.map(n=>n.textContent),['1m','5m','15m','1h','12h','24h','7d','30d']);
+  for(const [label,count] of [['1m',1],['5m',5],['12h',144],['24h',288]]){
+    await ranges.find(n=>n.textContent===label).listeners.click();
+    const plot=root.walk().find(n=>n.className==='plot');
+    plot.onkeydown({key:'End',preventDefault(){}});
+    assert.doesNotMatch(JSON.stringify(plot.walk().map(n=>n.attributes)),/NaN|Infinity/);
+    assert.match(plot.visibleText,/Cloudflare\s+5 ms/);
+    assert.ok(root.visibleText.includes('0 of '+count+' checks'),label);
+    if(label==='1m')assert.ok(plot.walk().some(n=>n.tagName==='circle'&&Number(n.attributes.cx)>0));
+  }
+});
+
+test('saved long windows use measured coverage, separate retention and DNS denominators, never a live minute fallback',async()=>{
+  const config={...profile,rolling_minutes:720};
+  const at=timestamp;
+  const pair={sent:1000,received:999,avg_ms:4,rtt_samples:1001,jitter_ms:2,jitter_pairs:880};
+  const windows={};
+  for(const n of [720,1440,10080,43200]){
+    windows[n]={start:at-(n-1)*60,minutes:100,coverage:{4:{latency:100,loss:80,jitter:100,dns:99}},
+      probes:{cf:pair,google:{...pair,avg_ms:8}},dns:{google:{sent:1200,received:1100}}};
+  }
+  const path='/tmp/netdiag-app/charts/windows.json';
+  const files={[paths.config]:config,[paths.status]:{...report(),profile:config},
+    [paths.service]:{...running,profile:config},[path]:{at,profile:config,windows}};
+  const view=createView('dashboard-native',files), root=await view.render();
+  const group=root.walk().find(n=>n.attributes['aria-label']==='Rolling window');
+  assert.deepEqual(group.children.map(n=>n.textContent),['1m','5m','15m','1h','12h','24h','7d','30d']);
+  for(const n of ['12h','24h','7d','30d']){
+    await group.children.find(b=>b.textContent===n).listeners.click();
+    assert.ok(root.visibleText.includes('100 min collected · '+n));
+    assert.match(root.visibleText,/1,998 of 2,000 WAN replies/);
+    assert.match(root.visibleText,/1,100 of 1,200 lookups/);
+    assert.match(root.visibleText,/80 of 100 min complete/);
+    assert.match(root.visibleText,/WAN latency\s+6\s+ms/);
+  }
+  windows[43200].dns.google={sent:200000,received:199999};
+  await namedButton(root,'Refresh readings').listeners.click();
+  assert.match(root.visibleText,/DNS success\s+>99\.999\s+%/);
+  assert.match(root.visibleText,/199,999 of 200,000 lookups/);
+  assert.match(root.visibleText,/>99\.999%/);
+  files[path].profile={...profile,wan_interface:'eth9'};
+  await namedButton(root,'Refresh readings').listeners.click();
+  assert.match(root.visibleText,/Window unavailable/);
+  assert.doesNotMatch(root.visibleText,/WAN replies/);
+  await group.children[0].listeners.click();
+  assert.match(root.visibleText,/10 of 10 WAN replies/);
 });

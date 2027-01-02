@@ -38,7 +38,7 @@ V03_DEFAULTS = {
 INTERVAL_CHOICES = {
     "ping_interval": (1, 2, 5, 12),
     "dns_interval": (5, 10, 30, 60),
-    "rolling_minutes": (1, 5, 15, 60),
+    "rolling_minutes": (1, 5, 15, 60, 720, 1440, 10080, 43200),
 }
 METRICS = {"latency", "jitter", "loss", "dns"}
 DEFAULTS = {

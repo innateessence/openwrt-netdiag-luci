@@ -56,4 +56,13 @@ async ({tab, uplink, speedtest}) => {
   }
   check(one('.pingmarks').offsetWidth > 50, 'Recent ping markers are missing');
   check(one('.port-table tbody tr').cells.length === 10, 'Incomplete diagnostic counters');
+  if (document.querySelector(".port-history:not([hidden])")) {
+    const controls = box(one(".port-range"));
+    check(controls.left >= 0 && controls.right <= innerWidth, "History range overflows");
+    const ticks = [...document.querySelectorAll(".port-plot .axis-rate")];
+    const graph = box(one(".port-plot svg"));
+    check(ticks.length === 5, "Traffic requires five labels");
+    check(ticks.every(t => box(t).left >= graph.left - 1 && /\/s$/.test(t.textContent)), "Clipped traffic label or missing units");
+    check(document.querySelectorAll(".port-range button").length === 6, "Missing time range");
+  }
 }

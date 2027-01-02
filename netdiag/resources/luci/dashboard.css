@@ -110,6 +110,36 @@
 /* The window affects live probe summaries. Range buttons belong to the chart. */
 #nd .measurement-controls {margin-bottom:16px;gap:12px}
 #nd .measurement-controls > .rowx {gap:12px}
+/* Match both range selectors without changing the legacy chart controls.
+   Leave the protocol and its coverage together when the ranges move down. */
+#nd .measurement-controls > .caption {flex:1 1 0;min-width:0;text-align:center;text-wrap:balance}
+#nd .measurement-controls > .rowx:has(.rolling-ranges) {flex-wrap:nowrap}
+#nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) {
+ display:grid;
+ grid-template-columns:repeat(8,minmax(0,1fr));
+ width:clamp(352px,36cqi,410px);
+}
+#nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) button {
+ justify-content:center;
+ padding-inline:2px;
+}
+@container dashboard (max-width:779px) {
+ #nd .measurement-controls > .caption {text-align:right}
+ #nd .measurement-controls > .rowx:has(.rolling-ranges) {justify-content:space-between;width:100%}
+}
+@container dashboard (max-width:549px) {
+ #nd .measurement-controls > .rowx:has(.rolling-ranges) {flex-direction:column;align-items:stretch;gap:5px}
+ #nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) {width:100%}
+}
+@container dashboard (max-width:399px) {
+ #nd :is(.rolling-ranges,.performance-ranges):has(> :nth-child(8)) {
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  padding:3px;
+ }
+}
+@media (pointer:coarse) {
+ #nd :is(.rolling-ranges,.performance-ranges,.port-range,.port-scope) button {min-height:36px}
+}
 #nd .coverage-gap {font-size:12px;font-weight:550;color:var(--amber);margin-top:4px}
 #nd .lost-count {white-space:nowrap}
 #nd .partial-count {display:block;font-size:11px;font-weight:500;color:var(--amber)}
@@ -231,6 +261,12 @@
 #nd .flow .iconx {stroke-width:2.4;width:16px;height:16px}
 #nd .flow-unit {font-weight:450;font-size:12px}
 #nd .flow-rate {overflow-wrap:anywhere;white-space:normal}
+#nd .flow:has([data-compact]) {grid-template-columns:auto minmax(0,1fr)}
+#nd .flow:has([data-compact]) .flow-unit {grid-column:2}
+@container measurements (max-width:1120px) {
+ #nd .flow-rate[data-compact] {font-size:0}
+ #nd .flow-rate[data-compact]::after {content:attr(data-compact);font-size:12px}
+}
 #nd .portname {display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px 9px;padding:0;white-space:normal;overflow-wrap:anywhere;color:var(--ink);font-weight:600;border:0}
 #nd button.portname:is(:hover,[aria-expanded=true]) strong {color:var(--blue);text-decoration:underline;text-underline-offset:3px}
 #nd .portrole {color:var(--muted);background:var(--soft);font-size:11px;border-radius:5px;padding:2px 7px;white-space:nowrap}
@@ -251,6 +287,50 @@
 #nd .port-table th:not([aria-sort=none]) .sort-title:after {content:"";border-inline:4px solid transparent;border-top:5px solid currentColor}
 #nd .port-table th[aria-sort=ascending] .sort-title:after {transform:rotate(180deg)}
 #nd .port-table td.chosen {background:color-mix(in srgb,var(--blue) 6%,var(--paper))}
+#nd .port-table tbody tr:has(button.portname) {cursor:pointer}
+#nd .port-table tbody tr:has([aria-expanded=true]) {
+ background:color-mix(in srgb,var(--blue) 10%,var(--paper));
+ box-shadow:inset 3px 0 var(--blue);
+}
+#nd .port-table tbody tr:has([aria-expanded=true]) td {background:none}
+#nd .port-controls {gap:10px}
+#nd .port-controls .segments button {padding-block:4px}
+#nd .scope-warning {font-size:12px;color:var(--amber);overflow-wrap:anywhere}
+#nd .port-note .scope-warning:not([hidden]) {order:1;width:100%}
+#nd .port-history .title {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+#nd .port-history .title .caption {font-weight:500;letter-spacing:0;overflow-wrap:anywhere}
+#nd .inspector-controls {margin:8px 0 12px;gap:10px 16px;border-bottom:1px solid var(--line)}
+#nd .inspector-controls .tabsx {margin:0;align-self:flex-end;border-bottom:none}
+#nd .port-range {margin-bottom:9px}
+#nd .port-history .legend {font-size:13px}
+#nd .port-history .series-line {display:inline-block;width:16px;height:3px;border-radius:3px}
+#nd .port-history .port-plot {margin:12px 0 0}
+#nd .port-history .port-plot svg text {font-size:12px;font-variant-numeric:tabular-nums}
+#nd .port-history .port-plot .tip {max-width:min(245px,100%);overflow-wrap:anywhere}
+@container dashboard (max-width:710px) {
+ #nd .inspector-controls {border:0}
+ #nd .inspector-controls .tabsx {display:flex;gap:4px 10px;justify-content:space-between;width:100%;border-bottom:1px solid var(--line)}
+ #nd .port-range {width:100%;margin:0}
+ #nd .port-range button {flex:1;justify-content:center;padding-inline:3px}
+ #nd .port-controls .refresh .btntext {display:none}
+}
+@container dashboard (max-width:545px) {
+ #nd .panel:has(.port-controls)>.inset>.spread>.caption {width:100%}
+ #nd .port-controls {justify-content:space-between}
+ #nd .port-controls .segments {flex:1}
+ #nd .port-controls .segments button {flex:1;justify-content:center;padding-inline:3px}
+ #nd .port-history .port-plot svg text {font-size:11px}
+}
+@container dashboard (max-width:360px) {
+ #nd .port-range button,#nd .port-controls .segments button {font-size:12px;padding-inline:1px}
+ #nd .port-controls {gap:6px}
+ #nd .port-controls .split-refresh .selector select {padding-left:6px;padding-right:20px}
+ #nd .port-controls .split-refresh .selector .iconx {right:4px}
+ #nd .port-history .legend {gap:7px}
+ #nd .port-history .legend button {gap:4px}
+ #nd .port-history .series-line {width:11px}
+ #nd .port-history .legend + .caption .rowx {gap:4px}
+}
 #nd .counter-warning {color:var(--amber);font-weight:650}
 #nd .counter-pair {display:inline-grid;grid-template-columns:1fr 10px 1fr;align-items:center;min-width:46px;text-align:center;color:var(--muted)}
 #nd .sort-mobile {display:none}
@@ -269,7 +349,7 @@
 #nd .probes-table td:first-child .rowx,#nd .dns-table td:first-child .rowx {flex-wrap:nowrap}
 #nd .segments button {font-variant-numeric:tabular-nums}
 
-@container measurements (min-width:901px) {
+@container measurements (min-width:700px) {
  #nd .port-table table {table-layout:fixed}
  #nd .port-table table tr>:nth-child(n+6) {text-align:center;font-size:12px;padding-inline:3px;overflow-wrap:anywhere;white-space:normal}
  #nd .port-table table tr>:nth-child(6) {width:50px;border-left:1px solid var(--line)}
@@ -281,7 +361,23 @@
  #nd .port-table .flow {max-width:100%}
  #nd .port-table .counter-pair {width:100%;grid-template-columns:minmax(0,1fr) 10px minmax(0,1fr)}
 }
-@container dashboard (max-width:902px) {
+@container measurements (min-width:700px) and (max-width:900px) {
+ #nd .port-table table tr>:nth-child(6) {width:47px}
+ #nd .port-table table tr>:nth-child(7) {width:52px}
+ #nd .port-table table tr>:nth-child(8),#nd .port-table table tr>:nth-child(9) {width:56px}
+ #nd .port-table table tr>:nth-child(10) {width:54px}
+ #nd .port-table table tr td {padding:9px 4px;font-size:12px}
+ #nd .port-table table tr td:first-child,#nd .port-table table tr th:first-child button {padding-left:10px}
+ #nd .port-table table .column-sort {font-size:11px;padding-inline:4px}
+ #nd .port-table .porthost {min-width:0}
+ #nd .port-table .portname {gap:4px 6px}
+ #nd .port-table .portrole {padding-inline:5px}
+ #nd .port-table .flow {gap:2px}
+ #nd .port-table .flow .iconx {width:13px}
+ #nd .port-table .flow-unit {font-size:11px}
+ #nd .port-table th:not([aria-sort=none]) .sort-title:after {border-inline-width:3px}
+}
+@container dashboard (max-width:701px) {
  #nd .port-list {display:flex;flex-direction:column}
  #nd .port-list .port-table {order:1}
  #nd .sort-mobile {display:flex;background:var(--soft);padding:9px 13px}
@@ -292,10 +388,10 @@
  #nd .sort-footer .reset,#nd .sort-footer:not(:has(.subset:not([hidden]))) {display:none}
  #nd .sort-footer .sort-info {display:none}
 }
-@container measurements (max-width:900px) {
+@container measurements (max-width:699px) {
  #nd .port-table table,#nd .port-table tbody {display:block;white-space:normal}
  #nd .port-table thead {display:none}
- #nd .port-table tbody tr {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--line);gap:12px 8px;padding:14px 17px}
+ #nd .port-table tbody tr {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));border-top:1px solid var(--line);gap:8px 5px;padding:11px 13px}
  #nd .port-table tbody tr:hover {background:var(--soft)}
  #nd .port-table table tbody tr td {display:block;padding:0;text-align:left;overflow-wrap:anywhere;border:0;min-width:0}
  #nd .port-table table tr>:first-child,#nd .port-table table tr>:last-child {padding-inline:0}
@@ -306,22 +402,31 @@
  #nd .port-table table td:nth-child(3) {grid-area:1/3/3/4;align-self:center}
  #nd .port-table table td:nth-child(4) {grid-area:1/4/3/5;align-self:center}
  #nd .port-table table td:nth-child(5) {grid-area:1/5/3/6;align-self:center}
- #nd .port-table table td:nth-child(n+6) {grid-row:3;border-top:1px solid var(--line);padding-top:8px}
+ #nd .port-table table td:nth-child(n+6) {grid-row:3;border-top:1px solid var(--line);padding-top:7px}
  #nd .port-table table td.chosen {background:none}
  #nd .port-table table td.chosen::before {color:var(--blue);font-weight:650}
  #nd .port-table .porthost {min-width:0}
+ #nd .port-table .flow {gap:3px;max-width:100%}
+ #nd .port-table .counter-pair {min-width:0;max-width:100%;grid-template-columns:minmax(0,1fr) 9px minmax(0,1fr)}
+}
+@container measurements (max-width:535px) {
+ #nd .port-table tbody tr {grid-template-columns:repeat(10,minmax(0,1fr));padding:10px 11px;gap:7px 4px}
+ #nd .port-table table tbody tr td {font-size:12px}
+ #nd .port-table table td:nth-child(1),#nd .port-table table td:nth-child(2) {grid-column:1/5}
+ #nd .port-table table td:nth-child(3) {grid-area:3/1/4/5;line-height:1.2;color:var(--muted);margin-top:-5px;font-size:11px}
+ #nd .port-table table td:nth-child(3)::before {display:none}
+ #nd .port-table table td:nth-child(4) {grid-area:1/5/4/8;text-align:right}
+ #nd .port-table table td:nth-child(5) {grid-area:1/8/4/11;text-align:right}
+ #nd .port-table table td:nth-child(n+6) {grid-row:4;grid-column:span 2;text-align:center;white-space:normal}
+ #nd .port-table table td:nth-child(n+6)::before {line-height:1.2;white-space:pre-line;overflow-wrap:normal}
+ #nd .port-table .flow {gap:2px}
+ #nd .port-table .flow .iconx {width:13px}
+ #nd .port-table .flow-unit {font-size:11px}
+ #nd .port-table .portname {gap:5px}
+ #nd .port-table .portrole {padding-inline:4px}
+ #nd .port-table .porthost {color:var(--muted)}
 }
 @container measurements (max-width:575px) {
- #nd .port-table tbody tr {grid-template-columns:repeat(6,minmax(0,1fr));padding:13px;gap:10px 6px}
- #nd .port-table table td:nth-child(1),#nd .port-table table td:nth-child(2) {grid-column:1/5}
- #nd .port-table table td:nth-child(3) {grid-column:5/7}
- #nd .port-table table td:nth-child(4) {grid-area:3/1/4/4}
- #nd .port-table table td:nth-child(5) {grid-area:3/4/4/7}
- #nd .port-table table td:nth-child(n+6) {grid-row:4;grid-column:span 2}
- #nd .port-table table td:nth-child(n+9) {grid-row:5;grid-column:span 3}
- #nd .port-table table td::before {min-height:auto;overflow-wrap:normal;white-space:normal}
- #nd .port-table .flow {gap:3px;max-width:100%}
- #nd .port-table table tbody tr td:nth-child(n+6) {white-space:normal}
  #nd .probes-table table,#nd .dns-table table,#nd .probes-table tbody,#nd .dns-table tbody {display:block;white-space:normal}
  #nd .probes-table thead,#nd .dns-table thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  #nd .probes-table tbody tr,#nd .dns-table tbody tr {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);gap:8px;padding:12px}
@@ -337,3 +442,5 @@
 @media(max-width:510px){
  #nd .port-note,#nd .pingstrip {padding-inline:13px}
 }
+#nd .port-table .counter-pair.stacked {display:inline-flex;flex-direction:column;align-items:center;gap:2px;font-size:0}
+#nd .counter-pair.stacked span {font-size:11px;max-width:100%}

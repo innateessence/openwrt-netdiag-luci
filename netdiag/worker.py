@@ -13,7 +13,9 @@ import time
 from . import native as router
 from . import alerts
 from . import retention
+from .accounting import Accounting
 from .hosts import port_hostnames
+from .traffic import TrafficHistory
 from .windows import LiveWindows
 
 STOP = threading.Event()
@@ -192,17 +194,40 @@ def counters(profile, source=Path("/proc/net/dev")):
 
 
 def stream_traffic(profile, identity):
-    """Refresh the latest RAM snapshot while slower checks run independently."""
-    while not STOP.is_set():
-        try:
-            if read_object(router.RUNTIME / "ready.json") != identity:
-                return
-            snapshot = counters(profile)
-            router.atomic(router.RUNTIME / "traffic.json", json.dumps(snapshot))
-        except ERRORS:
-            # LuCI falls back to minute samples if a live counter is unavailable.
-            pass
-        STOP.wait(1)
+    """Take one sample per second independently of the slower checks and LuCI."""
+    history = TrafficHistory(profile)
+    accounting = Accounting(profile)
+    deadline = time.monotonic()
+    try:
+        while not STOP.is_set():
+            try:
+                if read_object(router.RUNTIME / "ready.json") != identity:
+                    return
+                try:
+                    splits, warning = accounting.read()
+                except ERRORS:
+                    splits, warning = {}, "LAN and WAN breakdown unavailable."
+                # Sample as close to the nft counter read as possible. Device
+                # discovery and address refresh happen before that read.
+                snapshot = counters(profile)
+                if STOP.is_set() or read_object(router.RUNTIME / "ready.json") != identity:
+                    return
+                history.update(snapshot, splits, warning)
+                try:
+                    history.store()
+                except OSError:
+                    snapshot["warning"] = "Recent history unavailable. Check free RAM."
+                router.atomic(router.RUNTIME / "traffic.json", json.dumps(snapshot, separators=(",", ":")))
+            except ERRORS:
+                # A missing counter or a full tmpfs must not stop probes.
+                pass
+            deadline += 1
+            now = time.monotonic()
+            if deadline <= now:
+                deadline = now + 1
+            STOP.wait(deadline - now)
+    finally:
+        accounting.close()
 
 
 def apply_retention(history, profile, report):
@@ -371,7 +396,7 @@ def main():
                 if sender.is_alive():
                     sender.join(timeout=0.25)
                 if traffic.is_alive():
-                    traffic.join(timeout=1)
+                    traffic.join(timeout=3)
     except (Stopping, InterruptedError):
         return 0
     except ERRORS as exc:

@@ -4,7 +4,8 @@
     "read": {
       "ubus": {
         "file": [
-          "read"
+          "read",
+          "exec"
         ]
       },
       "file": {
@@ -23,11 +24,17 @@
         "/tmp/netdiag-app/charts/week.json": [
           "read"
         ],
+        "/tmp/netdiag-app/charts/windows.json": [
+          "read"
+        ],
         "/tmp/netdiag-app/charts/month.json": [
           "read"
         ],
         "/tmp/netdiag-app/service.json": [
           "read"
+        ],
+        "/usr/sbin/netdiagctl history *": [
+          "exec"
         ],
         "/tmp/netdiag-app/traffic.json": [
           "read"

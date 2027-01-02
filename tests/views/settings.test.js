@@ -365,7 +365,7 @@ test('probe intervals, live window and saved history limits round-trip independe
   assert.equal(field(root, 'metric_days-dns').value, '9');
   assert.equal(field(root, 'metric_days-latency').value, '');
   for (const [key, choices, initial] of [
-    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10], ['rolling_minutes', [1, 5, 15, 60], 5],
+    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10], ['rolling_minutes', [1, 5, 15, 60, 720, 1440, 10080, 43200], 5],
   ]) {
     assert.equal(field(root, key).value, String(initial));
     assert.deepEqual(field(root, key).children.map(option => Number(option.attributes.value)), choices);
@@ -376,7 +376,7 @@ test('probe intervals, live window and saved history limits round-trip independe
   field(root, 'metric_days-jitter').value = ' ';
   await button(root, 'Save & Apply').listeners.click();
   assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, ping_interval: 12,
-    dns_interval: 60, rolling_minutes: 60, metric_days: {latency: 365000, loss: 1, dns: 9}});
+    dns_interval: 60, rolling_minutes: 43200, metric_days: {latency: 365000, loss: 1, dns: 9}});
   for (const key of ['latency', 'jitter', 'dns', 'loss']) field(root, 'metric_days-' + key).value = '';
   await button(root, 'Save & Apply').listeners.click();
   assert.deepEqual(JSON.parse(writes(view)[1][2][1]).metric_days, {});

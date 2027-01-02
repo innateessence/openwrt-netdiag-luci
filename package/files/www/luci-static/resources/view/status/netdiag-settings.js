@@ -15,7 +15,7 @@ const speedFactors = {'Kb/s': 1000, 'KB/s': 125, 'Mb/s': 1, 'MB/s': 1 / 8, 'Gb/s
 const trafficUnitKey = 'netdiag.trafficUnit';
 const refreshChoices = [0, 1, 2, 3, 5, 10, 15, 30, 60];
 const newFields = {access_point_ipv6: null, wan_download_mbps: 0, wan_upload_mbps: 0};
-const intervals = {ping_interval: [1, 2, 5, 12], dns_interval: [5, 10, 30, 60], rolling_minutes: [1, 5, 15, 60]};
+const intervals = {ping_interval: [1, 2, 5, 12], dns_interval: [5, 10, 30, 60], rolling_minutes: [1, 5, 15, 60, 720, 1440, 10080, 43200]};
 const metrics = {latency: _('Latency'), jitter: _('Jitter'), loss: _('Packet loss'), dns: _('DNS')};
 
 function validMetricDays(days) {
@@ -429,7 +429,11 @@ return view.extend({
     }
 
     function intervalField(key, label, desc, unit) {
-      return field(key, label, desc, 'select', intervals[key].map(n => [String(n), n + ' ' + unit]));
+      const display = n => {
+        if (key !== 'rolling_minutes' || n < 60) return n + ' ' + unit;
+        return n <= 1440 ? n / 60 + ' h' : n / 1440 + ' d';
+      };
+      return field(key, label, desc, 'select', intervals[key].map(n => [String(n), display(n)]));
     }
 
     function refreshField(key, label, fallback) {

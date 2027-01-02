@@ -9,7 +9,11 @@ const statusFile='@ND_STATUS_FILE@';
 const native=configFile==='/etc/netdiag/config.json';
 const trafficFile='/tmp/netdiag-app/traffic.json';
 const serviceFile='/tmp/netdiag-app/service.json';
-const periods={...(native?{quarter:'15m',hour:'1h'}:{}),day:'24h',week:'7d',month:'30d'};
+const periods={...(native?{minute:'1m',five:'5m',quarter:'15m',hour:'1h',halfday:'12h'}:{}),day:'24h',week:'7d',month:'30d'};
+const subranges={minute:['hour',1],five:['hour',5],quarter:['hour',15],halfday:['day',144]};
+const rollingSizes=[1,5,15,60,720,1440,10080,43200];
+const rangeLabel=n=>n<60?n+'m':n<=1440?n/60+'h':n/1440+'d';
+const windowsFile='@ND_CHART_DIR@windows.json';
 const files={hour:'@ND_CHART_DIR@hour.json',day:'@ND_CHART_DIR@day.json',week:'@ND_CHART_DIR@week.json',month:'@ND_CHART_DIR@month.json'};
 const charts={
   Latency:['ms',4,'Cloudflare','Google','AP'],
@@ -176,6 +180,8 @@ function hostLabel(hosts,port) {
  return 'Unknown';
 }
 
+// INSERT TRAFFIC FEED
+
 function byteCount(value) {
  if(Number.isSafeInteger(value)&&value>=0)return BigInt(value);
  if(typeof value==='string'&&/^\d{1,20}$/.test(value)) {
@@ -302,14 +308,21 @@ function sortControls(tableNode,cells,state) {
  return {mobile,footer,applyOrder};
 }
 function portList(ports,hosts,refreshControl,openHistory,selectedPort,sortState) {
- const cells=new Map(),cadence=sp('caption');
+ const cells=new Map(),cadence=sp('caption'),directions=sp('caption'),warning=sp('scope-warning');
  let lastLive;
  const rows=cfg.monitored_interfaces.map(k=>{
   const p=ports[k],d=p?.delta||{},wan=k===cfg.wan_interface;
   const role=wan?'WAN':k===cfg.lan_uplink?'LAN uplink':'';
   const expected=wan?cfg.wan_expected_mbps:cfg.lan_expected_mbps;
   const warn=role&&linkCondition(p,expected).problem;
-  const count=n=>sp(n>0?'counter-warning':'faded',val(n,0));
+  const count=n=>{
+   const label=sp(n>0?'counter-warning':'faded',val(n,0));
+   if(n>=100000){
+    label.title=label.textContent;
+    label.textContent=n.toLocaleString('en-US',{notation:'compact',maximumFractionDigits:1});
+   }
+   return label;
+  };
   const download=sp('flow download'),upload=sp('flow upload');
   const status=!p?'Unavailable':!p.up?'Down':speedLabel(p.mbps);
   const parts=[dot(warn?'var(--amber)':p?.up?'var(--green)':'var(--line)'),el('strong','',k)];
@@ -324,13 +337,22 @@ function portList(ports,hosts,refreshControl,openHistory,selectedPort,sortState)
     !p?null:p.up?p.mbps:0,null,null,d.rx_crc_errors,d.rx_missed_errors,[d.rx_errors,d.tx_errors],
     [d.rx_dropped,d.tx_dropped],d.carrier_changes];
   cells.set(k,{download,upload,wan,name,values});
-  const paired=([a,b])=>sp('counter-pair',count(a),' / ',count(b));
+  const paired=([a,b])=>sp('counter-pair'+(a>99||b>99?' stacked':''),count(a),' / ',count(b));
   return [name,div('porthost',host),sp(warn?'bad':!p?.up?'faded':'',status),
     download,upload,count(d.rx_crc_errors),count(d.rx_missed_errors),paired(values[7]),paired(values[8]),count(d.carrier_changes)];
  });
  function showRate(node,mbps,dir,capacity) {
+  node.title='';
   if(!Number.isFinite(mbps)){node.textContent='—';return;}
-  node.replaceChildren(ico(dir),sp('flow-rate',rateText(rate(mbps))),sp('flow-unit',' '+unitFor(mbps)));
+  const value=rate(mbps),label=rateText(value);
+  const number=sp('flow-rate',label);
+  // A forced unit may put many decimal places in a narrow cell. Keep the
+  // full value accessible and use compact notation only where it won't fit.
+  if(label.length>7){
+   number.dataset.compact=value.toExponential(2).replace('e+','e');
+   node.title=speedLabel(mbps);
+  }
+  node.replaceChildren(ico(dir),number,sp('flow-unit',' '+unitFor(mbps)));
   if(capacity>0){
    const percent=100*mbps/capacity;
    const bar=sp('usage-bar',sp(''));
@@ -342,11 +364,14 @@ function portList(ports,hosts,refreshControl,openHistory,selectedPort,sortState)
  }
  function updateRates(live) {
   lastLive=live;
+  const split=native&&trafficScope!=='Both';
   let fallback=false;
   for(const [name,cell] of cells) {
    const usage=live?.rates.get(name);
    function reading(key) {
     if(usage?.[key]!==undefined)return usage[key];
+    // Minute counters include local transfers. Never present them as split.
+    if(split)return null;
     const value=ports[name]?.[key];
     if(Number.isFinite(value))fallback=true;
     return value;
@@ -354,21 +379,31 @@ function portList(ports,hosts,refreshControl,openHistory,selectedPort,sortState)
    // A frame delivered to a LAN client is transmitted by the router.
    cell.values[3]=reading(cell.wan?'rx_mbps':'tx_mbps');
    cell.values[4]=reading(cell.wan?'tx_mbps':'rx_mbps');
-   showRate(cell.download,cell.values[3],'down',cell.wan&&cfg.wan_download_mbps);
-   showRate(cell.upload,cell.values[4],'up',cell.wan&&cfg.wan_upload_mbps);
+   const wanCapacity=cell.wan&&(!native||trafficScope!=='LAN');
+   showRate(cell.download,cell.values[3],'down',wanCapacity&&cfg.wan_download_mbps);
+   showRate(cell.upload,cell.values[4],'up',wanCapacity&&cfg.wan_upload_mbps);
   }
   sorting.applyOrder();
-  const span=live?'Rates over the last '+val(live.seconds,1)+' s':'Rates since the previous sample';
+  const span=live?.paused?'Rates paused':Number.isFinite(live?.seconds)?'Rates over the last '+val(live.seconds,1)+' s':
+    live||split?'Waiting for live rates':'Rates since the previous sample';
   cadence.textContent=span+(live&&fallback?' · Some rates use the previous sample':'')+' · Counters per sample';
+  directions.textContent='↓ WAN RX / LAN TX · ↑ WAN TX / LAN RX'+(split?'':' · Includes local traffic');
+  warning.textContent=split&&live?.warning||'';
+  warning.hidden=!warning.textContent;
  }
  function markPort(selected){
   for(const [key,cell] of cells)cell.name.setAttribute('aria-expanded',String(key===selected));
  }
  const data=table(['Interface','Hostname','Link','Download','Upload','CRC\nErrors','Missed\nRX','Errors\nRX / TX','Drops\nRX / TX','Carrier\nΔ'],rows,'port-table');
  const sorting=sortControls(data,cells,sortState);
+ if(native)for(const [port,cell] of cells){
+  cell.row.addEventListener('click',event=>{
+   if(!cell.name.contains(event.target)&&!window.getSelection?.()?.toString())openHistory(port);
+  });
+ }
  const node=panel('Monitored interfaces',refreshControl,
   div('port-list',sorting.mobile,data,sorting.footer),
-  div('spread port-note',cadence,sp('caption','↓ WAN RX / LAN TX · ↑ WAN TX / LAN RX · Includes local traffic')));
+  div('spread port-note',cadence,warning,directions));
  return {node,updateRates,markPort,get live(){return lastLive;}};
 }
 
@@ -376,13 +411,12 @@ function measuredProbe(probe) {
  return Number.isInteger(probe?.sent)&&probe.sent>0&&
   Number.isInteger(probe.received)&&probe.received>=0&&probe.received<=probe.sent;
 }
-const percent=x=>val(x,2,'%');
 const fraction=(n,total)=>val(n,0)+' / '+val(total,0);
 const probeNames={cf:'Cloudflare',google:'Google',ap:'Access point · LAN',ap6:'Access point · LAN',cf6:'Cloudflare',google6:'Google'};
 
 // The one-hour row can represent 7,200 WAN attempts. Even one missing
 // reply should remain visible on longer ranges with millions of attempts.
-function lossNumber(n) {
+function percentageNumber(n) {
  if(!Number.isFinite(n))return '—';
  if(n>0&&n<0.001)return '<0.001';
  if(n>99.999&&n<100)return '>99.999';
@@ -410,11 +444,13 @@ function summarize(s,window,ipv6) {
  const received=pair.reduce((n,p)=>n+p.received,0);
  function weighted(field,offset) {
   let sum=0,weights=0;
-  for(const p of pair){
-   if(!Number.isFinite(p[field]))continue;
+  for(const key of keys){
+   const p=data.probes?.[key];
+   if(!Number.isFinite(p?.[field]))continue;
+   if(!measuredProbe(p)&&!window?.start)continue;
    const measured=offset?p.jitter_pairs:p.rtt_samples;
    const count=measured??Math.max(0,(p.rtt_samples??p.received)-offset);
-   if(!Number.isInteger(count)||count<1||count>p.received-offset)continue;
+   if(!Number.isInteger(count)||count<1||(!window?.start&&count>p.received-offset))continue;
    sum+=p[field]*count;weights+=count;
   }
   return weights?sum/weights:null;
@@ -440,14 +476,14 @@ function reachability(s,stats,ipv6) {
   const p=stats.probes?.[k];
   const name=sp('rowx',dot(!measuredProbe(p)?'var(--muted)':!p.received?'var(--red)':p.received<p.sent?'var(--amber)':'var(--green)'),probeNames[k]);
   const target=k==='ap'||k==='ap6'?div('',name,sp('ap-address',ipv6?cfg.access_point_ipv6:cfg.access_point_ipv4)):name;
-  if(!measuredProbe(p))return [target,'Unavailable','—','—','—'];
-  return [target,fraction(p.received,p.sent),ms(p.avg_ms),ms(p.jitter_ms),lossNumber(lossFraction(p.sent,p.received))+'%'];
+  if(!measuredProbe(p))return [target,'Unavailable',ms(p?.avg_ms),ms(p?.jitter_ms),'—'];
+  return [target,fraction(p.received,p.sent),ms(p.avg_ms),ms(p.jitter_ms),percentageNumber(lossFraction(p.sent,p.received))+'%'];
  });
  const dns=stats.domains.map(({name,record,total,passed})=>{
   const unavailable=record?.nodata?'No AAAA record':'Unavailable';
   return [sp('rowx',dot(!total?'var(--muted)':passed<total?'var(--amber)':'var(--green)'),name),
    total?fraction(passed,total):unavailable,passed?ms(record?.elapsed_ms):'—',
-   sp(!total?'faded':passed<total?'bad':'good',total?percent(100*passed/total):'—')];
+   sp(!total?'faded':passed<total?'bad':'good',total?percentageNumber(100*passed/total)+'%':'—')];
  });
  const route='IPv4 route '+(s.route4?'present':'missing')+'  /  IPv6 route '+(s.route6?'present':'missing');
  return div('',panel('Reachability · '+(ipv6?'IPv6':'IPv4'),route,
@@ -539,10 +575,6 @@ function events(r,inspect) {
  return panel('Incident timeline',log.length?log.length+' incident'+(log.length===1?'':'s')+' · Local time':'',
   ...(log.length?rows:[div('event faded','No incidents recorded.')]));
 }
-function ticks(x) {
- const v=Math.pow(10,Math.floor(Math.log10(x||1)));
- return [1,2,2.5,5,10].find(m=>m*v>=x)*v||x;
-}
 function chartSpec(mode,ipv6) {
  const spec=ipv6&&ipv6Charts[mode]||charts[mode];
  if(ipv6&&cfg?.access_point_ipv6&&['Latency','Jitter','Loss'].includes(mode))return [...spec,'AP'];
@@ -591,7 +623,7 @@ function lossSummary(history,ipv6) {
   const lost=sent-received;
   rows.push([target,sent?fraction(received,sent):'—',
    sent?sp(lost?'counter-warning':'',val(lost,0)):'—',
-   sent?lossNumber(lossFraction(sent,received))+'%':'—']);
+   sent?percentageNumber(lossFraction(sent,received))+'%':'—']);
  }
  const targets=['Cloudflare','Google'];
  if(ipv6?cfg.access_point_ipv6:cfg.access_point_ipv4)targets.push('AP · LAN');
@@ -628,25 +660,32 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  node.replaceChildren();
  if(!vals.length){node.append(div('empty','No measurements in this window.'));return;}
  const W=Math.floor(node.getBoundingClientRect().width)||820,H=W<460?190:208;
- const left=W<460?49:55, right=W-9, top=12, bottom=H-30;
+ const right=W-9, top=12, bottom=H-30;
  const maximum=Math.max(...vals);
  const loss=metricName==='Loss';
- const scale=4*ticks(((traffic||loss)&&maximum>0?maximum:Math.max(maximum,1))/4);
- const x=i=>left+i/(count-1)*(right-left), y=v=>bottom-v/scale*(bottom-top);
+ const scale=maximum>0?maximum:1;
+ const x=i=>count===1?(left+right)/2:left+i/(count-1)*(right-left), y=v=>bottom-v/scale*(bottom-top);
  const g=svg('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':metricName+family+' bucket means in '+unit});
- const label=v=>v>=1e6?val(v/1e6,2)+'M':v>=1000?val(v/1000,2)+'k':
+ const label=v=>maximum===0&&v>0?'':v>=1e6?val(v/1e6,2)+'M':v>=1000?val(v/1000,2)+'k':
   (traffic||loss)&&v>0&&v<0.001?Number(v.toPrecision(3)).toExponential():val(v,traffic||loss?5:2);
- for(let i=0;i<=4;i++){
+ const ticks=Array.from({length:5},(_,i)=>{
    const v=i/4*scale;
-   g.append(svg('line',{x1:left,x2:right,y1:y(v),y2:y(v),stroke:'var(--line)','stroke-dasharray':i?'3 4':'0'}),
-    svg('text',{x:left-9,y:y(v)+4,'text-anchor':'end'},label(v)));
+   return svg('text',{y:y(v)+4,'text-anchor':'end'},label(v));
+ });
+ g.append(...ticks);
+ node.append(g);
+ const left=12+Math.ceil(Math.max(W<460?37:43,...ticks.map(t=>t.getComputedTextLength?.()||0)));
+ for(const [i,tick] of ticks.entries()){
+   const yy=y(i/4*scale);
+   tick.setAttribute('x',left-9);
+   g.append(svg('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'var(--line)','stroke-dasharray':i?'3 4':'0'}));
  }
- const nt=W<480?3:W<740?5:7;
+ const nt=Math.min(count,right-left<225?2:W<480?3:W<740?5:7);
  for(let i=0;i<nt;i++){
-  const k=Math.round(i/(nt-1)*(count-1));
+  const k=nt===1?0:Math.round(i/(nt-1)*(count-1));
   const date=new Date(1000*(h.start+k*h.step));
   const text=h.step<=300?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'});
-  g.append(svg('text',{x:x(k),y:H-6,'text-anchor':i===0?'start':i===nt-1?'end':'middle'},text));
+  g.append(svg('text',{x:x(k),y:H-6,'text-anchor':nt===1?'middle':i===0?'start':i===nt-1?'end':'middle'},text));
  }
  for(const i of all) {
    let path='',last=-2,only=null;
@@ -662,7 +701,7 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    if(only)g.append(point(...only));
  }
  const mark=svg('g',{}), tip=div('tip');tip.hidden=true;
- g.append(mark);node.append(g,tip);
+ g.append(mark);node.append(tip);
  let pos=count-1;
  const hide=()=>{tip.hidden=true;mark.replaceChildren();};
  function show(i) {
@@ -674,7 +713,7 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    else for(const i of all) {
      const v=value(r,i);
      if(Number.isFinite(v))mark.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:colors[i]}));
-     const text=traffic?speedLabel(r[start+i]):loss&&Number.isFinite(v)?lossNumber(v)+' %':val(v,2,' '+unit);
+     const text=traffic?speedLabel(r[start+i]):loss&&Number.isFinite(v)?percentageNumber(v)+' %':val(v,2,' '+unit);
      tip.append(row(sp('rowx',dot(colors[i]),labels[i]),el('strong','',text)));
    }
    if(samples)tip.append(cap(sampleLabel(samples,sampleColumns[metricName]!=null&&!Array.isArray(r[41]))));
@@ -712,86 +751,7 @@ function locateIncident(h,when,move,explain) {
  else move(index);
  return null;
 }
-function inspector(onSelect) {
- const modes={
-  Traffic:['Mb/s',2,'Download','Upload'],
-  Errors:['count',4,'RX','TX'],
-  Drops:['count',6,'RX','TX'],
-  Faults:['count',8,'CRC Errors','Missed RX','Carrier Δ'],
-  Link:['Mb/s',11,'Negotiated speed']
- };
- let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null,pendingAt=null;
- const heading=title(''),tabs=div('tabsx'),summary=cap(),legend=div('legend'),plot=div('plot port-plot');
- const close=button('close-inspector','Close',()=>choose(null));
- const panel=div('panel inset section',row(heading,close),tabs,row(legend,summary),plot);
- panel.hidden=true;
- plot.tabIndex=0;
- plot.setAttribute('aria-label','Interface history. Use the arrow keys to inspect readings.');
- function paint(){
-  if(!selected||!history)return;
-  const [unit,start,...names]=modes[mode];
-  legend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(colors[i]),name)));
-  summary.textContent=history.slots+' min · '+(unit==='count'?'Changes per minute':chartUnit(history,start));
-  cursor=draw(plot,history,selected+' '+mode,new Set(),false,null,modes[mode]);
-  pendingAt=locateIncident(history,pendingAt,cursor,text=>{summary.textContent=text;});
- }
- for(const key of Object.keys(modes)){
-  tabs.append(button('',key,()=>{
-   pendingAt=null;
-   mode=key;
-   for(const node of tabs.children)node.setAttribute('aria-pressed',String(node.textContent===mode));
-   paint();
-  },key===mode));
- }
- async function load(){
-  if(!selected)return;
-  const id=++revision;
-  try{
-   const raw=await fs.read(files.hour);
-   if(id!==revision||raw===payload)return;
-   const hour=JSON.parse(raw);
-   if(!sameProfile(cfg,hour.profile)||hour.step!==60||hour.slots!==60||!Array.isArray(hour.ports?.[selected]))throw Error();
-   const slots=hour.port_slots??hour.slots;
-   const start=hour.start+(hour.slots-slots)*60;
-   const rows=hour.ports[selected].map(([ts,rx,tx,...counters])=>{
-    const rates=selected===cfg.wan_interface?[rx,tx]:[tx,rx];
-    return [ts,1,...rates,...counters];
-   });
-   history={step:60,slots:Math.max(2,slots),start:slots===1?start-60:start,rows,at:hour.at};
-   payload=raw;
-   paint();
-  }catch(err){
-   if(id!==revision)return;
-   payload=history=null;
-   summary.textContent='';
-   legend.replaceChildren();
-   plot.onpointermove=plot.onpointerdown=plot.onpointerleave=plot.onblur=plot.onkeydown=null;
-   plot.replaceChildren(div('empty','Recent history unavailable for this interface.'));
-  }
- }
- async function choose(port,metric,at){
-  selected=port===selected&&!metric?null:port;
-  pendingAt=at??null;
-  onSelect(selected);
-  revision++;
-  panel.hidden=!selected;
-  history=payload=null;
-  if(!selected)return;
-  if(metric){
-   mode=metric;
-   for(const node of tabs.children)node.setAttribute('aria-pressed',String(node.textContent===mode));
-  }
-  heading.textContent=selected+' · Recent history';
-  plot.onpointermove=plot.onpointerdown=plot.onpointerleave=plot.onblur=plot.onkeydown=null;
-  plot.replaceChildren(div('empty','Reading history…'));
-  summary.textContent='';
-  legend.replaceChildren();
-  panel.scrollIntoView?.({block:'nearest'});
-  await load();
- }
- return {panel,choose,load,paint,get selected(){return selected;},
-  get pending(){return !!selected&&pendingAt!=null;}};
-}
+// INSERT PORT INSPECTOR
 function validProfile(profile) {
  const validName=name=>typeof name==='string'&&name===name.trim()&&/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(name);
  const speed=n=>Number.isInteger(n)&&n>=0&&n<=400000;
@@ -820,7 +780,7 @@ function validProfile(profile) {
  return (old||current)&&
   ['bits','bytes'].includes(profile.traffic_auto_base)&&
   [1,2,5,12].includes(profile.ping_interval)&&[5,10,30,60].includes(profile.dns_interval)&&
-  [1,5,15,60].includes(profile.rolling_minutes)&&days&&typeof days==='object'&&!Array.isArray(days)&&
+  rollingSizes.includes(profile.rolling_minutes)&&days&&typeof days==='object'&&!Array.isArray(days)&&
   Object.entries(days).every(([k,n])=>['loss','latency','jitter','dns'].includes(k)&&Number.isInteger(n)&&n>=1&&n<=365000)&&
   ['ram','disk'].includes(profile.storage)&&
   (validName(profile.lan_bridge)||(!lan&&!ap&&!ap6&&profile.lan_bridge===''))&&
@@ -924,6 +884,7 @@ return view.extend({
   let configuration=initialConfig,profileKey='',service=null;
   let hidden=new Set(), lastKey='', chartError=false;
   let previousCounters=null, live=null, portPanel=null;
+  trafficScope=native?preference('trafficScope',scopes,'Both'):'Both';
   const ports=inspector(port=>portPanel?.markPort(port));
   const sortState=readSort();
   let interval=preference('refreshSeconds',refreshChoices,'30');
@@ -954,25 +915,47 @@ return view.extend({
     remember('interfaceRefreshSeconds',value);
     poll.remove(automaticTraffic);
     if(value!=='0')poll.add(automaticTraffic,Number(value));
-    else {
+    if(previousCounters?.generation&&live){
+      live={...live,paused:value==='0'};
+      portPanel?.updateRates(service?.state==='running'?live:null);
+    }else if(value==='0'){
       previousCounters=live=null;
       portPanel?.updateRates(null);
     }
   });
   const loadTraffic=button('refresh',[ico('refresh'),sp('btntext','Refresh')],()=>refreshTraffic(true));
   loadTraffic.setAttribute('aria-label','Refresh interface rates');
-  const portControl=native?div('split-refresh',loadTraffic,selectTraffic):null;
+  const scopeSelector=div('segments port-scope');
+  scopeSelector.setAttribute('role','group');
+  scopeSelector.setAttribute('aria-label','Interface traffic');
+  for(const scope of scopes) {
+    const option=button('',scope,()=>{
+      if(scope===trafficScope)return;
+      trafficScope=scope;
+      remember('trafficScope',scope);
+      for(const b of scopeSelector.children)b.setAttribute('aria-pressed',String(b===option));
+      // Recompute both views from their own snapshots without resetting timers.
+      live=live?snapshotRates(previousCounters):null;
+      if(live)live.paused=portInterval==='0';
+      portPanel?.updateRates(service?.state==='running'?live:null);
+      ports.paint();
+      if(!live)return refreshTraffic(true);
+    },scope===trafficScope);
+    option.title={LAN:'Local traffic',WAN:'Internet traffic',Both:'Local and internet traffic'}[scope];
+    scopeSelector.append(option);
+  }
+  const portControl=native?div('rowx port-controls',scopeSelector,div('split-refresh',loadTraffic,selectTraffic)):null;
   const refresh=button('refresh',[ico('refresh'),sp('btntext','Refresh')],()=>update(true));
   refresh.setAttribute('aria-label','Refresh readings');
   const state=sp(''), meta=div('meta'), alertbox=div(''),tiles=div('tiles'), detail=div('');
   const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),div('split-refresh',refresh,selectInterval));
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
-  const tabs=div('tabsx'),ranges=div('segments'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
+  const tabs=div('tabsx'),ranges=div('segments performance-ranges'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
   ranges.setAttribute('role','group');ranges.setAttribute('aria-label','Chart range');
   plot.tabIndex=0;
   plot.setAttribute('aria-label','Historical chart. Use the arrow keys to inspect readings.');
-  const protocols=div('segments'),windows=div('segments'),coverage=sp('caption');
+  const protocols=div('segments'),windows=div('segments rolling-ranges'),coverage=sp('caption');
   protocols.setAttribute('role','group');protocols.setAttribute('aria-label','Address family');
   windows.setAttribute('role','group');windows.setAttribute('aria-label','Rolling window');
   for(const version of [4,6]){
@@ -983,9 +966,36 @@ return view.extend({
       lastKey='';hidden.clear();sync();controls();
     },ipv6===(version===6)));
   }
-  for(const size of [1,5,15,60]){
-    windows.append(button('',size===60?'1h':size+'m',()=>{
-      minutes=size;lastKey='';sync();
+  let archive=null,windowRequest=0,windowError=false;
+  // The worker publishes live status before the slower historical rollup.
+  // Never substitute the latest minute for a missing long window.
+  async function readWindows() {
+    const id=++windowRequest;
+    try {
+      const result=JSON.parse(await fs.read(windowsFile));
+      if(id!==windowRequest)return;
+      if(!sameProfile(cfg,result.profile)||!Number.isSafeInteger(result.at)||
+         !result.windows||!Number.isInteger(result.windows[minutes]?.minutes))throw Error();
+      lastKey='';  // A rebuilt window can correct counts at the same timestamp.
+      archive=result;
+      windowError=false;
+    }catch(err){
+      if(id!==windowRequest)return;
+      windowError=true;
+      archive=null;
+      lastKey='';
+    }
+  }
+  for(const size of rollingSizes){
+    windows.append(button('',rangeLabel(size),async()=>{
+      minutes=size;
+      windowRequest++;
+      lastKey='';
+      sync();
+      if(size>60&&(!archive||archive.at!==current?.ts)){
+        await readWindows();
+        sync();
+      }
     },minutes===size));
   }
   const measurements=div('spread measurement-controls',protocols,coverage,
@@ -1043,7 +1053,7 @@ return view.extend({
       },!hidden.has(i));
       return b;
     }));
-    const step=history?.step||{quarter:60,hour:60,day:300,week:3600,month:10800}[period];
+    const step=history?.step||{hour:60,day:300,week:3600,month:10800}[subranges[period]?.[0]||period];
     units.textContent=scope+(step<3600?step/60+' min':step/3600+' hr')+(mode==='Loss'?' loss':' mean')+' · '+unit;
     chartNote();
     paint();
@@ -1072,12 +1082,12 @@ return view.extend({
         const values=history.rows.map(r=>chartValue(r,mode,ipv6,i,index)).filter(Number.isFinite);
         if(!values.length)continue;
         const max=Math.max(...values);
-        peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):mode==='Loss'?lossNumber(max)+' %':val(max,2,' '+unit)));
+        peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):mode==='Loss'?percentageNumber(max)+' %':val(max,2,' '+unit)));
       }
       if(peaks.length)note.append(cap((mode==='Loss'?'Peak loss':'Peak means')+' · '+peaks.join(' · ')));
       const days=cfg?.metric_days?.[mode.toLowerCase()];
       if(days)note.append(cap('Saved '+mode+' history · '+days+' day'+(days===1?'':'s')+' maximum'));
-      if(history.rows.length<2)note.append(cap('Collecting history. The first measurements appear at the right edge.'));
+      if(history.slots>1&&history.rows.length<2)note.append(cap('Collecting history. The first measurements appear at the right edge.'));
       const age=Date.now()/1000-history.at;
       if(chartError||age>360||age< -120)note.append(div('notice','Check chart freshness. Last summary '+stamp(history.at,true)+'.'));
       if(history.history_available===false)note.append(div('notice','The history source is unavailable.'));
@@ -1102,7 +1112,8 @@ return view.extend({
     checkedAt=Date.now();
     checkedSample=current?.ts;
     try {
-      const payload=await fs.read(files[key==='quarter'?'hour':key]);
+      const [source,slots]=subranges[key]||[key,null];
+      const payload=await fs.read(files[source]);
       if(id!==requestID)return;
       // Refresh notices without replacing focused controls or an active tooltip.
       if(history&&payload===chartPayload){chartError=false;chartNote();focusIncident();return;}
@@ -1110,10 +1121,11 @@ return view.extend({
       if(![2,3].includes(obj.version)||!Array.isArray(obj.rows)||!obj.slots||!obj.step)throw Error();
       if(native&&!sameProfile(cfg,obj.profile)){history=chartPayload=null;chartError='profile';}
       else{
-        if(key==='quarter'){
-          obj.start+=(obj.slots-15)*obj.step;
-          obj.slots=15;
-          obj.rows=obj.rows.filter(r=>r[0]>=obj.start);
+        if(slots){
+          if(obj.slots<slots||obj.step!==(source==='hour'?60:300))throw Error();
+          obj.start+=(obj.slots-slots)*obj.step;
+          obj.slots=slots;
+          obj.rows=obj.rows.filter(r=>r[0]>=obj.start&&r[0]<obj.start+slots*obj.step);
           obj.probes4=obj.rows.reduce((sum,r)=>sum+(r[39]??r[1]),0);
         }
         history=obj;chartPayload=payload;chartError=false;
@@ -1175,7 +1187,7 @@ return view.extend({
     measurements.hidden=!cfg?.enabled;
     protocols.children[0].setAttribute('aria-pressed',String(!ipv6));
     protocols.children[1].setAttribute('aria-pressed',String(ipv6));
-    [1,5,15,60].forEach((m,i)=>windows.children[i].setAttribute('aria-pressed',String(m===minutes)));
+    rollingSizes.forEach((m,i)=>windows.children[i].setAttribute('aria-pressed',String(m===minutes)));
     coverage.textContent='';
     main.hidden=!cfg?.enabled;
     const serviceLabel=serviceLabels[service?.state]||{
@@ -1229,7 +1241,9 @@ return view.extend({
     const age=Date.now()/1000-r.ts,stale=age>180||age< -120;
     const active=Object.values(r.active),s=r.sample,wan=s.ports[cfg.wan_interface],ap=s.ports[cfg.lan_uplink];
     const warnings=readingWarnings(s,wan,ap);
-    const selected=r.windows?.[minutes], measured=selected?.coverage?.[ipv6?'6':'4'];
+    const long=minutes>60;
+    const selected=long?archive?.windows[minutes]:r.windows?.[minutes];
+    const measured=selected?.coverage?.[ipv6?'6':'4'];
     const partialCoverage=measured&&Object.values(measured).some(n=>n<selected.minutes);
     if(collectorReady) {
       if(missed)label('Refresh failed');
@@ -1252,6 +1266,14 @@ return view.extend({
     const family=ipv6?'IPv6':'IPv4';
     coverage.textContent=!native?'Latest sample':!selected||!selected.minutes?'First reading · Building averages':
       selected.minutes<minutes?selected.minutes+' of '+minutes+' min collected':'Last '+minutes+' min';
+    if(long){
+      const count=selected?.minutes||0;
+      const available=selected?.start?Math.min(minutes,1+Math.floor((archive.at-selected.start)/60)):minutes;
+      coverage.textContent=!selected?(windowError?'Window unavailable':'Reading history…'):
+        !count?'No saved measurements':count<available?val(count,0)+' min collected · '+rangeLabel(minutes):
+        'Last '+rangeLabel(minutes);
+      if(selected&&archive.at!==r.ts)coverage.textContent+=' · As of '+stamp(archive.at);
+    }
     if(ipv6&&!s.route6&&selected?.probes?.cf6)
       coverage.textContent+=' · No IPv6 WAN route now';
     if(lastKey===r.ts) {
@@ -1259,23 +1281,23 @@ return view.extend({
       return;
     }
     lastKey=r.ts;
-    const stats=summarize(s,selected,ipv6);
+    const stats=summarize(s,selected||(long?{}:null),ipv6);
     const {latency,jitter,loss,sent,received,queried,success,complete}=stats;
-    const partial=ipv6&&!s.route6?'No IPv6 WAN route':family+' probe results incomplete';
+    const partial=long&&!selected?.minutes?'No saved measurements':ipv6&&!s.route6?'No IPv6 WAN route':family+' probe results incomplete';
     const replies=complete?[val(received,0)+' of '+val(sent,0)+' WAN replies ',sp('lost-count','· '+val(sent-received,0)+' lost')]:partial;
     const meanTile=(name,value,description)=>tile(name,'pulse',val(value,2),value==null?'':'ms',description);
     tiles.className='tiles';
     tiles.replaceChildren(
-     meanTile('WAN latency',latency,complete?family+' · Mean round trip':partial),
+     meanTile('WAN latency',latency,complete||long&&latency!=null?family+' · Mean round trip':partial),
      meanTile('Jitter',jitter,family+' · Mean variation'),
-     tile('Packet loss','loss',lossNumber(loss),complete?'%':'',replies,true),
-     tile('DNS success','net',queried?val(100*success/queried,2):'—',queried?'%':'',
+     tile('Packet loss','loss',percentageNumber(loss),complete?'%':'',replies,true),
+     tile('DNS success','net',queried?percentageNumber(100*success/queried):'—',queried?'%':'',
           queried?val(success,0)+' of '+val(queried,0)+' lookups · '+(ipv6?'AAAA':'A'):'No measured lookups',true));
     for(const [i,metric] of ['Latency','Jitter','Loss','DNS'].entries()){
       const card=tiles.children[i];
       const covered=measured?.[metric.toLowerCase()];
       if(Number.isInteger(covered)&&covered<selected.minutes)
-        card.append(div('coverage-gap',covered+' of '+minutes+' min complete'));
+        card.append(div('coverage-gap',val(covered,0)+' of '+val(long?selected.minutes:minutes,0)+' min complete'));
       card.setAttribute('role','button');
       card.tabIndex=0;
       card.title='Show '+metric+' history';
@@ -1307,22 +1329,25 @@ return view.extend({
     const generation=profileKey;
     readingTraffic=loadTraffic.disabled=true;
     try {
-      const next=JSON.parse(await fs.read(trafficFile));
+      const next=await trafficSnapshot();
       if(generation!==profileKey||(!manual&&portInterval==='0'))return;
-      if(!sameProfile(cfg,next.profile)||!next.ports||!Number.isFinite(next.ts))throw Error();
       // Router timestamps measure transfer time. The browser's clock measures
       // how long a snapshot has been frozen, even when the two clocks differ.
       next.seenAt=Date.now();
       const elapsed=previousCounters?(next.seenAt-previousCounters.seenAt)/1000:Infinity;
       const span=previousCounters?elapsedSeconds(previousCounters,next):NaN;
-      if(span===0) {
+      const restarted=next.generation&&next.generation!==previousCounters?.generation;
+      if(span===0&&!restarted) {
         if(elapsed<0||elapsed>=15)live=null;
         return;
       }
       // A frozen stream can still have one unseen snapshot. Compare elapsed
       // times so a fixed offset between the browser and router doesn't matter.
       const lag=elapsed-span;
-      live=elapsed>=0&&elapsed<=90&&lag<15?liveRates(previousCounters,next):null;
+      const fresh=elapsed>=0&&elapsed<=90&&lag<15;
+      if(next.generation)live=(restarted||fresh||elapsed>90&&Math.abs(lag)<15)?snapshotRates(next):null;
+      else live=fresh&&trafficScope==='Both'?liveRates(previousCounters,next):null;
+      if(live)live.paused=portInterval==='0';
       previousCounters=next;
     }catch(err){
       previousCounters=live=null;
@@ -1342,6 +1367,7 @@ return view.extend({
       const changed=key!==profileKey;
       if(changed) {
         profileKey=key;
+        windowRequest++;archive=null;windowError=false;
         ports.choose(null);
         minutes=cfg?.rolling_minutes||5;
         selectUnit.children[0].children[0].textContent='Auto · '+(cfg?.traffic_auto_base||'bits');
@@ -1357,7 +1383,7 @@ return view.extend({
       }
       const requests=[];
       if(native)requests.push(readService().then(next=>{service=next;}));
-      if(changed&&portInterval!=='0')requests.push(refreshTraffic());
+      if(changed&&(portInterval!=='0'||trafficScope!=='Both'))requests.push(refreshTraffic(true));
       if(cfg?.enabled)requests.push((async()=>{
         try {
           const next=JSON.parse(await fs.read(statusFile));
@@ -1369,6 +1395,7 @@ return view.extend({
         }catch(err){missed=err.name||'Error';}
       })());
       await Promise.all(requests);
+      if(minutes>60&&cfg?.enabled&&(force||!archive||archive.at!==current?.ts))await readWindows();
       sync();
       if(cfg?.enabled&&(force||chartDue())){
         const retry=!force&&checkedAt!=null&&checkedSample===current?.ts;

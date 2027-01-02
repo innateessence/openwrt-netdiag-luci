@@ -19,6 +19,7 @@ async function renderPreview() {
     },
     exec: async (command, args) => {
       if (command !== '/usr/sbin/netdiagctl') throw new Error('Unexpected command');
+      if (args[0] === 'history') return {code: 0, stdout: JSON.stringify(fixtures.histories[args[1]])};
       if (args[0] === 'suggest') return {code: 0, stdout: JSON.stringify(fixtures.suggestions)};
       if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(fixtures.suggestions.alerts)};
       if (args[0] === 'apply') return {code: 0};

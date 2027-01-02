@@ -12,6 +12,7 @@ import time
 
 from . import native as router
 from . import alerts
+from .traffic import history
 
 SERVICE = "/etc/init.d/netdiag"
 EXPECTED_ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
@@ -99,8 +100,8 @@ def start(profile, deadline):
 def retire_reports():
     """Hide previous readings only after successful activation. Roll back on error."""
     root = router.RUNTIME
-    paths = [root / "status.json", root / "traffic.json"]
-    paths.extend(root / "charts" / f"{name}.json" for name in ("hour", "day", "week", "month", "index"))
+    paths = [root / "status.json", root / "traffic.json", root / "traffic.bin"]
+    paths.extend(root / "charts" / f"{name}.json" for name in ("hour", "day", "week", "month", "windows", "index"))
     with tempfile.TemporaryDirectory(dir=root) as directory:
         moved = []
         try:
@@ -251,6 +252,8 @@ def dispatch(args):
         print(json.dumps({"profile": router.suggested(links), "interfaces": links, "alerts": alerts.status()}))
     elif args == ["alerts"]:
         print(json.dumps(alerts.status()))
+    elif len(args) == 2 and args[0] == "history":
+        print(json.dumps(history(args[1])))
     elif len(args) == 2 and args[0] in ("apply", "repair"):
         if len(args[1].encode()) > 65536:
             raise ValueError("Profile too large.")
@@ -263,7 +266,7 @@ def dispatch(args):
         else:
             print("Configuration saved. Monitoring disabled.")
     else:
-        raise ValueError("Usage: netdiagctl init | restart | suggest | alerts | apply JSON | repair JSON")
+        raise ValueError("Usage: netdiagctl init | restart | suggest | alerts | history PORT | apply JSON | repair JSON")
 
 
 def main(args):

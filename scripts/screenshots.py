@@ -1,5 +1,8 @@
 """Render dark-mode screenshots from the package's actual LuCI views using simulated data."""
 from pathlib import Path
+import base64
+import random
+import struct
 import json
 import math
 import tempfile
@@ -59,6 +62,34 @@ charts['hour']['ports'] = {
     name: [[row[0], data['rx_mbps'], data['tx_mbps'], 0,0,0,0,0,0,0,data['mbps']]
            for row in charts['hour']['rows']] for name, data in sample['ports'].items()
 }
+
+
+def interface_fixtures():
+    rng = random.Random(17)
+    traffic = dict(at=now, ts=now, seconds=1, generation='demo', ports={}, profile=PROFILE)
+    histories = {}
+    for name in PROFILE['monitored_interfaces']:
+        records = bytearray()
+        for age in reversed(range(3600)):
+            local = max(0, 1 - abs(age - 340) / 23) ** 0.5 * rng.uniform(340, 580)
+            internet = max(0, 1 - abs(age - 140) / 15) * rng.uniform(175, 260)
+            up = 4 + rng.random() * 10 + max(0, 1 - abs(age - 211) / 8) * 78
+            down = 10 + rng.random() * 16 + internet
+            if name == 'eth0':
+                rates = [down, up, down, up]
+            elif name == 'eth1':
+                rates = [up + 3, down + local + 8, up, down]
+            elif name == 'eth2':
+                rates = [local + 8, 3, 0, 0]
+            else:
+                rates = [0, 0, 0, 0]
+            records.extend(struct.pack('<Iffff', now - age, *rates))
+        traffic['ports'][name] = dict(rates=rates)
+        histories[name] = dict(generation='demo', at=now, port=name,
+                               data=base64.b64encode(records).decode('ascii'))
+    return traffic, histories
+
+
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, _format, *args):
         pass
@@ -81,8 +112,13 @@ def main():
         ]
         for item in interfaces:
             item.update(wired=True, hostnames=hosts.get(item['name'], []))
+        traffic, histories = interface_fixtures()
         fixtures = dict(
-            traffic=dict(ts=now, ports={}, profile=PROFILE),
+            traffic=traffic, histories=histories,
+            windows=dict(profile=PROFILE, at=now, windows={
+                str(minutes): dict(status['windows']['5'], start=now-(minutes-1)*60)
+                for minutes in (720, 1440, 10080, 43200)
+            }),
             status=status,
             service=dict(state='running', ts=now, message='', profile=PROFILE),
             suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces,
@@ -123,6 +159,14 @@ def main():
                     page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                     if width == 1280 and uplink and speedtest:
                         page.screenshot(path=str(dest / (tab + '-dark.png')), full_page=True)
+                if tab == 'dashboard' and uplink and speedtest:
+                    page.get_by_role('button', name='View history for eth1').click()
+                    page.locator('.axis-rate').first.wait_for()
+                    for width in (1280, 1024, 760, 390, 320):
+                        page.set_viewport_size({'width': width, 'height': 1000})
+                        page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                        if width == 1280:
+                            page.locator('.port-history').screenshot(path=str(dest / 'traffic-dark.png'))
                 if errors:
                     raise RuntimeError(errors)
                 page.close()

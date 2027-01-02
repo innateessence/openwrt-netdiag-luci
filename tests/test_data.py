@@ -716,6 +716,121 @@ class DataTests(unittest.TestCase):
         self.assertEqual(row[40], [5, 3] + [0] * 10)
         self.assertEqual(row[41], [1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1])
 
+    def test_long_windows_match_chart_edges_and_packet_denominators(self):
+        # An in-progress bucket covers only the minutes actually elapsed.
+        through = NOW + 134
+        self.now = through + 3700
+        ranges = {"720": ("day", 144), "1440": ("day", 288),
+                  "10080": ("week", 168), "43200": ("month", 240)}
+        timestamps = [through, through + 1, NOW + 60]
+        for minutes, (_, slots) in ranges.items():
+            step = int(minutes) * 60 // slots
+            start = (through // step - slots + 1) * step
+            timestamps.extend((start - 1, start))
+        for i, ts in enumerate(timestamps):
+            probe = dict(sent=60, received=60 - i, avg_ms=5, jitter_ms=1)
+            row = dict(ts=ts, probes=dict(cf=probe, google=probe), system={})
+            with (self.history / dated_file(ts)).open("a") as out:
+                out.write(json.dumps(row) + "\n")
+        charts = self.rollup(profile=native.DEFAULTS, through=through)
+        path = self.charts / "windows.json"
+        report = json.loads(path.read_text())
+        self.assertEqual(report["at"], through)
+        self.assertEqual(report["profile"], native.DEFAULTS)
+        self.assertEqual(report["windows"].keys(), ranges.keys())
+        for key, (span, slots) in ranges.items():
+            summary, chart = report["windows"][key], charts[span]
+            start = chart["start"] + (chart["slots"] - slots) * chart["step"]
+            rows = [r for r in chart["rows"] if r[0] >= start]
+            points = [t for t in timestamps if start <= t <= through]
+            with self.subTest(key=key):
+                self.assertEqual(summary["start"], start)
+                self.assertEqual(summary["minutes"], len({t // 60 for t in points}))
+                self.assertFalse(summary["initial"])
+                for field, offset in (("sent", 0), ("received", 1)):
+                    self.assertEqual(summary["probes"]["cf"][field], sum(r[40][offset] for r in rows))
+                self.assertEqual(summary["probes"]["cf"]["sent"], len(points) * 60)
+        self.assertLess(path.stat().st_size, 248000)
+        for p in self.history.iterdir():
+            p.unlink()
+        self.rollup(profile=native.DEFAULTS, through=through)
+        for summary in json.loads(path.read_text())["windows"].values():
+            self.assertEqual(summary["minutes"], 0)
+            self.assertTrue(summary["initial"])
+            self.assertEqual(summary["probes"], {})
+
+    def test_long_window_timing_dns_and_distinct_coverage_with_retention(self):
+        profile = dict(native.DEFAULTS, access_point_ipv4="192.0.2.1", access_point_ipv6="fe80::1")
+        first = dict(sent=60, received=59, avg_ms=10, jitter_ms=3, rtt_samples=55)
+        last = dict(sent=5, received=4, avg_ms=20, jitter_ms=13, rtt_samples=3)
+        expired = dict(avg_ms=85, jitter_ms=18, rtt_samples=4)
+        domains = ("openwrt", "google", "cloudflare")
+        rows = []
+        for i, probe in enumerate((first, first, expired, last)):
+            lookup = dict(ok=True, sent=6, received=1 if i == 3 else 6, elapsed_ms=80 if i == 3 else 10)
+            checks = dict.fromkeys(domains, lookup)
+            rows.append(dict(ts=NOW - (300, 300, 180, 0)[i], startup=i == 1, system={},
+                             probes=dict.fromkeys(("cf", "google", "cf6", "google6", "ap", "ap6"), probe),
+                             lan_bridge=profile["lan_bridge"], ap_id=profile["access_point_ipv4"],
+                             ap6_id=profile["access_point_ipv6"], dns=checks,
+                             dns6=dict(checks, openwrt=dict(sent=0, received=0, ok=None, nodata=6))))
+        # Two batches in a minute contribute attempts but one minute of coverage.
+        rows.append(dict(ts=NOW - 298, system={}, probes={"cf": last, "google": {}},
+                         dns={"google": dict(ok=False, sent=2, received=0)}))
+        del rows[2]["dns"]
+        del rows[2]["dns6"]
+        del rows[2]["probes"]["cf6"]
+        self.day.write_text("".join(json.dumps(row) + "\n" for row in reversed(rows)))
+        self.rollup(profile=profile)
+        path = self.charts / "windows.json"
+        for key, summary in json.loads(path.read_text())["windows"].items():
+            with self.subTest(key=key):
+                self.assertEqual(summary["minutes"], 3)
+                self.assertEqual(summary["coverage"]["4"], dict(loss=2, latency=3, jitter=3, dns=2))
+                self.assertEqual(summary["coverage"]["6"], dict(loss=2, latency=2, jitter=2, dns=2))
+                self.assertEqual(summary["probes"]["cf"]["sent"], 70)
+                for target in ("google", "google6", "ap", "ap6"):
+                    result = summary["probes"][target]
+                    self.assertEqual((result["sent"], result["received"]), (65, 63))
+                    self.assertAlmostEqual(result["loss_pct"], 200 / 65)
+                    self.assertEqual(result["rtt_samples"], 62)
+                    self.assertEqual(result["jitter_pairs"], 59)
+                    self.assertEqual(result["avg_ms"], round((10 * 55 + 85 * 4 + 20 * 3) / 62, 4))
+                    self.assertEqual(result["jitter_ms"], round((3 * 54 + 18 * 3 + 13 * 2) / 59, 4))
+                self.assertEqual(summary["dns"]["google"],
+                                 dict(sent=14, received=7, elapsed_ms=20, ok=True, nodata=0))
+                self.assertEqual(summary["dns6"]["openwrt"],
+                                 dict(sent=0, received=0, elapsed_ms=None, ok=None, nodata=12))
+        self.rollup(profile=dict(profile, access_point_ipv4=None, access_point_ipv6="fe80::2"))
+        for summary in json.loads(path.read_text())["windows"].values():
+            self.assertNotIn("ap", summary["probes"])
+            self.assertNotIn("ap6", summary["probes"])
+
+    def test_window_index_upgrade_and_validation(self):
+        self.history_row(NOW)
+        self.rollup()
+        self.assertFalse((self.charts / "windows.json").exists())
+        self.rollup(profile=native.DEFAULTS)
+        path = self.charts / "index.json"
+        cache = json.loads(path.read_text())
+        cache["source"]["metrics"] = 6
+        for series in cache["series"].values():
+            for bucket in series.values():
+                bucket.pop("minutes", None)
+                bucket.pop("lookups", None)
+        path.write_text(json.dumps(cache))
+        self.assertIsNone(self.rollup(profile=native.DEFAULTS)["hour"]["index_recovered_at"])
+        expected = json.loads((self.charts / "windows.json").read_text())
+        self.assertEqual(expected["windows"]["43200"]["minutes"], 1)
+        for field in ("lookups", "minutes"):
+            with self.subTest(field=field):
+                cache = json.loads(path.read_text())
+                bucket = cache["series"]["day"][str(NOW)]
+                bucket[field][1] = 12345
+                path.write_text(json.dumps(cache))
+                self.assertEqual(self.rollup(profile=native.DEFAULTS)["hour"]["index_recovered_at"], NOW)
+                self.assertEqual(json.loads((self.charts / "windows.json").read_text()), expected)
+
     def test_ap_and_wan_identity_filter_does_not_remove_unrelated_history(self):
         profile = dict(native.DEFAULTS, access_point_ipv4="192.0.2.1", access_point_ipv6="fe80::1")
         probes = dict.fromkeys(("cf", "google", "ap", "ap6"), dict(sent=5, received=0, loss_pct=100))

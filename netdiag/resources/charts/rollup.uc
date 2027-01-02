@@ -11,6 +11,11 @@ const now=time();
 const through=native && match(ARGV[3] ?? '',/^[0-9]{1,12}$/) ? int(ARGV[3],10) : now;
 const spans={ day:[300,288], week:[3600,168], month:[10800,240] };
 if (native) spans.hour=[60,60];
+// The cards and their charts must cover exactly the same UTC buckets.
+const windows={'720':['day',144], '1440':['day',288], '10080':['week',168], '43200':['month',240]};
+const domains=['openwrt','google','cloudflare'];
+const targets={cf:[0,3,6], google:[1,4,7], ap:[2,5,8],
+               cf6:[18,20,22], google6:[19,21,23], ap6:[27,28,29]};
 const historyName=/^[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl$/;
 // Row columns 4–23 retain the v2 layout. The next seven are IPv6 jitter,
 // loss and AAAA query times. Columns 31–35 hold failures and sample counts.
@@ -44,11 +49,23 @@ assert(root?.type=='directory' && root.uid==0 && root.mode==448,'Unsafe chart di
 let historyRoot=fs.lstat(history);
 let historyList=historyRoot?.type=='directory' ? fs.lsdir(history) : null;
 function identity(st) { return sprintf('%d:%d:%d',st.dev.major,st.dev.minor,st.inode); }
-// Versions 5 (legacy) and 6 (native) use weighted denominators. Rebuild
-// older caches from raw rows, even when all source files are unchanged.
-const source={path:history,metrics:native ? 6 : 5,profile,identity:historyList ? identity(historyRoot) : null};
+// Native index 7 adds DNS attempt counts and distinct measured minutes.
+// Older indexes rebuild from the original logs once on upgrade.
+const source={path:history,metrics:native ? 7 : 5,profile,identity:historyList ? identity(historyRoot) : null};
 function counter(n) { return type(n)=='int' && n>=0; }
 function number(n) { return (type(n)=='int' || type(n)=='double') && n>=-1e30 && n<=1e30; }
+function validWindow(b, step) {
+    if (type(b.minutes)!='array' || length(b.minutes)!=9 || !counter(b.minutes[0]) ||
+        b.minutes[0]>step/60 || b.minutes[0]>b.n || type(b.lookups)!='array' ||
+        length(b.lookups)!=18) return false;
+    for (let n in b.minutes) if (!counter(n) || n>b.minutes[0]) return false;
+    for (let i=0; i<18; i+=3) {
+        let sent=b.lookups[i], received=b.lookups[i+1], nodata=b.lookups[i+2];
+        if (!counter(sent) || sent>60*b.n || !counter(received) || received>sent ||
+            !counter(nodata) || nodata>12*b.n) return false;
+    }
+    return true;
+}
 function validPorts(links, minute) {
     if (type(links)!='object' || length(keys(links))>128) return false;
     for (let port, point in links) {
@@ -88,7 +105,7 @@ function validIndex(c) {
     }
     for (let name, spec in spans) {
         let series=c.series[name];
-        if (name=='hour' && c.source?.metrics!=4 && c.source?.metrics!=6) continue;
+        if (name=='hour' && index([4,6,7],c.source?.metrics)<0) continue;
         if (type(series)!='object' || length(keys(series))>spec[1]+1) return false;
         for (let key, b in series) {
             if (!match(key,/^[0-9]+$/) || +key%spec[0] || type(b)!='object' || !counter(b.n) || !b.n ||
@@ -97,6 +114,7 @@ function validIndex(c) {
                 length(b.sums)!=length(b.counts) || length(b.sums)>indexes)
                 return false;
             if (name=='hour' && b.links!=null && !validPorts(b.links,+key)) return false;
+            if (name!='hour' && c.source?.metrics==7 && !validWindow(b,spec[0])) return false;
             if (b.trimmed!=null && type(b.trimmed)!='bool') return false;
             if (c.source?.metrics>=3 &&
                 (!counter(b.probes4) || b.probes4>b.n || b.failed>b.probes4 ||
@@ -139,6 +157,7 @@ if (!validIndex(cache)) {
 }
 function rebuild() {
     let series={};
+    if (native) fs.unlink(dir+'/windows.json');
     for (let name in keys(spans)) {
         fs.unlink(dir+'/'+name+'.json');
         series[name]={};
@@ -188,12 +207,25 @@ function ping(batch, p, group, latency, jitter, loss) {
     point(batch,group,latency,p.avg_ms,weighted ? n : 1);
     point(batch,group+1,jitter,p.jitter_ms,weighted ? n-1 : 1);
 }
+function emptyLookups() {
+    // Six (sent, received, NODATA) triples in A then AAAA order.
+    return [0,0,0, 0,0,0, 0,0,0, 0,0,0, 0,0,0, 0,0,0];
+}
 function dns(batch, checks, group, start) {
     let attempts=0, successes=0, i=start;
-    for (let domain in ['openwrt','google','cloudflare']) {
+    for (let domain in domains) {
         let item=checks?.[domain], slot=i++;
-        if (type(item?.ok)!='bool') continue; // Includes AAAA NODATA.
+        let offset=(group==7 ? 9 : 0)+3*(slot-start);
+        if (native && group==7 && counter(item?.nodata) && item.nodata<=12 &&
+            ((item.sent===0 && item.received===0) || measured(item)))
+            batch.lookups[offset+2]=item.nodata;
+        if (type(item?.ok)!='bool') continue; // AAAA NODATA is not a failed lookup.
         if (item.sent!=null && (!measured(item) || item.ok!=(item.received>0))) continue;
+        if (native) {
+            // Earlier single-check records carried only a boolean result.
+            batch.lookups[offset]=item.sent ?? 1;
+            batch.lookups[offset+1]=item.sent!=null ? item.received : (item.ok ? 1 : 0);
+        }
         batch.seen[group]=true;
         attempts++;
         if (item.ok) {
@@ -203,6 +235,34 @@ function dns(batch, checks, group, start) {
     }
     // Incomplete tests and legacy two-domain samples cannot prove an outage.
     return attempts==3 ? successes==0 : null;
+}
+// Distinct minutes, then complete WAN latency, jitter, loss and DNS minutes
+// for each address family. Keep the temporary mask only for the date being
+// rebuilt. Every bucket divides one UTC day and is rebuilt as a whole.
+function minuteMask(batch) {
+    let mask=1;
+    for (let family=0; family<2; family++) {
+        let slots=family ? targets.cf6 : targets.cf;
+        for (let i=0; i<3; i++) {
+            let slot=slots[i];
+            if (batch.counts[slot] && batch.counts[slot+1])
+                mask|=2<<(4*family+i);
+        }
+        let complete=true;
+        for (let i=family*9; i<family*9+9; i+=3)
+            if (!batch.lookups[i] && !batch.lookups[i+2]) complete=false;
+        if (complete) mask|=16<<(4*family);
+    }
+    return mask;
+}
+function countMinute(bucket, batch, added) {
+    if (!bucket.minutes) {
+        bucket.minutes=[0,0,0,0,0,0,0,0,0];
+        bucket.lookups=emptyLookups();
+    }
+    for (let i=0; i<9; i++)
+        if (added & (1<<i)) bucket.minutes[i]++;
+    for (let i=0; i<18; i++) bucket.lookups[i]+=batch.lookups[i];
 }
 // Port history only needs one point per minute. A quick startup sample
 // should not erase deltas already measured within the same minute.
@@ -224,7 +284,7 @@ function collectPorts(bucket, ports, minute) {
         bucket.links[name]=point;
     }
 }
-function accumulate(row, start) {
+function accumulate(row, start, seenMinutes) {
     let t=row.ts, p=row.probes, s=row.system;
     if (!counter(t) || t<start || t>=start+86400 || type(p?.cf)!='object' ||
         type(p.google)!='object' || type(s)!='object')
@@ -232,6 +292,7 @@ function accumulate(row, start) {
     if (t>through) return t; // Revisit this date when the earliest pending row is due.
     if (t<edges.month || (native && row.startup===true)) return true;
     let batch={sums:[],counts:[],seen:[]};
+    if (native) batch.lookups=emptyLookups();
     let wan=!native || row.wan_interface==null || row.wan_interface==='@ND_WAN@';
     let ping4=wan && measured(p.cf) && measured(p.google);
     let ping6=wan && measured(p.cf6) && measured(p.google6);
@@ -251,6 +312,12 @@ function accumulate(row, start) {
     if (native && row.lan_bridge==='@ND_BRIDGE@' && @ND_AP_IPV6_ENABLED@ && row.ap6_id==='@ND_AP_IPV6@')
         ping(batch,p.ap6,4,27,28,29);
     let dns4=dns(batch,row.dns,3,9), dns6=dns(batch,row.dns6,7,24);
+    let added=0;
+    if (native) {
+        let minute=''+int(t/60), previous=seenMinutes[minute] ?? 0;
+        added=minuteMask(batch) & ~previous;
+        seenMinutes[minute]=previous | added;
+    }
     point(batch,9,14,s.cpu_c,1);
     point(batch,9,15,s.nvme_c,1);
     point(batch,10,16,s.cpu_busy_pct,1);
@@ -263,6 +330,7 @@ function accumulate(row, start) {
                                            failed6:0,dns6:0,probes4:0,probes6:0,queries6:0,queries4:0};
         b.n++;
         if (name=='hour') collectPorts(b,row.ports,+key);
+        else if (native) countMinute(b,batch,added);
         if (ping4) {
             b.probes4++;
             if (!p.cf.received && !p.google.received) b.failed++;
@@ -320,13 +388,13 @@ for (let name in files) {
     if (info) discardDate(name);
     let f=fs.open(history+'/'+name,'r');
     if (!f) continue;
-    let start=dateStart(name), pos=0, skipped=0, revisit=null;
+    let start=dateStart(name), pos=0, skipped=0, revisit=null, seenMinutes={};
     while (pos<st.size) {
         let line=f.read('line');
         if (!line || substr(line,-1)!='\n' || f.tell()>st.size) break;
         pos=f.tell();
         try {
-            let result=accumulate(json(line),start);
+            let result=accumulate(json(line),start,seenMinutes);
             if (type(result)=='int') revisit=min(revisit ?? result,result);
             else if (!result) skipped++;
         } catch (err) { skipped++; }
@@ -376,6 +444,54 @@ function packets(bucket) {
     }
     return totals;
 }
+function addTotals(dest, src) {
+    for (let i=0; i<length(src); i++)
+        if (src[i]!=null) dest[i]=(dest[i] ?? 0)+src[i];
+}
+function timing(totals, slot) {
+    let count=totals.counts[slot];
+    return count ? +sprintf('%.4f',totals.sums[slot]*1.0/count) : null;
+}
+function windowSummary(span, slots) {
+    let step=spans[span][0], start=edges[span]+(spans[span][1]-slots)*step;
+    let totals={counts:[],sums:[],minutes:[0,0,0,0,0,0,0,0,0],lookups:emptyLookups()};
+    for (let i=0; i<slots; i++) {
+        let b=cache.series[span][''+(start+i*step)];
+        if (!b) continue;
+        for (let key in keys(totals)) addTotals(totals[key],b[key]);
+    }
+    // Combine exact numerators and denominators. A short or partially
+    // retained bucket must not carry as much weight as a full one.
+    let result={start, minutes:totals.minutes[0], initial:!totals.minutes[0],
+                coverage:{}, probes:{}, dns:{}, dns6:{}};
+    for (let name, indices in targets) {
+        let rtt=indices[0], jitter=indices[1], loss=indices[2];
+        let sent=totals.counts[loss] ?? 0, lost=totals.sums[loss] ?? 0;
+        let samples=totals.counts[rtt] ?? 0, pairs=totals.counts[jitter] ?? 0;
+        if (!sent && !samples && !pairs) continue;
+        result.probes[name]={
+            sent, received:sent-lost, loss_pct:sent ? 100.0*lost/sent : null,
+            avg_ms:timing(totals,rtt), rtt_samples:samples,
+            jitter_ms:timing(totals,jitter), jitter_pairs:pairs
+        };
+    }
+    for (let family=0; family<2; family++) {
+        let index=4*family+1, counts=totals.minutes;
+        result.coverage[family ? '6' : '4']={
+            latency:counts[index], jitter:counts[index+1],
+            loss:counts[index+2], dns:counts[index+3]
+        };
+        let group=family ? result.dns6 : result.dns;
+        for (let i=0; i<3; i++) {
+            let j=family*9+3*i, sent=totals.lookups[j];
+            let received=totals.lookups[j+1], nodata=totals.lookups[j+2];
+            if (sent || nodata)
+                group[domains[i]]={sent, received, nodata, ok:sent ? received>0 : null,
+                                   elapsed_ms:timing(totals,(family ? 24 : 9)+i)};
+        }
+    }
+    return result;
+}
 for (let name, spec in spans) {
     let rows=[], probes4=0;
     for (let i=0; i<spec[1]; i++) {
@@ -393,6 +509,12 @@ for (let name, spec in spans) {
                index_recovered_at:cache.recoveredAt,history_available:!!historyList};
     if (name=='hour') attachPorts(chart);
     write(name,chart);
+}
+if (native) {
+    let summaries={};
+    for (let name, spec in windows) summaries[name]=windowSummary(spec[0],spec[1]);
+    write('windows',{at:through,profile:ARGV[2] ? json(ARGV[2]) : null,
+                     history_available:!!historyList, windows:summaries});
 }
 cache.at=through;
 write('index',cache);

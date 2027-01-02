@@ -27,7 +27,11 @@ def read_resource(relative_path):
 
 def dashboard_source(*, native=False):
     paths = NATIVE_DASHBOARD if native else LEGACY_DASHBOARD
-    return view_source(read_resource("luci/dashboard.js"), dashboard_styles(), **paths)
+    script = read_resource("luci/dashboard.js")
+    # LuCI loads a single view. Keep its data source and inspector independently editable.
+    script = script.replace("// INSERT TRAFFIC FEED", read_resource("luci/traffic.js"))
+    script = script.replace("// INSERT PORT INSPECTOR", read_resource("luci/inspector.js"))
+    return view_source(script, dashboard_styles(), **paths)
 
 
 def view_source(script, stylesheet, **paths):
