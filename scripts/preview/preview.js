@@ -23,6 +23,14 @@ async function renderPreview() {
         const series = fixtures.series?.[args[3]];
         if (series) return {code: 0, stdout: JSON.stringify({...series, family: args[2]})};
       }
+      if (args[0] === 'usage') {
+        const start = Number(args[1]), end = Number(args[2]), port = args[3];
+        const names = port ? [port] : profile.monitored_interfaces;
+        const counter = value => [String(value), Math.floor((end - start) * 0.97), false];
+        const ports = names.map(name => [name, counter(19407855321), counter(2039755000)]);
+        const days = [[new Date(start*1000).toISOString().slice(0, 10), ...ports[0].slice(1)]];
+        return {code: 0, stdout: JSON.stringify({start, end, ports, days, legacy:false, limited:false})};
+      }
       if (args[0] === 'history') return {code: 0, stdout: JSON.stringify(fixtures.histories[args[1]])};
       if (args[0] === 'suggest') return {code: 0, stdout: JSON.stringify(fixtures.suggestions)};
       if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(fixtures.suggestions.alerts)};

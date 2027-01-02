@@ -30,7 +30,7 @@ function dashboard(){
 test('availability labels observed coverage, flags loaded latency and respects the protocol selector',async()=>{
   const {files}=dashboard();
   const root=await createView('dashboard-native',files).render();
-  const area=root.walk().find(n=>n.className==='panel section reliability');
+  const area=root.walk().find(n=>n.className?.split(' ').includes('reliability'));
   assert.match(area.visibleText,/99.583% · 24h · 50% coverage/);
   assert.match(area.visibleText,/Possible queueing delay during uploads/);
   assert.match(area.visibleText,/\+25 ms/);

@@ -4,10 +4,6 @@ const portSeries=[
  {label:'Upload',color:trafficColors[1],column:2}
 ];
 
-function portClock(ts) {
- return new Date(ts*1000).toTimeString().slice(0,8);
-}
-
 // A subpath per run avoids inventing readings across gaps. A zero length
 // segment with round caps makes an isolated sample visible too.
 function portTrace(rows,series,x,y) {
@@ -62,8 +58,8 @@ function drawPortTraffic(plot,{at,rows},minutes,series,probe) {
   tick.setAttribute('x',left-10);
   graph.append(svg('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'var(--line)'}));
  }
- graph.append(svg('text',{x:left,y:height-6},portClock(start)),
-  svg('text',{x:right,y:height-6,'text-anchor':'end'},portClock(at)));
+ graph.append(svg('text',{x:left,y:height-6},stamp(start)),
+  svg('text',{x:right,y:height-6,'text-anchor':'end'},stamp(at)));
  if(!peak)graph.append(svg('text',{x:(left+right)/2,y:(top+bottom)/2-9,'text-anchor':'middle'},'No traffic'));
  for(const line of series)graph.append(portTrace(byTime,line,x,y));
  const markers=svg('g',{}),tip=div('tip');
@@ -81,7 +77,7 @@ function drawPortTraffic(plot,{at,rows},minutes,series,probe) {
   const r=byTime.get(t),xx=x(t);
   probe.time=t;
   markers.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)'}));
-  tip.replaceChildren(cap(portClock(t)));
+  tip.replaceChildren(cap(stamp(t)));
   if(!r)tip.append('No sample');
   else for(const {column,color,label} of series){
    const v=r[column];
@@ -254,6 +250,6 @@ function inspector(onSelect) {
   panel.scrollIntoView?.({block:'nearest'});
   await Promise.all([ready,load()]);
  }
- return {panel,choose,load,paint,get selected(){return selected;},
+ return {panel,plot,choose,load,paint,get selected(){return selected;},
   get pending(){return !!selected&&pendingAt!=null;}};
 }

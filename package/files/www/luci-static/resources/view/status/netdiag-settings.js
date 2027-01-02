@@ -4,6 +4,8 @@
 'require poll';
 'require ui';
 
+// INSERT TIME DISPLAY
+
 const configPath = '/etc/netdiag/config.json';
 const servicePath = '/tmp/netdiag-app/service.json';
 const controller = '/usr/sbin/netdiagctl';
@@ -205,6 +207,7 @@ function alertControls(initial) {
   let known;
   let approvedTopic = '';
   let testing = false;
+  let revision = 0;
   function updateRedirect() {
     confirmRedirect.hidden = !known?.pending || disable.checked || !topic.value.trim();
     if (confirmRedirect.hidden || approvedTopic !== topic.value.trim()) {
@@ -215,9 +218,13 @@ function alertControls(initial) {
       disable.checked || !!topic.value.trim();
   }
   redirect.addEventListener('change', () => {
+    revision++;
     approvedTopic = redirect.checked ? topic.value.trim() : '';
   });
-  topic.addEventListener('input', updateRedirect);
+  topic.addEventListener('input', () => {
+    revision++;
+    updateRedirect();
+  });
   function render(info) {
     const states = {
       idle: _('Ready'), sending: _('Sending'), paused: _('Paused'),
@@ -268,6 +275,7 @@ function alertControls(initial) {
   confirmRedirect.hidden = true;
   topic.placeholder = 'https://ntfy.sh/your-topic';
   disable.addEventListener('change', () => {
+    revision++;
     topic.disabled = disable.checked;
     updateRedirect();
   });
@@ -295,6 +303,8 @@ function alertControls(initial) {
 
   return {
     topic, clear, confirmRedirect, status,
+    get revision() { return revision; },
+    dirty() { return disable.checked || !!topic.value.trim(); },
     testRow: E('div', {'class': 'nd-toolbar'}, [test, testStatus]),
     async change() {
       if (disable.checked) return {ntfy_change: 'disable'};
@@ -306,11 +316,13 @@ function alertControls(initial) {
       const id = await stageTopic(url);
       return allowRedirect ? {ntfy_change: id, ntfy_redirect: true} : {ntfy_change: id};
     },
-    async saved(change) {
+    async saved(change, submittedRevision) {
       if (change) {
-        disable.checked = false;
-        topic.value = '';
-        topic.disabled = false;
+        if (revision === submittedRevision) {
+          disable.checked = false;
+          topic.value = '';
+          topic.disabled = false;
+        }
         known = null;
         updateRedirect();
       }
@@ -423,6 +435,13 @@ function ruleControls(data) {
     return amount;
   }
 
+  function snapshot() {
+    return JSON.stringify([severity.value, family.value, Object.values(fields).map(controls =>
+      Object.entries(controls).map(([key, control]) => key === 'enabled' ? control.checked :
+        control.validity?.badInput ? null : control.value.trim()))]);
+  }
+  let savedSnapshot = snapshot();
+
   return {
     node: E('details', {'class': 'nd-alert-rules'}, [
       E('summary', {}, _('Alert Rules')),
@@ -461,12 +480,15 @@ function ruleControls(data) {
       const next = {ntfy_severity: severity.value, ntfy_family: family.value, rules};
       return !repair && JSON.stringify(next) === JSON.stringify(previous) ? null : next;
     },
-    saved(next) {
+    saved(next, submitted) {
+      savedSnapshot = submitted;
       if (!next) return;
       previous = next;
       repair = false;
       repairNotice.hidden = true;
     },
+    snapshot,
+    dirty() { return snapshot() !== savedSnapshot; },
   };
 }
 
@@ -657,11 +679,14 @@ return view.extend({
       return E('div', {}, [E('label', {'for': id}, [label, ' ', _('(days)')]), input]);
     });
     const storageNote = E('div', {'class': 'nd-note', 'role': 'status'});
-    const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Interface refresh and traffic units apply to this browser immediately. Save the router auto scale for all browsers.'));
+    const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Traffic units, time format and interface refresh apply to this browser immediately. Save the router auto scale for all browsers.'));
     const alerts = canWrite ? alertControls(suggestions?.alerts) : null;
     const alertRules = canWrite ? ruleControls(suggestions?.alert_rules) : null;
     const trafficUnit = select('nd-setting-traffic_unit', _('Traffic unit'),
       [['Auto', _('Auto')], ...Object.keys(speedFactors).map(u => [u, u])], readTrafficUnit());
+    const timeFormat = select('nd-setting-timeFormat', _('Time format'),
+      [['24', _('24-hour')], ['12', _('12-hour')]], readTimeDisplay());
+    timeFormat.addEventListener('change', () => saveLocal(timeDisplayKey, timeFormat.value));
     const ports = new Map();
     const bridgeInfo = E('span', {role: 'status'});
     const portList = E('div', {'class': 'nd-ports'});
@@ -678,6 +703,7 @@ return view.extend({
           E('div', {'class': 'nd-note'}, _('The rolling window sets how much recent data contributes to live measurements.'))),
         section(_('Display'),
           row('nd-setting-traffic_unit', _('Traffic unit'), '', trafficUnit),
+          row('nd-setting-timeFormat', _('Time format'), '', timeFormat),
           field('traffic_auto_base', _('Auto scale (router)'), '', 'select',
             [['bits', _('Bits per second')], ['bytes', _('Bytes per second')]]),
           interfaceRefreshField(),
@@ -715,9 +741,9 @@ return view.extend({
         E('p', {id: 'nd-metric-help'}, _('Enter whole days or leave blank to use shared limits. The earliest limit removes the oldest readings.')),
         E('div', {'class': 'nd-metric-days'}, metricFields),
         E('div', {'class': 'nd-note'}, _('Checked hourly. Shorter limits can permanently delete older readings.'))),
-      section(_('Advanced'),
+      E('details', {'class': 'cbi-section nd-advanced'}, [E('summary', {}, _('Advanced settings')),
         field('nvme_controller', _('NVMe controller'), _('Leave blank for automatic selection.'), 'text'),
-        field('speedtest_enabled', _('External speed test'), _('Requires a compatible speed-test collector.'), 'check'))
+        field('speedtest_enabled', _('External speed test'), _('Requires a compatible speed-test collector.'), 'check')])
     );
     for (const key of ['lan_uplink', 'access_point_ipv4', 'access_point_ipv6', 'nvme_controller'])
       fields[key].control.placeholder = key === 'nvme_controller' ? _('Automatic') : _('Optional');
@@ -921,6 +947,40 @@ return view.extend({
     recovery.hidden = !repairing;
     const save = E('button', {'class': 'btn cbi-button cbi-button-apply', 'type': 'button'},
       repairing ? _('Repair & Apply') : _('Save & Apply'));
+    const unsaved = E('span', {'class': 'nd-unsaved', role: 'status'}, _('Unsaved changes'));
+    unsaved.hidden = true;
+    // Compare drafts without validating fields or copying the notification URL.
+    function snapshot() {
+      const value = control => control.validity?.badInput ? null : String(control.value).trim();
+      return JSON.stringify([
+        Object.values(fields).map(({control, kind}) => kind === 'check' ? control.checked : value(control)),
+        [size, sizeUnit, duration, durationUnit, ...Object.values(metricInputs)].map(value),
+        [...ports].filter(([, {monitor, alias}]) => monitor.checked || value(alias))
+          .map(([name, {monitor, alias}]) => [name, monitor.checked, value(alias)]),
+      ]);
+    }
+    let savedSnapshot = snapshot(), watching = false;
+    function dirty() {
+      return form.isConnected !== false && (snapshot() !== savedSnapshot || alerts?.dirty() || alertRules?.dirty());
+    }
+    function leave(event) {
+      if (!dirty()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    function syncDirty() {
+      const pending = !!dirty();
+      unsaved.hidden = !pending;
+      if (pending === watching) return;
+      watching = pending;
+      if (watching) window.addEventListener?.('beforeunload', leave);
+      else window.removeEventListener?.('beforeunload', leave);
+    }
+    if (canWrite) {
+      form.addEventListener('input', syncDirty);
+      form.addEventListener('change', syncDirty);
+      form.addEventListener('click', syncDirty);
+    }
     let applying = false;
     function updateSave() {
       save.disabled = !canWrite || applying || (repairing && !confirmation.checked);
@@ -935,7 +995,10 @@ return view.extend({
       setText(status, _('Validating and applying…'));
       try {
         const next = readForm();
+        const submitted = snapshot();
         const rules = alertRules?.changes();
+        const submittedRules = alertRules?.snapshot();
+        const revision = alerts.revision;
         const change = await alerts.change();
         const request = {...next, ...change, ...(rules ? {alert_rules: rules} : {})};
         const result = await fs.exec(controller, [repairing ? 'repair' : 'apply', JSON.stringify(request)]);
@@ -950,8 +1013,11 @@ return view.extend({
         const warning = result.stderr?.trim();
         setText(status, _('Configuration saved.') + (warning ? ' ' + warning : ''));
         ui.addNotification(null, E('p', {}, [status.textContent]), warning ? 'warning' : 'info');
-        alertRules?.saved(rules);
-        await Promise.all([refreshService(), alerts.saved(change)]);
+        savedSnapshot = submitted;
+        alertRules?.saved(rules, submittedRules);
+        const refreshedAlerts = alerts.saved(change, revision);
+        syncDirty();
+        await Promise.all([refreshService(), refreshedAlerts]);
       } catch (error) {
         setText(status, String(error.message || error));
         ui.addNotification(null, E('p', {}, [status.textContent]), 'error');
@@ -959,10 +1025,11 @@ return view.extend({
       } finally {
         applying = false;
         updateSave();
+        syncDirty();
       }
     });
 
-    form.append(E('div', {'class': 'cbi-page-actions'}, [recovery, save, status]));
+    form.append(E('div', {'class': 'cbi-page-actions'}, [recovery, save, unsaved, status]));
     return form;
   },
 

@@ -133,6 +133,17 @@
   padding: 10px 18px;
 }
 
+#nd-settings .nd-advanced > summary {
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 650;
+  padding: 13px 18px;
+}
+
+#nd-settings .nd-advanced > summary:hover {background: var(--soft)}
+#nd-settings .nd-advanced > summary:focus-visible {outline: 2px solid var(--blue);outline-offset: -2px}
+#nd-settings .nd-unsaved {color: var(--amber);font-size: 12px;font-weight: 600}
+
 #nd-settings .nd-alert-rule > summary {
   padding-inline-start: 32px;
 }

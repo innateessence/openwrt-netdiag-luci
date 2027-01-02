@@ -208,6 +208,9 @@ def _lines(reader, end):
 
 
 def _build(path, start, through, info, steps, profile, cancelled, active):
+    from .usage import UsageDay
+
+    usage = UsageDay(start // DAY, profile.get("monitored_interfaces", ())) if 900 in steps else None
     buckets = {step: {} for step in steps}
     observation = bytearray(insights.DAY_MINUTES) if 900 in steps else None
     revisit = None
@@ -228,6 +231,8 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
                 timestamp = row.get("ts")
                 if not _counter(timestamp) or not start <= timestamp < start + DAY:
                     continue
+                if usage is not None:
+                    usage.record(row, timestamp)
                 if timestamp > through:
                     revisit = timestamp if revisit is None else min(revisit, timestamp)
                     continue
@@ -253,6 +258,8 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
                 return {}
     except OSError:
         return {}
+    if usage is not None:
+        usage.save(info)
     built = {}
     for step, points in buckets.items():
         # Hand the open interval to the RAM sampler with its original

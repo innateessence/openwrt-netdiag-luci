@@ -138,7 +138,7 @@ function createView(name, files, options = {}) {
     _: value => value,
     document: {body: {}, createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag)},
     getComputedStyle: () => ({backgroundColor: 'rgb(255, 255, 255)'}),
-    window: {localStorage: options.storage, crypto: require('node:crypto').webcrypto},
+    window: {localStorage: options.storage, crypto: require('node:crypto').webcrypto, ...options.window},
   };
 
   const source = fs.readFileSync(path.join(process.env.NETDIAG_VIEW_DIR, name + '.js'), 'utf8');

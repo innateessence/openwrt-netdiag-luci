@@ -3,6 +3,8 @@
 'require fs';
 'require poll';
 
+// INSERT TIME DISPLAY
+
 let cfg;
 const configFile='@ND_DASHBOARD_CONFIG@';
 const statusFile='@ND_STATUS_FILE@';
@@ -142,8 +144,8 @@ const row=(a,b)=>div('spread',a,b);
 const val=(x,d=1,u='')=>Number.isFinite(x)?x.toLocaleString('en-US',{maximumFractionDigits:d})+u:'—';
 const ms=x=>val(x,2,' ms');
 const pct=x=>val(x,1,'%');
-const stamp=(ts,detail=false)=>new Date(ts*1000).toLocaleString('en-US',detail?
- {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}:{hour:'numeric',minute:'2-digit',second:'2-digit'});
+const displayClock=createTimeDisplay(readTimeDisplay());
+const stamp=(ts,detail=false)=>displayClock.label(ts,{date:detail,seconds:!detail});
 const ago=s=>s<60?'under 1 min':s<3600?Math.floor(s/60)+' min':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m':Math.floor(s/86400)+'d '+Math.floor(s%86400/3600)+'h';
 function button(cls,label,on,selected) {
  const b=el('button',cls,label);b.type='button';b.addEventListener('click',on);
@@ -198,6 +200,7 @@ function hostLabel(hosts,port) {
 // INSERT CHART INTERACTION
 // INSERT STATISTICS
 // INSERT RELIABILITY
+// INSERT USAGE
 
 function byteCount(value) {
  if(Number.isSafeInteger(value)&&value>=0)return BigInt(value);
@@ -336,7 +339,8 @@ function systemPanel(s) {
   row('Available RAM',el('strong','',gib(s.ram_available_mib))),row('Free root storage',el('strong','',gib(s.disk_free_mib)))));
 }
 function speedPanel(t,busy) {
- const box=div('panel inset',row(title('Speed test'),cap(busy?'Running':t?.local_time||'')));
+ const when=Number.isFinite(t?.ts)?displayClock.label(t.ts,{date:true,year:true,seconds:true}):displayClock.wallClock(t?.local_time||'');
+ const box=div('panel inset',row(title('Speed test'),cap(busy?'Running':when)));
  if(!t?.ok){box.append(div('empty',t?'Last speed test failed':'Waiting for the first speed test'));return box;}
  function half(name,key,v,cls) {
   return div('',sp('rowx '+cls,ico(key),sp('labelx',name)),metric(rateText(rate(v)),Number.isFinite(v)?unitFor(v):''));
@@ -532,9 +536,9 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    available<225?2:W<480?3:W<740?5:7);
  for(let i=0;i<nt;i++){
   const k=nt===1?0:Math.round(i/(nt-1)*(count-1));
-  const date=new Date(1000*(h.start+k*h.step));
-  const text=h.step===1?date.toTimeString().slice(0,8):days<=1?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'})+
-   (showHour?' '+date.toTimeString().slice(0,5):'');
+  const ts=h.start+k*h.step;
+  const text=days<=1?displayClock.label(ts,{seconds:h.step===1}):showHour?displayClock.label(ts,{date:true}):
+   new Date(ts*1000).toLocaleDateString('en-US',{month:'short',day:'numeric'});
   g.append(svg('text',{x:x(k),y:H-6,'text-anchor':nt===1?'middle':i===0?'start':i===nt-1?'end':'middle'},text));
  }
  const axes={x,at:t=>(t-h.start)/h.step,top,bottom,left,right,width:W};
@@ -636,6 +640,7 @@ function locateIncident(h,when,move,explain) {
  return null;
 }
 // INSERT PORT INSPECTOR
+// INSERT DASHBOARD LAYOUT
 function validProfile(profile) {
  const validName=name=>typeof name==='string'&&name===name.trim()&&/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/.test(name);
  const speed=n=>Number.isInteger(n)&&n>=0&&n<=400000;
@@ -888,7 +893,7 @@ return view.extend({
   const state=sp(''), meta=div('meta'), alertbox=div(''),tiles=div('tiles');
   const interfaceDetails=div(''),routerDetails=div(''),reachabilityDetails=div(''),incidentDetails=div('');
   const reliability=reliabilityPanel();
-  const detail=div('',interfaceDetails,ports.panel,routerDetails,reachabilityDetails,reliability.node,incidentDetails);
+  const usage=usagePanel();
   const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),refresh);
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
@@ -1005,7 +1010,18 @@ return view.extend({
   const main=div('panel section inset',row(title('Performance'),div('rowx chart-range-controls',viewportTools,ranges)),
     tabs,row(legend,units),chartInstructions,chartAnnouncement,viewportLabel,plot,comparison,
     div('chart-footer',totals,note,compareControl),statistics.node);
-  root.append(styles,top,alertbox,measurements,tiles,main,detail);
+  const layout=dashboardLayout([
+    ['health','Health summary',measurements,tiles],
+    ['performance','Performance',main],
+    ['interfaces','Monitored interfaces',interfaceDetails,ports.panel],
+    ['router','Router health',routerDetails],
+    ['reachability','Reachability',reachabilityDetails],
+    ['reliability','Reliability',reliability.node],
+    ['usage','Traffic usage and exports',usage.node],
+    ['incidents','Incident timeline',incidentDetails],
+  ]);
+  actions.append(layout.actions);
+  root.append(styles,top,alertbox,layout.node);
   function scrub(position){
     lastPoint=position==null||!visibleHistory?null:visibleHistory.start+position*visibleHistory.step;
     for(const move of cursors)move?.(position);
@@ -1054,6 +1070,7 @@ return view.extend({
     paintPending=false;
     cursors=[];
     visibleHistory=chartView.history(history);
+    usage.update(current,visibleHistory,mode,ipv6);
     const range=chartView.range;
     const time=range&&range[1]-range[0]<60?stamp:t=>stamp(t,true);
     const label=range?time(range[0])+' – '+time(range[1]):'';
@@ -1231,7 +1248,11 @@ return view.extend({
   }
   async function inspectIncident({port,metric,since,range,v6}){
     pendingAt=null;
-    if(port)return ports.choose(port,metric,since);
+    if(port){
+      layout.reveal('interfaces');
+      return ports.choose(port,metric,since);
+    }
+    layout.reveal('performance');
     if(ipv6Charts[metric]){
       ipv6=v6;
       lastKey='';
@@ -1269,13 +1290,12 @@ return view.extend({
     const notice=text=>alertbox.append(div('notice',text));
     alertbox.replaceChildren();
     meta.replaceChildren();
-    tiles.hidden=detail.hidden=!r;
-    measurements.hidden=!cfg?.enabled;
+    tiles.hidden=!r;
+    layout.available({health:cfg?.enabled,performance:cfg?.enabled,interfaces:r,router:r,reachability:r,reliability:native&&r,usage:native&&r,incidents:r});
     protocols.children[0].setAttribute('aria-pressed',String(!ipv6));
     protocols.children[1].setAttribute('aria-pressed',String(ipv6));
     windows.children[0].value=String(minutes);
     coverage.textContent='';
-    main.hidden=!cfg?.enabled;
     const serviceLabel=serviceLabels[service?.state]||{
       missing:cfg?.enabled?'Collector status unavailable':'Collector status not recorded',
       pending:'Waiting for collector status',
@@ -1388,6 +1408,7 @@ return view.extend({
       card.tabIndex=0;
       card.title='Show '+metric+' history';
       const select=()=>{
+        layout.reveal('performance');
         pendingAt=null;
         mode=metric;
         hidden.clear();
@@ -1413,6 +1434,7 @@ return view.extend({
       cfg.speedtest_enabled?speedPanel(r.latest_speedtest,s.speedtest_running):null));
     reachabilityDetails.replaceChildren(reachability(s,stats,ipv6));
     reliability.update(r,ipv6);
+    usage.update(r,visibleHistory,mode,ipv6);
     showTimeline(incidentDetails,r,inspectIncident);
   }
   async function refreshTraffic(manual=false) {
@@ -1469,8 +1491,9 @@ return view.extend({
         compareHidden.clear();
         resetViewport();chartDetail.clear();
         reliability.reset();
+        usage.reset();
         performance.reset();renderID++;
-        current=lastPoint=savedChart=history=chartPayload=previousCounters=live=portPanel=null;
+        current=lastPoint=savedChart=history=visibleHistory=chartPayload=previousCounters=live=portPanel=null;
         checkedAt=checkedSample=pendingAt=null;
         lastKey='';
         missed=chartError=false;
@@ -1512,13 +1535,20 @@ return view.extend({
       }
     } finally {busy=false;indicate();}
   }
-  let width=0;
   if(window.ResizeObserver){
+    const widths=new Map();
     const obs=new ResizeObserver(entries=>{
-      const w=entries[0].contentRect.width;
-      if(w&&Math.abs(width-w)>1){width=w;paint();ports.paint();}
+      for(const {target,contentRect} of entries){
+        const width=contentRect.width;
+        if(width&&Math.abs((widths.get(target)||0)-width)>1){
+          if(target===plot)paint();
+          else ports.paint();
+        }
+        widths.set(target,width);
+      }
     });
     obs.observe(plot);
+    obs.observe(ports.plot);
   }
   controls();
   poll.add(automaticUpdate,cadence);

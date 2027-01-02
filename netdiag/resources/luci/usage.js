@@ -1,0 +1,316 @@
+const usageCalendar=[
+ ['today','Today'],['yesterday','Yesterday'],['week','This week'],['month','This month'],
+ ['last-month','Last month'],['billing','Custom billing cycle']
+];
+
+function usageRange(choice,billing,now=new Date()){
+ const y=now.getFullYear(), m=now.getMonth(), d=now.getDate();
+ const local=(month,day)=>new Date(y,month,day);
+ const boundary=month=>local(month,Math.min(billing,local(month+1,0).getDate()));
+ let end=Math.floor(now.getTime()/1000),start;
+ switch(choice){
+  case 'today':start=local(m,d);break;
+  case 'yesterday':start=local(m,d-1);end=local(m,d).getTime()/1000;break;
+  case 'week':start=local(m,d-(now.getDay()+6)%7);break;
+  case 'month':start=local(m,1);break;
+  case 'last-month':start=local(m-1,1);end=local(m,1).getTime()/1000;break;
+  case 'billing':start=now<boundary(m)?boundary(m-1):boundary(m);break;
+  default:return [end-Number(choice)*60,end];
+ }
+ return [Math.floor(start.getTime()/1000),end];
+}
+
+function usageCsv(rows){
+ return rows.map(row=>row.map(item=>{
+  const cell=String(item??'');
+  return '"'+cell.replace(/"/g,'""')+'"';
+ }).join(',')).join('\r\n')+'\r\n';
+}
+
+function usageDownload(filename,type,text){
+ const url=URL.createObjectURL(new Blob([text],{type}));
+ const anchor=el('a','');
+ anchor.href=url;anchor.download=filename;
+ anchor.click();
+ window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+function shareableChart(h,measure,v6,limit){
+ if(!h||!Object.hasOwn(charts,measure))return null;
+ const [unit,start,...names]=chartSpec(measure,v6);
+ // Explicitly project only the selected metric's numeric observations.
+ const selected=h.rows.slice(-limit);
+ const number=value=>Number.isFinite(value)?value:null;
+ const targets=['Public target 1','Public target 2','Access point'];
+ const labels={Traffic:['WAN received','WAN sent'],Latency:targets,Jitter:targets,Loss:targets,
+  DNS:['DNS target 1','DNS target 2','DNS target 3'],Temperature:['CPU','NVMe'],
+  Utilization:['CPU','Connection tracking']}[measure];
+ return {metric:measure,unit,family:ipv6Charts[measure]?(v6?6:4):null,
+  start:number(h.start),step:number(h.step),slots:number(h.slots),available_points:h.rows.length,
+  series:labels.slice(0,names.length),
+  readings:selected.map(r=>[number(r[0]),number(r.resolution||h.step),
+   ...names.map((_,i)=>number(chartValue(r,measure,v6,i,chartColumn(measure,start,v6,i))))])};
+}
+
+function shareableDiagnostics(report,history,metric,v6,profile,usage){
+ const finite=n=>Number.isFinite(n)?n:null;
+ const sample=report?.sample||{};
+ const status=sample.system||{};
+ const system=Object.fromEntries(['cpu_c','nvme_c','cpu_busy_pct','conntrack','conntrack_max',
+  'ram_available_mib','disk_free_mib'].map(key=>[key,finite(status[key])]));
+ const probe=value=>({sent:finite(value?.sent),received:finite(value?.received),
+  round_trip_ms:finite(value?.avg_ms),jitter_ms:finite(value?.jitter_ms)});
+ const checks=Object.values(sample.dns||{}).map(x=>({successful:typeof x?.ok==='boolean'?x.ok:null,
+  time_ms:finite(x?.elapsed_ms)}));
+ const alias=name=>name===profile.wan_interface?'WAN':name===profile.lan_uplink?'LAN uplink':
+  'Interface '+(profile.monitored_interfaces.indexOf(name)+1);
+ const links=profile.monitored_interfaces.filter(name=>sample.ports?.[name]).map(name=>{
+  const port=sample.ports[name];
+  return {interface:alias(name),up:typeof port.up==='boolean'?port.up:null,
+   link_mbps:finite(port.mbps),duplex:['full','half'].includes(port.duplex)?port.duplex:null,
+   receive_mbps:finite(port.rx_mbps),send_mbps:finite(port.tx_mbps),
+   recent_counters:Object.fromEntries(['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped',
+    'rx_missed_errors','carrier_changes'].map(key=>[key,finite(port.delta?.[key])]))};
+ });
+ const category={
+  wan_v4:'IPv4 reachability',wan_v6:'IPv6 reachability',wan_route:'WAN route',
+  ap:'Access point reachability',ap6:'Access point IPv6 reachability',loss:'Packet loss',
+  latency:'Latency',jitter:'Jitter',dns:'DNS failures',slow_dns:'DNS latency',
+  cpu:'CPU temperature',nvme:'Storage temperature',cpu_load:'CPU utilization',
+  memory:'Available memory',conntrack:'Connection tracking',disk:'Storage capacity',speedtest:'Speed test'
+ };
+ function incident(key,action,since,at){
+  const match=typeof key==='string'?key.match(/^(.+)_(link|errors|drops|flaps)$/):null;
+  const link=match&&profile.monitored_interfaces.includes(match[1])?
+   alias(match[1])+' '+({link:'link',errors:'errors',drops:'drops',flaps:'carrier changes'}[match[2]]):null;
+  return {category:link||(Object.hasOwn(category,key)?category[key]:'Other monitoring condition'),
+   state:action,opened_at:finite(since),observed_at:finite(at)};
+ }
+ const journal=(report?.events||[]).filter(e=>e?.action==='open'||e?.action==='recovered')
+  .map(e=>incident(e.key,e.action,e.since,e.ts));
+ const active=Object.entries(report?.active||{}).map(([key,e])=>incident(key,'active',e?.since,report?.ts));
+ const speed=report?.latest_speedtest;
+ const speedTest=Number.isFinite(speed?.ts)?{observed_at:speed.ts,successful:speed.ok===true,
+  download_mbps:finite(speed.download_mbps),upload_mbps:finite(speed.upload_mbps),
+  idle_ms:finite(speed.idle_ms)}:null;
+ const usageSummary=usage?{start:usage.start,end:usage.end,limited:usage.limited,legacy:usage.legacy,
+  bytes_by_interface:usage.ports.map(([name,rx,tx])=>({interface:alias(name),
+   received_bytes:rx[0],sent_bytes:tx[0],rx_covered_seconds:rx[1],tx_covered_seconds:tx[1],
+   overlapping_intervals:rx[2]||tx[2]}))}:null;
+ return {format:'Netdiag public diagnostics',version:1,generated_at:Math.floor(Date.now()/1000),
+  time_basis:'Unix seconds. Interface identifiers and event messages omitted.',
+  snapshot_at:finite(report?.ts),boot_at:finite(report?.boot_at),
+  snapshot:{route_v4:typeof sample.route4==='boolean'?sample.route4:null,
+   route_v6:typeof sample.route6==='boolean'?sample.route6:null,system,links,
+   ipv4_probes:[probe(sample.probes?.cf),probe(sample.probes?.google)],
+   ipv6_probes:[probe(sample.probes?.cf6),probe(sample.probes?.google6)],
+   dns_checks:checks,speed_test:speedTest},
+  chart:shareableChart(history,metric,v6,120),incidents:{active,journal},usage:usageSummary};
+}
+
+function usagePanel(){
+ let selected=preference('usageRange',[...usageCalendar.map(([value])=>value),...rollingSizes.map(String)],'today');
+ let billing=Number(preference('usageBillingDay',Array.from({length:31},(_,i)=>String(i+1)),'1'));
+ let report=null,history=null,metric=null,ipv6=false,result=null;
+ let request=0,dailyRequest=0,selection=null,busy=false;
+ const summary=el('summary','spread usage-heading',sp('labelx','Traffic usage and exports'));
+ const panel=el('details','panel section usage-panel report-panel',summary);
+ const status=div('caption usage-status');
+ status.setAttribute('role','status');
+ const data=div('usage-data'),daily=div('usage-daily'),dayResult=div('usage-day-result');
+ const range=selectControl('Usage range',[...usageCalendar,...rollingSizes.map(value=>[String(value),rangeLabel(value)])],
+  selected,value=>{
+   selected=value;
+   remember('usageRange',value);
+   billingControl.hidden=value!=='billing';
+   return load();
+  });
+ const day=el('input','usage-billing-day');
+ day.type='number';day.min=1;day.max=31;day.step=1;day.value=billing;
+ day.setAttribute('aria-label','Billing cycle start day');
+ day.addEventListener('change',()=>{
+  const value=Number(day.value);
+  if(!Number.isInteger(value)||value<1||value>31){day.value=billing;return;}
+  billing=value;
+  remember('usageBillingDay',String(billing));
+  return load();
+ });
+ const billingControl=el('label','rowx',sp('caption','Cycle start day'),day);
+ billingControl.hidden=selected!=='billing';
+ const reload=button('','Refresh usage',()=>load());
+ const csv=button('','Usage CSV',()=>{
+  if(!result)return;
+  const rows=[['Interface','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
+   'Receive covered seconds','Send covered seconds','Incomplete scan','Overlapping intervals']];
+  for(const [name,rx,tx] of result.ports)rows.push([name,iso(result.start),iso(result.end),rx[0],tx[0],
+   rx[1],tx[1],result.limited,rx[2]||tx[2]]);
+  usageDownload('netdiag-usage.csv','text/csv;charset=utf-8',usageCsv(rows));
+ });
+ const chart=button('','Chart CSV',()=>{
+  const data=shareableChart(history,metric,ipv6,Infinity);
+  if(!data)return;
+  const rows=[['Time (UTC)','Resolution seconds',...data.series.map(name=>data.metric+' '+name+' ('+data.unit+')')],
+   ...data.readings.map(([at,...values])=>[iso(at),...values])];
+  usageDownload('netdiag-chart.csv','text/csv;charset=utf-8',usageCsv(rows));
+ });
+ const reportButton=button('','Shareable diagnostics',()=>{
+  if(!cfg?.enabled||!report)return;
+  const payload=shareableDiagnostics(report,history,metric,ipv6,cfg,result);
+  usageDownload('netdiag-diagnostics.json','application/json;charset=utf-8',JSON.stringify(payload,null,2)+'\n');
+ });
+ reportButton.title='Download a report with identifying fields removed';
+ const closeDays=button('','Close daily breakdown',()=>{
+  dailyRequest++;
+  daily.hidden=true;
+  dayResult.replaceChildren();
+ });
+ daily.hidden=true;
+ daily.append(div('rowx',closeDays),dayResult);
+ panel.append(div('usage-body',
+  div('rowx usage-controls',el('label','rowx',sp('caption','Usage range'),range),billingControl,reload),
+  status,data,daily,
+  div('rowx usage-actions',csv,chart,reportButton)));
+ panel.ontoggle=()=>{if(panel.open&&!result&&!busy)return load();};
+
+ function iso(at){return new Date(at*1000).toISOString();}
+ const when=at=>displayClock.label(at,{date:true,year:true,seconds:true});
+ function bytes(value){
+  if(value==null)return '—';
+  const exact=BigInt(value).toLocaleString()+' B';
+  const amount=Number(value);
+  if(amount<1000)return exact;
+  const units=['B','KB','MB','GB','TB','PB','EB'];
+  const scale=Math.min(units.length-1,Math.floor(Math.log10(amount)/3));
+  const label=sp('usage-size',val(amount/1000**scale,2,' '+units[scale]));
+  label.title=exact;
+  label.setAttribute('aria-label',exact);
+  return label;
+ }
+ const coverage=(covered,span)=>!span?'—':covered>0&&covered*1000<span?'<0.1%':Math.floor(covered*1000/span)/10+'%';
+ function reading(value,span){
+  return [bytes(value[0]),coverage(value[1],span)+(value[2]?' · overlap':'')];
+ }
+ function validCounter(pair,span){
+  return Array.isArray(pair)&&pair.length===3&&
+   (pair[0]==null||typeof pair[0]==='string'&&/^[0-9]{1,32}$/.test(pair[0]))&&
+   Number.isSafeInteger(pair[1])&&pair[1]>=0&&pair[1]<=span&&typeof pair[2]==='boolean';
+ }
+ // Serialize expensive scans. Intermediate range selections are superseded.
+ let inFlight=null;
+ async function read(bounds,port,valid){
+  while(inFlight)await inFlight.catch(()=>{});
+  if(!valid())throw Error('Selection changed');
+  inFlight=query(bounds,port);
+  try{return await inFlight;}
+  finally{inFlight=null;}
+ }
+ async function query(bounds,port){
+  const [start,end]=bounds;
+  const span=end-start;
+  const args=['usage',String(start),String(end)];
+  if(port)args.push(port);
+  const reply=await fs.exec('/usr/sbin/netdiagctl',args);
+  if(reply.code!==0)throw Error();
+  const result=JSON.parse(reply.stdout);
+  const names=port?[port]:cfg.monitored_interfaces;
+  const validRow=(r,validKey)=>Array.isArray(r)&&r.length===3&&validKey(r[0])&&
+   validCounter(r[1],span)&&validCounter(r[2],span);
+  if(result.start!==start||result.end!==end||!Array.isArray(result.ports)||
+     result.ports.length!==names.length||new Set(result.ports.map(r=>r[0])).size!==names.length||
+     !result.ports.every(r=>validRow(r,key=>names.includes(key)))||
+     typeof result.legacy!=='boolean'||typeof result.limited!=='boolean'||
+     port&&(!Array.isArray(result.days)||result.days.length>34||
+      !result.days.every(r=>validRow(r,key=>key==null||typeof key==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(key)))))throw Error();
+  return result;
+ }
+ function renderUsage(){
+  const {start,end,ports,legacy,limited}=result;
+  const span=end-start;
+  status.textContent=when(start)+' – '+when(end)+' · '+Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const rows=ports.map(([name,rx,tx])=>{
+   const display=cfg.port_names?.[name]||name;
+   const link=button('usage-port',display,()=>loadDaily(name,display));
+   link.title='Daily usage for '+name;
+   const role=name===cfg.wan_interface?'WAN':name===cfg.lan_uplink?'LAN uplink':'';
+   return [[link,role?cap(role):null],...reading(rx,span),...reading(tx,span)];
+  });
+  const hasOverlap=ports.some(([,rx,tx])=>rx[2]||tx[2]);
+  const any=ports.some(([,rx,tx])=>rx[0]!=null||tx[0]!=null);
+  data.replaceChildren(...[table(['Interface','Received','RX coverage','Sent','TX coverage'],rows,'usage-tables'),
+   cap('Coverage uses whole counter intervals inside the selected range. Interface roles reflect the current profile.'),
+   legacy?cap('Older readings contain rates only. Exact bytes are unavailable for those intervals.'):null,
+   limited?cap('The scan was incomplete. Totals cover only the intervals read.'):null,
+   hasOverlap?cap('Overlapping counter intervals were skipped.'):null,
+   any?null:cap('No exact byte intervals are available for this range.')].filter(Boolean));
+ }
+ async function load(){
+  const id=++request;
+  dailyRequest++;daily.hidden=true;
+  result=null;csv.disabled=true;
+  data.replaceChildren();
+  if(!cfg?.enabled)return;
+  // For short rolling ranges, anchor on the last completed observation.
+  // A wall-clock end halfway through a minute can exclude the only interval.
+  const age=Date.now()/1000-report?.ts;
+  const anchor=rollingSizes.includes(Number(selected))&&age>=0&&age<90&&!report.sample?.startup
+    ?new Date(report.ts*1000):new Date();
+  const bounds=usageRange(selected,billing,anchor);
+  if(bounds[1]<=bounds[0]){
+   busy=false;reload.disabled=false;
+   status.textContent='No completed counter intervals yet.';
+   return;
+  }
+  busy=true;reload.disabled=true;status.textContent='Reading traffic history…';
+  try{
+   const next=await read(bounds,null,()=>id===request);
+   if(id!==request)return;
+   selection=bounds;result=next;csv.disabled=false;
+   renderUsage();
+  }catch(err){
+   if(id===request)status.textContent='Traffic usage could not be loaded.';
+  }finally{
+   if(id===request){busy=false;reload.disabled=false;}
+  }
+ }
+ async function loadDaily(name,display){
+  const id=++dailyRequest, bounds=selection;
+  if(!bounds)return;
+  daily.hidden=false;
+  dayResult.replaceChildren(cap('Reading daily usage…'));
+  try{
+   const next=await read(bounds,name,()=>id===dailyRequest);
+   if(id!==dailyRequest)return;
+   const rows=next.days.map(([date,rx,tx])=>[date??'Across midnight',bytes(rx[0]),bytes(tx[0]),
+    rx[1].toLocaleString(),tx[1].toLocaleString()]);
+   const exportDays=button('','Daily usage CSV',()=>{
+    const header=['Interface','Date (UTC)','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
+     'Receive covered seconds','Send covered seconds','Incomplete scan','Overlapping intervals'];
+    usageDownload('netdiag-daily-usage.csv','text/csv;charset=utf-8',usageCsv([header,
+     ...next.days.map(([date,rx,tx])=>[name,date??'Across midnight',iso(next.start),iso(next.end),
+      rx[0],tx[0],rx[1],tx[1],next.limited,next.ports[0][1][2]||next.ports[0][2][2]])]));
+   });
+   dayResult.replaceChildren(...[title(display+' daily usage'),rows.length?
+    table(['Date (UTC)','Received','Sent','RX seconds','TX seconds'],rows,'usage-tables'):
+    cap('No exact byte intervals are available for this interface.'),
+    next.limited?cap('The scan was incomplete.'):null,rows.length?exportDays:null].filter(Boolean));
+  }catch(err){if(id===dailyRequest)dayResult.replaceChildren(cap('Daily usage could not be loaded.'));}
+ }
+ csv.disabled=chart.disabled=reportButton.disabled=true;
+ return {
+  node:panel,
+  update(next,selectedHistory,selectedMetric,v6){
+   report=next;history=selectedHistory;metric=selectedMetric;ipv6=v6;
+   chart.disabled=!history?.rows.length;
+   reportButton.disabled=!report;
+  },
+  reset(){
+   request++;dailyRequest++;selection=null;result=report=history=null;busy=false;
+   csv.disabled=chart.disabled=reportButton.disabled=true;
+   reload.disabled=false;
+   daily.hidden=true;
+   status.textContent='';
+   data.replaceChildren();dayResult.replaceChildren();
+   panel.open=false;
+  }
+ };
+}

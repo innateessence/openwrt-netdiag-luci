@@ -1,0 +1,41 @@
+#nd .usage-body,#nd .usage-data,#nd .usage-day-result {display:grid;grid-template-columns:minmax(0,1fr);gap:9px;min-width:0}
+#nd .usage-body {padding:0 16px 16px}
+#nd .usage-controls,#nd .usage-actions {gap:8px 12px}
+#nd .usage-actions {padding-top:9px;border-top:1px solid var(--line)}
+#nd .usage-controls button,#nd .usage-actions button,#nd .usage-daily button {padding:5px 9px}
+#nd .usage-billing-day {
+ width:56px;max-width:100%;padding:6px;border:1px solid var(--edge);border-radius:4px;
+ background:var(--paper);color:var(--ink)
+}
+#nd .usage-status {overflow-wrap:anywhere}
+#nd .usage-tables {overflow:auto}
+#nd .usage-tables td {font-variant-numeric:tabular-nums;white-space:nowrap}
+#nd .usage-tables .usage-port {padding:0;border:0;color:var(--blue);text-align:left}
+#nd .usage-day-result {margin:8px 0}
+#nd .usage-day-result>button {justify-self:start}
+@media (pointer:coarse) {
+ #nd .usage-tables .usage-port,#nd .usage-controls button,#nd .usage-actions button {min-height:36px}
+}
+#nd .usage-size {cursor:help}
+#nd .usage-tables .usage-port {
+ max-width:18ch;white-space:normal;overflow-wrap:anywhere;
+}
+@media (max-width:740px) {
+ #nd .usage-tables table,#nd .usage-tables tbody {display:block}
+ #nd .usage-tables thead {
+  position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;
+ }
+ #nd .usage-tables tbody tr {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 12px;
+  padding:9px 0;border-top:1px solid var(--line);
+ }
+ #nd .usage-tables tbody td {
+  display:block;white-space:normal;overflow-wrap:anywhere;text-align:left;padding:0;border:0;
+ }
+ #nd .usage-tables tbody td:first-child {
+  display:flex;align-items:center;gap:8px;grid-column:1/-1;font-weight:600;
+ }
+ #nd .usage-tables tbody td:not(:first-child)::before {
+  content:attr(data-label);display:block;color:var(--muted);font-size:12px;
+ }
+}

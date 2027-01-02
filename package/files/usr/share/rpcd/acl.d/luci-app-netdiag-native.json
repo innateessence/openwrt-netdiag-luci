@@ -42,6 +42,9 @@
         "/usr/sbin/netdiagctl series *": [
           "exec"
         ],
+        "/usr/sbin/netdiagctl usage *": [
+          "exec"
+        ],
         "/tmp/netdiag-app/live.json": [
           "read"
         ],

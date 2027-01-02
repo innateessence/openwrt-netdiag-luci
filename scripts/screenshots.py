@@ -214,6 +214,22 @@ def main():
                     page.locator('.nd-alert-rules > summary').click()
                 if tab == 'dashboard' and uplink and speedtest:
                     # Exercise the expanded states on phone, tablet and desktop.
+                    page.locator('.layout-customize').click()
+                    for width in (320, 390, 768, 1280):
+                        page.set_viewport_size({'width': width, 'height': 1000})
+                        page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest, editing=True))
+                        expect(page.locator('.layout-toolbar').first).to_be_visible()
+                    page.locator('.layout-customize').click()
+                    page.locator('.usage-panel summary').click()
+                    page.locator('.usage-port').first.click()
+                    expect(page.get_by_text('Daily usage CSV', exact=True)).to_be_visible()
+                    for text, filename in [('Usage CSV', 'netdiag-usage.csv'), ('Chart CSV', 'netdiag-chart.csv'),
+                                           ('Shareable diagnostics', 'netdiag-diagnostics.json'),
+                                           ('Daily usage CSV', 'netdiag-daily-usage.csv')]:
+                        with page.expect_download() as event:
+                            page.get_by_role('button', name=text, exact=True).click()
+                        download = event.value
+                        assert download.suggested_filename == filename and download.path().stat().st_size > 40
                     page.locator('.stats-open').click()
                     expect(page.locator('.stats-box .stats-table')).to_be_visible()
                     page.locator('.reliability summary').click()

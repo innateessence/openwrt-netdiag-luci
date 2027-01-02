@@ -2,7 +2,7 @@
 function reliabilityPanel(){
  const description=sp('caption'), content=div('reliability-detail');
  const head=el('summary','spread',sp('labelx','WAN reliability'),description);
- const node=el('details','panel section reliability',head,content);
+ const node=el('details','panel section reliability report-panel',head,content);
  node.hidden=true;
  let data=null,key='',lastRead=0,request=0;
  function reset(){request++; data=null; key=''; lastRead=0; node.hidden=true;content.replaceChildren();}

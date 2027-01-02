@@ -14,6 +14,7 @@ from . import native as router
 from . import alert_rules, alerts
 from .traffic import history
 from .live import series
+from .usage import usage
 
 SERVICE = "/etc/init.d/netdiag"
 EXPECTED_ERRORS = (ValueError, OSError, subprocess.SubprocessError, RecursionError)
@@ -281,6 +282,8 @@ def dispatch(args):
         print(json.dumps(series(*args[1:]), separators=(",", ":"), allow_nan=False))
     elif len(args) == 2 and args[0] == "history":
         print(json.dumps(history(args[1])))
+    elif len(args) in (3, 4) and args[0] == "usage":
+        print(json.dumps(usage(*args[1:]), separators=(",", ":"), allow_nan=False))
     elif len(args) == 2 and args[0] in ("apply", "repair"):
         if len(args[1].encode()) > 65536:
             raise ValueError("Profile too large.")
@@ -294,7 +297,8 @@ def dispatch(args):
         else:
             print("Configuration saved. Monitoring disabled.")
     else:
-        raise ValueError("Usage: netdiagctl init | restart | suggest | alerts | test-alert | history PORT | series METRIC FAMILY STEP SINCE | apply JSON | repair JSON")
+        raise ValueError("Usage: netdiagctl init | restart | suggest | alerts | test-alert | history PORT | "
+                         "series METRIC FAMILY STEP SINCE | usage START END [PORT] | apply JSON | repair JSON")
 
 
 def main(args):

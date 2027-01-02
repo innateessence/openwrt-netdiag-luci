@@ -131,7 +131,7 @@ def check_payload(package, apk, archive_files):
             expect(attrs.st_uid == attrs.st_gid == 0, f'wrong extracted owner for {name}')
         styles = ROOT / 'netdiag/resources/luci'
         palette = (styles / 'theme.css').read_bytes()
-        parts = ('theme', 'dashboard', 'chart-interaction', 'statistics', 'ports', 'insights')
+        parts = ('theme', 'dashboard', 'chart-interaction', 'statistics', 'ports', 'insights', 'dashboard-layout', 'usage')
         bundled = b'\n'.join((styles / f'{part}.css').read_bytes() for part in parts)
         expect((root / view_base / 'netdiag-app.css').read_bytes() == bundled,
                'wrong dashboard theme or stylesheet')
@@ -140,6 +140,7 @@ def check_payload(package, apk, archive_files):
             if name == f'{view_base}/netdiag-settings.css':
                 content = palette + content
             if name == f'{view_base}/netdiag-settings.js':
+                content = content.replace(b'// INSERT TIME DISPLAY', (styles / 'time-display.js').read_bytes())
                 digest = hashlib.sha256(palette + source.with_suffix('.css').read_bytes()).hexdigest()[:16]
                 content = content.replace(b'@ND_CSS_REVISION@', digest.encode())
             expect((root / name).read_bytes() == content, f'wrong content for {name}')

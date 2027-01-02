@@ -1,5 +1,5 @@
 // Run against the installed view paths at each screenshot width.
-async ({tab, uplink, speedtest}) => {
+async ({tab, uplink, speedtest, editing}) => {
   await document.fonts.ready;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const check = (valid, message) => {
@@ -16,6 +16,13 @@ async ({tab, uplink, speedtest}) => {
         'The packaged stylesheet must load under its own content revision');
   check(document.documentElement.scrollWidth <= innerWidth, 'Page overflows horizontally');
 
+  if (editing) {
+    for (const bar of document.querySelectorAll('.layout-toolbar')) {
+      check(bar.scrollWidth <= bar.clientWidth + 1, 'Layout controls overflow');
+      check(bar.getBoundingClientRect().width > 0, 'Invisible layout controls');
+    }
+    return;
+  }
   if (tab === 'settings') {
     const cards = [...one('#nd-settings .nd-columns').children].map(box);
     check(cards.length === 2 && cards.every(card => card.width > 0), 'General and Display cards must be visible');
@@ -42,6 +49,12 @@ async ({tab, uplink, speedtest}) => {
 
   check(![...document.querySelectorAll('#nd [hidden]')].some(el => el.getClientRects().length),
         'A hidden dashboard section is visible');
+  if (document.querySelector('.usage-panel[open]')) {
+    const usage = one('.usage-body');
+    check(!/null|undefined/.test(usage.innerText), 'Unexpected placeholder in usage report');
+    for (const table of usage.querySelectorAll('.usage-tables'))
+      check(table.scrollWidth <= table.clientWidth + 1, 'Usage report requires horizontal scrolling');
+  }
   const toggle = one('.headrow button.live-toggle');
   const dot = box(one('.headrow .live-toggle .dot'));
   const control = box(toggle);

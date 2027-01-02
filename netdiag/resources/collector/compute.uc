@@ -92,6 +92,19 @@ if (!validState(prev)) {
 }
 let boot = text('/proc/sys/kernel/random/boot_id');
 let fresh = boot && prev.boot == boot && now - prev.ts >= 30 && now - prev.ts <= 150;
+let startup = native && !!fs.access(tmp+'startup');
+let uptime = native ? num(split(text('/proc/uptime'),' ')[0]) : null;
+let previousTraffic = prev.traffic_baseline, oldUptime = previousTraffic?.uptime;
+let elapsed = numeric(uptime) && numeric(oldUptime) ? uptime-oldUptime : null;
+let trafficSpan = counter(previousTraffic?.ts) ? now-previousTraffic.ts : null;
+let trafficContinuous = boot && previousTraffic?.boot==boot && trafficSpan!=null &&
+                        trafficSpan>=0 && trafficSpan<=150 && elapsed!=null && elapsed>=0 &&
+                        elapsed>=trafficSpan-3 && elapsed<=trafficSpan+3;
+let trafficFresh = !startup && trafficContinuous && trafficSpan>=30 && elapsed>0;
+// Startup previews never enter history. Keep the earlier counter endpoint
+// for the next scheduled sample as long as the preview confirms continuity.
+let carryTraffic = startup && trafficContinuous;
+let trafficPorts={}, trafficDeltas={};
 let events = prev.events ?? [], seq = prev.seq ?? 0, active = prev.active ?? {};
 let streaks = {}, timing = {}, signatures = {}, changes = [], alerts = [];
 let alertContext=native && ARGV[4] ? readObject(ARGV[4],fs.lstat(ARGV[4])) : null;
@@ -360,16 +373,50 @@ for (let transition in sort(briefEvents,(a,b)=>a.at-b.at)) {
 }
 let ports={}, totals={};
 let errors=['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped','rx_missed_errors'];
+function byteDelta(before, after) {
+    // Linux exposes unsigned counters. Keep decimal arithmetic even above
+    // the signed ucode integer and JSON's interoperable integer ranges.
+    if (type(before)!='string' || !match(before,/^[0-9]{1,20}$/) ||
+        type(after)!='string' || !match(after,/^[0-9]{1,20}$/)) return null;
+    if (length(after)<length(before)) return false;
+    let delta='', borrow=0, j=length(before)-1;
+    for (let i=length(after)-1; i>=0; i--, j--) {
+        let digit=int(substr(after,i,1))-borrow-(j>=0 ? int(substr(before,j,1)) : 0);
+        borrow=digit<0 ? 1 : 0;
+        delta=(digit+10*borrow)+delta;
+    }
+    return borrow ? false : replace(delta,/^0+/,'') || '0';
+}
 for (let label in @ND_PORTS@) {
     let base='/sys/class/net/'+label+'/', up=value(base+'carrier');
     let speed=up==1 ? value(base+'speed') : null;
     let link={up:up==1, mbps:speed>0 ? speed : null, duplex:up==1 ? text(base+'duplex') : null, delta:{}};
-    let old=prev.ports?.[label], total={};
+    let old=prev.ports?.[label], total={}, bytes={};
     for (let k in [...errors,'carrier_changes','rx_bytes','tx_bytes']) {
-        let v=value(base+(k=='carrier_changes' ? k : 'statistics/'+k));
+        let rawCounter=text(base+(k=='carrier_changes' ? k : 'statistics/'+k));
+        let v=num(rawCounter);
         let before=prev.totals?.[label]?.[k];
+        if (native && (k=='rx_bytes' || k=='tx_bytes')) bytes[k]=rawCounter;
         total[k]=v;
         link.delta[k]=fresh && v!=null && before!=null && v>=before ? v-before : null;
+    }
+    if (native) {
+        let index=value(base+'ifindex'), prior=previousTraffic?.ports?.[label];
+        let last=prior?.[4] ?? prior;
+        if (!carryTraffic) trafficPorts[label]=[index,bytes.rx_bytes,bytes.tx_bytes,total.carrier_changes];
+        if ((carryTraffic || trafficFresh) && index>0 && prior?.[0]==index &&
+            !(total.carrier_changes!=null && last[3]!=null && total.carrier_changes<last[3])) {
+            let rx=byteDelta(prior[1],bytes.rx_bytes), tx=byteDelta(prior[2],bytes.tx_bytes);
+            // Also reject a reset observed after the preview even when the
+            // counter has already grown past the original scheduled value.
+            if (rx!==false && tx!==false && (!prior[4] ||
+                (byteDelta(last[1],bytes.rx_bytes)!==false && byteDelta(last[2],bytes.tx_bytes)!==false))) {
+                if (carryTraffic) {
+                    let observed=[index,bytes.rx_bytes || last[1],bytes.tx_bytes || last[2],total.carrier_changes ?? last[3]];
+                    trafficPorts[label]=[prior[0],prior[1],prior[2],prior[3],observed];
+                } else if (rx!=null || tx!=null) trafficDeltas[label]=[rx,tx];
+            }
+        }
     }
     for (let side in ['rx','tx']) {
         let bytes=link.delta[side+'_bytes'];
@@ -597,7 +644,8 @@ if (native) {
     sample.lan_bridge='@ND_BRIDGE@';
     sample.ap_id=@ND_AP_ENABLED@ ? '@ND_AP_IP@' : null;
     sample.ap6_id=@ND_AP_IPV6_ENABLED@ ? '@ND_AP_IPV6@' : null;
-    sample.startup=!!fs.access(tmp+'startup');
+    sample.startup=startup;
+    sample.traffic_usage={v:1,from:trafficFresh ? previousTraffic.ts : null,ports:trafficDeltas};
     for (let key, count in rttSamples) probes[key].rtt_samples=count;
 }
 if (speedNew) sample.speedtest=speed;
@@ -708,6 +756,8 @@ if (native) {
     state.timing=timing;
     state.signatures=signatures;
     state.brief=briefState;
+    state.traffic_baseline=carryTraffic ? {...previousTraffic,ports:trafficPorts} :
+                            {ts:now,boot,uptime,ports:trafficPorts};
 }
 // A restart after committing the state must not strand a notification.
 if (native && length(alerts))

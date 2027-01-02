@@ -36,6 +36,9 @@ def dashboard_source(*, native=False):
     script = script.replace("// INSERT CHART INTERACTION", read_resource("luci/chart-interaction.js"))
     script = script.replace("// INSERT STATISTICS", read_resource("luci/statistics.js"))
     script = script.replace("// INSERT RELIABILITY", read_resource("luci/insights.js"))
+    script = script.replace("// INSERT DASHBOARD LAYOUT", read_resource("luci/dashboard-layout.js"))
+    script = script.replace("// INSERT TIME DISPLAY", read_resource("luci/time-display.js"))
+    script = script.replace("// INSERT USAGE", read_resource("luci/usage.js"))
     return view_source(script, dashboard_styles(), **paths)
 
 
@@ -52,13 +55,15 @@ def settings_styles(directory):
 
 def settings_source(directory):
     return view_source(
-        (directory / "netdiag-settings.js").read_text(encoding="utf-8"),
+        (directory / "netdiag-settings.js").read_text(encoding="utf-8").replace(
+            "// INSERT TIME DISPLAY", read_resource("luci/time-display.js")
+        ),
         settings_styles(directory),
     )
 
 
 def dashboard_styles():
-    parts = ("theme", "dashboard", "chart-interaction", "statistics", "ports", "insights")
+    parts = ("theme", "dashboard", "chart-interaction", "statistics", "ports", "insights", "dashboard-layout", "usage")
     return "\n".join(read_resource(f"luci/{part}.css") for part in parts)
 
 
