@@ -233,10 +233,11 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   assert.equal(root.walk().find(node => node.tagName === 'a'), undefined);
   const selector = select(root, 'Traffic unit');
   const rates = {'Kb/s': '80,000', 'KB/s': '10,000', 'Mb/s': '80', 'MB/s': '10', 'Gb/s': '0.08', 'GB/s': '0.01'};
-  assert.deepEqual(selector.children.map(node => node.value), ['Auto', ...Object.keys(rates)]);
+  assert.deepEqual(selector.children.map(node => node.value), ['auto-bits','auto-bytes', ...Object.keys(rates), 'KiB/s','MiB/s','GiB/s']);
   action(root, 'Traffic').listeners.click();
   for (const [unit, expected] of Object.entries(rates)) {
     change(selector, unit);
+    change(select(root, 'Link unit'), unit);
     assert.equal(rateColumn(root), expected);
     assert.equal(rateColumn(root, 2), expected + ' ' + unit);
     assert.equal(firstPort(root).children[3].textContent, expected + ' ' + unit);
@@ -246,7 +247,7 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
     assert.equal(metrics[4].textContent, expected + unit);
     assert.equal(metrics[6].textContent, expected + unit);
     const plot = root.walk().find(node => node.className === 'plot');
-    assert.equal(plot.children[0].attributes['aria-label'], 'Traffic bucket means in ' + unit);
+    assert.equal(plot.children[0].attributes['aria-label'], 'Traffic in ' + unit);
     plot.onkeydown({key: 'End', preventDefault() {}});
     assert.ok(plot.visibleText.includes(expected + ' ' + unit));
   }
@@ -262,7 +263,7 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   action(root, 'Latency').listeners.click();
   action(root, 'IPv6').listeners.click();
   const plot = root.walk().find(node => node.className === 'plot');
-  assert.equal(plot.children[0].attributes['aria-label'], 'Latency IPv6 bucket means in ms');
+  assert.equal(plot.children[0].attributes['aria-label'], 'Latency IPv6 in ms');
   plot.onkeydown({key: 'End', preventDefault() {}});
   assert.match(plot.visibleText, /3.5 ms/);
 });
@@ -271,7 +272,13 @@ test('Live toggle pauses and resumes the dashboard, independently of port refres
   const saved = new Map([['netdiag.refreshSeconds','0']]);
   const storage = {setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k)};
   const files = {[paths.config]: profile, [paths.status]: report(), [paths.service]: running};
-  const view = createView('dashboard-native', files, {storage});
+  const preferences='/etc/netdiag/display.json';
+  const view = createView('dashboard-native', files, {storage,write:true,exec(args){
+    assert.equal(args[0],'preferences');
+    const next=JSON.parse(args[1]);
+    files[preferences]={...files[preferences],...next.changes};
+    return {code:0,stdout:JSON.stringify(files[preferences])};
+  }});
   const root = await view.render();
   assert.deepEqual([...view.timers.values()].sort(), [2,5]);
   const toggle = namedButton(root,'Live dashboard updates');
@@ -282,11 +289,13 @@ test('Live toggle pauses and resumes the dashboard, independently of port refres
   await toggle.listeners.click();
   assert.equal(toggle.textContent,'Paused');
   change(ports, '3');
+  await new Promise(setImmediate);
   assert.deepEqual([...view.timers.values()], [3]);
   const before = view.calls.length;
   await view.tick();
   assert.deepEqual(view.calls.slice(before), [['read', paths.traffic]]);
   change(ports, '0');
+  await new Promise(setImmediate);
   const calls = view.calls.length;
   await view.tick();
   assert.equal(view.calls.length, calls);
@@ -294,6 +303,7 @@ test('Live toggle pauses and resumes the dashboard, independently of port refres
   assert.ok(view.calls.length > calls);
   assert.deepEqual([...view.timers.values()], [5]);
   change(select(root, 'Traffic unit'), 'GB/s');
+  await new Promise(setImmediate);
   const next = createView('dashboard-native', files, {storage});
   const again = await next.render();
   assert.equal(select(again, 'Traffic unit').value, 'GB/s');
@@ -315,7 +325,7 @@ test('short live intervals use successive byte counters safely while the probe r
   assert.equal(firstPort(root), firstRow);
   assert.equal(rateColumn(root), '8');
   assert.equal(rateColumn(root, 4), '1');
-  assert.match(root.visibleText, /Rates over the last 5 s/);
+  assert.doesNotMatch(root.visibleText, /Rates over the last 5 s/);
   await view.tick();
   assert.equal(rateColumn(root), '8');
   files[paths.traffic] = counters(timestamp, 0, 627000);
@@ -453,7 +463,7 @@ test('automatic scales, directions and diagnostic counters survive unit and live
   const view = createView('dashboard-native', files, combinedTraffic);
   const root = await view.render();
   const ports = () => root.walk().find(node=>node.tagName==='tbody').children.map(tr=>tr.children.map(td=>td.textContent));
-  assert.equal(select(root,'Traffic unit').value,'Auto');
+  assert.equal(select(root,'Traffic unit').value,'auto-bits');
   assert.deepEqual(ports()[0].slice(3), ['8 Gb/s','500 Kb/s','3','6','4 / 7','5 / 8','9']);
   assert.deepEqual(ports()[1].slice(3,5), ['80 Mb/s','80 b/s']);
   files[paths.traffic].ts += 5;
@@ -491,7 +501,7 @@ test('family switch selects all protocol charts while leaving shared metrics alo
   inspect('DNS','8 ms');
   assert.match(root.visibleText,/All three DNS targets failed in 2 of 3 checks/);
   inspect('Traffic','1.125 Gb/s');
-  assert.equal(plot.children[0].attributes['aria-label'],'Traffic bucket means in Gb/s');
+  assert.equal(plot.children[0].attributes['aria-label'],'Traffic in Gb/s');
   inspect('Temperature','52 °C');
   action(root,'IPv4').listeners.click();
   inspect('DNS','4 ms');
@@ -514,7 +524,7 @@ test('rolling loss and DNS use real response counts and keep the latest pings se
   assert.match(root.visibleText,/90 of 90 lookups/);
   assert.match(root.visibleText,/9 of 10 replies · 10% loss/);
   assert.match(root.visibleText,/0.17\s*%/);
-  await change(select(root,'Rolling window'),'1');
+  await change(select(root,'Health summary window'),'1');
   assert.match(root.visibleText,/119 of 120 WAN replies/);
   assert.match(root.visibleText,/18 of 18 lookups/);
   action(root,'IPv6').listeners.click();
@@ -538,7 +548,7 @@ test('partial live counter pairs preserve prior rates on other ports and keep re
   files[paths.traffic] = traffic(timestamp, counter + 625000n, counter + 5000000n);
   await view.tick();
   assert.deepEqual(rates(), [['80 Mb/s', '8 Mb/s'], ['8 Mb/s', '1 Mb/s']]);
-  assert.match(root.visibleText, /Some rates use the previous sample/);
+  assert.match(root.visibleText, /Using the previous sample/);
   files[paths.traffic] = traffic(timestamp + 5, 5n, counter + 10000000n);
   await view.tick();
   assert.deepEqual(rates(), [['80 Mb/s', '8 Mb/s'], ['8 Mb/s', '—']]);
@@ -699,6 +709,14 @@ test('IPv6 AP can be reached without WAN IPv6 and has separate historical metric
   }
 });
 
+function incidentSeries([op,metric,port,scope,seconds]){
+  if(op!=='port-series')return {code:1};
+  const values={Traffic:[20,80],Faults:[5,6,7],Drops:[3,4]}[metric];
+  const step=metric==='Traffic'?1:30;
+  return {code:0,stdout:JSON.stringify({metric,port,scope,step,profile,start:timestamp-Number(seconds)+1,
+    at:timestamp,lanes:[{name:port,rows:[[timestamp,step,...values]]}]})};
+}
+
 test('quarter-hour slicing, shared cursors, port directions and incident navigation', async () => {
   const start=timestamp-59*60;
   const rows=Array.from({length:60},(_,i)=>{
@@ -713,7 +731,7 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
     [paths.traffic]:{at:timestamp,ts:timestamp,generation:'demo',profile,seconds:1,
       ports:{eth1:{rates:[20,80,10,20]}}},
     '/tmp/netdiag-app/charts/hour.json':chart};
-  const root=await createView('dashboard-native',files, combinedTraffic).render();
+  const root=await createView('dashboard-native',files, {...combinedTraffic,exec:incidentSeries}).render();
   action(root, 'Latency').listeners.click();
   const find=cls=>root.walk().find(n=>n.className===cls);
   const ranges=select(root,'Chart range');
@@ -727,12 +745,12 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
   inspect(find('plot comparison'),'ArrowRight');
   assert.match(find('plot').visibleText,/46 ms/);
   await namedButton(root,'View history for eth1').listeners.click();
-  const portPlot=find('plot port-plot');
+  const portPlot=find('plot');
   inspect(portPlot,'End');
   assert.match(portPlot.visibleText,/Download\s+80 Mb\/s\s+Upload\s+20 Mb\/s/);
-  action(root,'Faults').listeners.click();
+  await action(root,'Faults').listeners.click();
   inspect(portPlot,'End');
-  assert.match(portPlot.visibleText,/CRC Errors\s+5 count/);
+  assert.match(portPlot.visibleText,/CRC Errors\s+5/);
   assert.equal(root.walk().filter(n=>n.className==='event').length,1);
   await find('event-time').listeners.click();
   assert.match(root.visibleText,/Recovered\s+Packet loss · 3 min/);
@@ -741,9 +759,9 @@ test('quarter-hour slicing, shared cursors, port directions and incident navigat
   assert.match(find('plot').visibleText,/0 %/);
   const portEvent={key:'eth1_drops',since:timestamp,ts:timestamp,action:'open',message:'eth1 dropping packets'};
   const updated={...reading,events:[portEvent],active:{eth1_drops:portEvent}};
-  const withLink=await createView('dashboard-native',{...files,[paths.status]:updated}).render();
+  const withLink=await createView('dashboard-native',{...files,[paths.status]:updated},{exec:incidentSeries}).render();
   await withLink.walk().find(n=>n.className==='event-time').listeners.click();
-  assert.match(withLink.walk().find(n=>n.className==='plot port-plot').visibleText,/RX\s+3 count\s+TX\s+4 count/);
+  assert.match(withLink.walk().find(n=>n.className==='plot').visibleText,/RX\s+3\s+TX\s+4/);
 });
 
 function measuredRow(ts, n=1) {
@@ -825,7 +843,8 @@ test('coverage uses measured minutes per family and metric, warnings name the af
     [paths.service]:{...running,profile:config}});
   const root=await view.render();
   const gaps=()=>root.walk().filter(n=>n.className==='coverage-gap').map(n=>n.textContent);
-  assert.equal(dashboardLabel(root),'Partial coverage');
+  assert.equal(dashboardLabel(root),'Operational');
+  assert.match(root.visibleText,/Partial coverage/);
   assert.deepEqual(gaps(),[2,3,1,4].map(n=>n+' of 5 min complete'));
   action(root,'IPv6').listeners.click();
   assert.deepEqual(gaps(),[]);
@@ -850,12 +869,12 @@ test('incidents only link to relevant history and CRC events open the port fault
   const chart={version:3,profile,step:60,slots:60,start:timestamp-3540,at:timestamp,
     rows:[measuredRow(timestamp)],ports:{eth1:[[timestamp,20,80,1,2,3,4,3,0,0,1000]]}};
   const root=await createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,
-    [paths.status]:status,'/tmp/netdiag-app/charts/hour.json':chart}).render();
+    [paths.status]:status,'/tmp/netdiag-app/charts/hour.json':chart},{exec:incidentSeries}).render();
   const jumps=root.walk().filter(n=>n.className==='event-time');
-  assert.equal(jumps.length,1);
+  assert.equal(jumps.length,2);
   await jumps[0].listeners.click();
   assert.equal(action(root,'Faults').attributes['aria-pressed'],'true');
-  assert.match(root.walk().find(n=>n.className==='plot port-plot').visibleText,/CRC Errors\s+3 count/);
+  assert.match(root.walk().find(n=>n.className==='plot').visibleText,/CRC Errors\s+5/);
 });
 
 test('an incident newer than the chart is inspected once its sample arrives',async t=>{
@@ -946,7 +965,7 @@ test('all chart ranges slice the correct source and a single point has finite co
   for(const [index,option] of ranges.children.entries()){
     const label=option.textContent,count=counts[index];
     await change(ranges,option.value);
-    assert.equal(select(root,'Rolling window').value,'5');
+    assert.equal(select(root,'Health summary window').value,'5');
     const plot=root.walk().find(n=>n.className==='plot');
     plot.onkeydown({key:'End',preventDefault(){}});
     assert.doesNotMatch(JSON.stringify(plot.walk().map(n=>n.attributes)),/NaN|Infinity/);
@@ -969,12 +988,12 @@ test('saved long windows use measured coverage, separate retention and DNS denom
   const files={[paths.config]:config,[paths.status]:{...report(),profile:config},
     [paths.service]:{...running,profile:config},[path]:{at,profile:config,windows}};
   const view=createView('dashboard-native',files), root=await view.render();
-  const group=root.walk().find(n=>n.attributes['aria-label']==='Rolling window');
+  const group=root.walk().find(n=>n.attributes['aria-label']==='Health summary window');
   assert.deepEqual(group.children.map(n=>n.textContent),['1m','5m','10m','15m','30m','1h','6h','12h','24h','3d','7d','30d']);
   for(const n of ['6h','12h','24h','3d','7d','30d']){
     await change(group,group.children.find(b=>b.textContent===n).value);
     assert.equal(select(root,'Chart range').value,'1440');
-    assert.ok(root.visibleText.includes('100 min collected · '+n));
+    assert.ok(root.visibleText.includes('100 of '+Number(group.value).toLocaleString('en-US')+' min collected'));
     assert.match(root.visibleText,/1,998 of 2,000 WAN replies/);
     assert.match(root.visibleText,/1,100 of 1,200 lookups/);
     assert.match(root.visibleText,/80 of 100 min complete/);
@@ -985,6 +1004,7 @@ test('saved long windows use measured coverage, separate retention and DNS denom
   await namedButton(root,'Live dashboard updates').listeners.click();
   assert.match(root.visibleText,/DNS success\s+>99\.999\s+%/);
   assert.match(root.visibleText,/199,999 of 200,000 lookups/);
+  await change(select(root,'Local DNS window'),'43200');
   assert.match(root.visibleText,/>99\.999%/);
   files[path].profile={...profile,wan_interface:'eth9'};
   await namedButton(root,'Live dashboard updates').listeners.click();
@@ -1004,12 +1024,12 @@ test('traffic uses download green and upload blue across legends, lines, tooltip
   });
   const root = await view.render();
   const tabs = root.walk().find(node => node.className === 'tabsx');
-  assert.deepEqual(tabs.children.map(node => node.textContent),
-    ['Traffic', 'Latency', 'Jitter', 'Loss', 'DNS', 'Temperature', 'Utilization']);
+  assert.deepEqual(tabs.children.filter(node=>!node.hidden).map(node => node.textContent),
+    ['Traffic','Errors','Drops','Faults','Link']);
   assert.equal(action(root, 'Traffic').attributes['aria-pressed'], 'true');
   assert.equal(select(root, 'Chart range').value, '1440');
   assert.match(root.walk().find(node => node.className === 'plot').children[0].attributes['aria-label'],
-    /^Traffic bucket means/);
+    /^Traffic in/);
   action(root, 'Latency').listeners.click();
   const find = cls => root.walk().find(n => n.className === cls);
   const palette = ['var(--green)', 'var(--blue)'];
@@ -1028,4 +1048,49 @@ test('traffic uses download green and upload blue across legends, lines, tooltip
   assert.deepEqual(dots(plot), palette);
   action(root, 'WAN download').listeners.click();
   assert.deepEqual(strokes(plot), ['var(--blue)']);
+});
+
+test('independent windows survive reload and a long DNS query leaves short probe totals alone',async()=>{
+  const files={[paths.config]:profile,[paths.service]:running,[paths.status]:report()};
+  function window(minutes){
+    const count=minutes*60;
+    return {minutes,probes:{cf:{...probe(),sent:count,received:count},google:{...probe(),sent:count,received:count}},
+      dns:{google:{sent:minutes*6,received:minutes*6}}};
+  }
+  files[paths.status].windows={5:window(5),10:window(10),15:window(15)};
+  files['/tmp/netdiag-app/charts/windows.json']={profile,at:timestamp,windows:{720:window(720)}};
+  const path='/etc/netdiag/display.json';
+  const options={write:true,exec:([cmd,body])=>{
+    assert.equal(cmd,'preferences');
+    files[path]={...files[path],...JSON.parse(body).changes};
+    return {code:0,stdout:JSON.stringify(files[path])};
+  }};
+  const root=await createView('dashboard-native',files,options).render();
+  assert.equal(select(root,'Rolling window'),undefined);
+  for(const [label,n] of [['Reachability window','10'],['Local DNS window','720'],
+      ['Health summary window','15'],['Chart range','30']])await change(select(root,label),n);
+  await new Promise(setImmediate);
+  const again=await createView('dashboard-native',files,options).render();
+  for(const page of [root,again]){
+    assert.equal(select(page,'Chart range').value,'30');
+    assert.match(page.visibleText,/1,800 of 1,800 WAN replies/);
+    assert.match(page.visibleText,/600 \/ 600/);
+    assert.match(page.visibleText,/4,320 \/ 4,320/);
+    assert.match(page.visibleText,/90 of 90 lookups/);
+  }
+});
+
+test('a 120 million byte/s transfer stays identical across decimal, binary, and bit displays',async()=>{
+  const s=report();
+  Object.assign(s.sample.ports.eth0,{rx_mbps:960,mbps:1000});
+  const root=await createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,[paths.status]:s}).render();
+  const unit=select(root,'Traffic unit');
+  for(const [value,text] of [['MB/s','120'],['MiB/s','114.44'],['Mb/s','960']]){
+    change(unit,value);
+    assert.equal(rateColumn(root),text);
+    assert.equal(rateColumn(root,2),'1 Gb/s');
+  }
+  change(select(root,'Link unit'),'MiB/s');
+  assert.equal(rateColumn(root,2),'119.21 MiB/s');
+  assert.equal(rateColumn(root),'960');
 });

@@ -12,6 +12,9 @@
         "/etc/netdiag/config.json": [
           "read"
         ],
+        "/etc/netdiag/display.json": [
+          "read"
+        ],
         "/tmp/netdiag-app/status.json": [
           "read"
         ],
@@ -40,6 +43,9 @@
           "exec"
         ],
         "/usr/sbin/netdiagctl series *": [
+          "exec"
+        ],
+        "/usr/sbin/netdiagctl port-series *": [
           "exec"
         ],
         "/usr/sbin/netdiagctl usage *": [
@@ -71,6 +77,9 @@
           "exec"
         ],
         "/usr/sbin/netdiagctl apply *": [
+          "exec"
+        ],
+        "/usr/sbin/netdiagctl preferences *": [
           "exec"
         ],
         "/usr/sbin/netdiagctl repair *": [

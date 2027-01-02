@@ -22,7 +22,8 @@ function usageRange(choice,billing,now=new Date()){
 
 function usageCsv(rows){
  return rows.map(row=>row.map(item=>{
-  const cell=String(item??'');
+  const text=String(item??'');
+  const cell=typeof item==='string'&&/^(?:[\t\r\n]|[\u0000-\u0020]*[=+\-@])/.test(text)?"'"+text:text;
   return '"'+cell.replace(/"/g,'""')+'"';
  }).join(',')).join('\r\n')+'\r\n';
 }
@@ -37,21 +38,48 @@ function usageDownload(filename,type,text){
 
 const usageScopeLabel=scope=>scope==='Both'?'Both (WAN + LAN)':scope;
 
+function* chartLinkIntervals(h){
+ const end=Math.min(h.at+1,h.start+h.step*h.slots);
+ for(const [series,lane] of (h.portLinkData||[]).entries()){
+  for(const [from,until,value] of lane){
+   const first=Math.max(from,h.start),last=Math.min(until,end);
+   if(first<last)yield [series,first,last-first,value];
+  }
+ }
+}
+
 function shareableChart(h,measure,v6,limit,scope='Both'){
  if(!h||!Object.hasOwn(charts,measure))return null;
  const [unit,start,...names]=chartSpec(measure,v6);
  // Explicitly project only the selected metric's numeric observations.
- const selected=h.rows.slice(-limit);
  const number=value=>Number.isFinite(value)?value:null;
  const targets=['Public target 1','Public target 2','Access point'];
- const labels={Traffic:names,Latency:targets,Jitter:targets,Loss:targets,
+ const labels={Traffic:names,Errors:names,Drops:names,Faults:names,
+  Link:names.map((_,i)=>'Interface '+(i+1)),Latency:targets,Jitter:targets,Loss:targets,
   DNS:['DNS target 1','DNS target 2','DNS target 3'],Temperature:['CPU','NVMe'],
   Utilization:['CPU','Connection tracking']}[measure];
+ const columns=names.map((_,i)=>chartColumn(measure,start,v6,i));
+ const values=r=>columns.map((column,i)=>number(chartValue(r,measure,v6,i,column)));
+ let readings,available;
+ if(measure==='Link'){
+  const intervals=new Map();
+  for(const [series,from,span,value] of chartLinkIntervals(h)){
+   const key=from+'/'+span;
+   if(!intervals.has(key))intervals.set(key,[from,span,...names.map(()=>null)]);
+   intervals.get(key)[2+series]=number(value);
+  }
+  available=intervals.size;
+  readings=[...intervals.values()].sort((a,b)=>a[0]-b[0]||a[1]-b[1]).slice(-limit);
+ }else{
+  const rows=['Errors','Drops','Faults'].includes(measure)?
+   h.rows.filter(row=>values(row).some(Number.isFinite)):h.rows;
+  available=rows.length;
+  readings=rows.slice(-limit).map(row=>[number(row[0]),number(row.metricResolutions?.[measure]||row.resolution||h.step),...values(row)]);
+ }
  return {metric:measure,unit,...(measure==='Traffic'?{scope}:{}),family:ipv6Charts[measure]?(v6?6:4):null,
-  start:number(h.start),step:number(h.step),slots:number(h.slots),available_points:h.rows.length,
-  series:labels.slice(0,names.length),
-  readings:selected.map(r=>[number(r[0]),number(r.metricResolutions?.[measure]||r.resolution||h.step),
-   ...names.map((_,i)=>number(chartValue(r,measure,v6,i,chartColumn(measure,start,v6,i))))])};
+  start:number(h.start),step:number(h.step),slots:number(h.slots),available_points:available,
+  ...(measure==='Link'?{link_states:{'-1':'Up, speed unavailable',0:'Down'}}:{}),
+  series:labels.slice(0,names.length),readings};
 }
 
 function shareableDiagnostics(report,history,metric,v6,profile,usage,scope='Both'){
@@ -112,9 +140,9 @@ function shareableDiagnostics(report,history,metric,v6,profile,usage,scope='Both
   chart:shareableChart(history,metric,v6,120,scope),incidents:{active,journal},usage:usageSummary};
 }
 
-function usagePanel(){
- let selected=preference('usageRange',[...usageCalendar.map(([value])=>value),...rollingSizes.map(String)],'today');
- let billing=Number(preference('usageBillingDay',Array.from({length:31},(_,i)=>String(i+1)),'1'));
+function usagePanel(prefs){
+ let selected=prefs?.get('usageRange')??preference('usageRange',[...usageCalendar.map(([value])=>value),...rollingSizes.map(String)],'today');
+ let billing=prefs?.get('usageBillingDay')??Number(preference('usageBillingDay',Array.from({length:31},(_,i)=>String(i+1)),'1'));
  let report=null,history=null,metric=null,ipv6=false,result=null;
  let request=0,dailyRequest=0,selection=null,dailyPort=null,busy=false;
  const summary=el('summary','spread usage-heading',sp('labelx','Traffic usage and exports'));
@@ -125,7 +153,7 @@ function usagePanel(){
  const range=selectControl('Usage range',[...usageCalendar,...rollingSizes.map(value=>[String(value),rangeLabel(value)])],
   selected,value=>{
    selected=value;
-   remember('usageRange',value);
+   prefs?.save('usageRange',value);
    billingControl.hidden=value!=='billing';
    return load();
   });
@@ -136,7 +164,7 @@ function usagePanel(){
   const value=Number(day.value);
   if(!Number.isInteger(value)||value<1||value>31){day.value=billing;return;}
   billing=value;
-  remember('usageBillingDay',String(billing));
+  prefs?.save('usageBillingDay',billing);
   return load();
  });
  const billingControl=el('label','rowx',sp('caption','Cycle start day'),day);
@@ -153,9 +181,13 @@ function usagePanel(){
  const chart=button('','Chart CSV',()=>{
   const data=shareableChart(history,metric,ipv6,Infinity,trafficScope);
   if(!data)return;
-  const rows=[['Time (UTC)',...(data.scope?['Traffic scope']:[]),'Resolution seconds',
+  const filtered=chartGroups.Ports.includes(metric);
+  const port=selectedInterface==='@all'?'All interfaces':selectedInterface;
+  if(metric==='Link')data.series=chartSpec(metric,false).slice(2);
+  const interval=metric==='Link'?'Observed interval seconds':'Resolution seconds';
+  const rows=[['Time (UTC)',...(filtered?['Interface']:[]),...(data.scope?['Traffic scope']:[]),interval,
    ...data.series.map(name=>data.metric+' '+name+' ('+data.unit+')')],
-   ...data.readings.map(([at,...values])=>[iso(at),...(data.scope?[data.scope]:[]),...values])];
+   ...data.readings.map(([at,...values])=>[iso(at),...(filtered?[port]:[]),...(data.scope?[data.scope]:[]),...values])];
   usageDownload('netdiag-chart.csv','text/csv;charset=utf-8',usageCsv(rows));
  });
  const reportButton=button('','Shareable diagnostics',()=>{
@@ -324,7 +356,9 @@ function usagePanel(){
   node:panel,
   update(next,selectedHistory,selectedMetric,v6){
    report=next;history=selectedHistory;metric=selectedMetric;ipv6=v6;
-   chart.disabled=!history?.rows.length;
+   const available=history&&(metric==='Link'?!chartLinkIntervals(history).next().done:
+    isPortMetric(metric,selectedInterface)?history.rows.some(row=>row.portSampleCounts?.[metric]>0):history.rows.length);
+   chart.disabled=!available;
    reportButton.disabled=!report;
   },
   scopeChanged(){

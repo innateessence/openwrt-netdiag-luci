@@ -62,13 +62,13 @@ async function dashboard(extra={}) {
   return {root,view,frame,requests};
 }
 
-test('touch zoom selects finer readings, pan and previous zoom remain independent of polling',async()=>{
+test('mouse zoom selects finer readings, pan and previous zoom remain independent of polling',async()=>{
   const {root,view,frame,requests}=await dashboard();
   const plot=byClass(root,'plot');
   const live=control(root,'Return to live range');
   const zoomLabel=byClass(root,'caption chart-viewport');
   assert.equal(live.hidden,true);
-  await drag(plot,824,841,{pointerType:'touch'});
+  await drag(plot,824,841,{pointerType:'mouse'});
   assert.equal(live.hidden,false);
   assert.equal(requests.at(-1)[3],'1');
   key(plot,'End');
@@ -182,4 +182,58 @@ test('annotations expose incident, timestamped speed test and bounded missing da
   assert.equal(byClass(plot,'chart-annotations'),undefined);
   const old=await dashboard({latest_speedtest:{...latest_speedtest,ts:undefined}});
   assert.equal(byClass(byClass(old.root,'plot'),'chart-marker speed'),undefined);
+});
+
+test('wheel ownership follows the first event, including drift, zoom gestures and chart edges',async()=>{
+  const {readFileSync}=require('node:fs');
+  const {join}=require('node:path');
+  const source=readFileSync(join(__dirname,'../../netdiag/resources/luci/chart-interaction.js'),'utf8');
+  const root={}, plot={
+    chartAxes:{left:80,right:840,top:12,bottom:180},
+    getBoundingClientRect:()=>({left:10,top:20}),
+    contains:target=>target===plot
+  };
+  const {chartWheel}=new Function('document','window',source+'\nreturn {chartWheel};')({},{});
+  let position=0;
+  const wheel=chartWheel(root,[plot],d=>d<0||position<0,()=>600,amount=>position=Math.min(0,position+amount));
+  function send(time,target,x,y,extra={}){
+    let captured=false;
+    wheel({timeStamp:time,target,clientX:300,clientY:80,deltaX:x,deltaY:y,deltaMode:0,
+      cancelable:true,preventDefault(){captured=true;},...extra});
+    return captured;
+  }
+  assert.equal(send(10,root,0,-100),false);
+  assert.equal(send(110,plot,0,-100),false);
+  assert.equal(send(300,plot,-120,0),false);
+  assert.equal(position,0);
+  assert.equal(send(650,plot,0,100),false);
+  assert.equal(send(690,plot,0,-100),false);
+  assert.equal(send(1100,plot,0,-100,{clientX:25}),false);
+  assert.equal(send(1180,plot,0,-100),false);
+  assert.equal(send(1500,plot,0,-100,{ctrlKey:true}),false);
+  assert.equal(send(2000,plot,-76,8),true);
+  assert.equal(position,-60);
+  assert.equal(send(2090,root,-38,90),true);
+  assert.equal(position,-90);
+  assert.equal(send(2160,plot,120,0),true);
+  assert.equal(position,0);
+  assert.equal(send(2210,plot,10,0),true);
+  assert.equal(send(2600,plot,0,-76),true);
+  assert.equal(position,-33);
+});
+
+test('touch pans an unzoomed window, horizontal drag forward follows live again',async()=>{
+  const {root,requests}=await dashboard();
+  const plot=byClass(root,'plot'), live=control(root,'Return to live range');
+  await drag(plot,220,460,{pointerType:'touch'});
+  assert.equal(live.hidden,false);
+  assert.equal(control(root,'Previous zoom').hidden,true);
+  assert.equal(control(root,'Chart range').value,'1440');
+  assert.ok(requests.some(args=>args[3]==='180'));
+  const first=byClass(root,'caption chart-viewport').textContent;
+  await drag(plot,220,420,{pointerType:'touch'});
+  assert.notEqual(byClass(root,'caption chart-viewport').textContent,first);
+  assert.equal(requests.filter(args=>args[3]==='180').length,1);
+  await drag(plot,800,130,{pointerType:'touch'});
+  assert.equal(live.hidden,true);
 });

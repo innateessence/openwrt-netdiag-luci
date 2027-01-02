@@ -1,3 +1,4 @@
 /etc/netdiag/config.json
+/etc/netdiag/display.json
 /etc/netdiag/ntfy.url
 /etc/netdiag/alert-rules.json

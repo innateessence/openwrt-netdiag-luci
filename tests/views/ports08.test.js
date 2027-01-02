@@ -5,6 +5,8 @@ const test = require('node:test');
 const {createView, paths, profile} = require('./harness.js');
 
 const ts = Math.floor(Date.now() / 1000);
+const liveFile = '/tmp/netdiag-app/live.json';
+const displayFile = '/etc/netdiag/display.json';
 const find = (root, label) => root.walk().find(node => node.attributes['aria-label'] === label);
 const table = root => root.walk().find(node => node.className?.startsWith('tblwrap port-table'));
 const body = root => table(root).walk().find(node => node.tagName === 'tbody');
@@ -24,15 +26,19 @@ async function setup(options = {}) {
   const snapshot = {ts, at: ts, generation: 'traffic', profile: config, seconds: 1, ports: {
     eth0: {rates: [1, 2, 1, 2]}, eth1: {rates: [0, 3, 0, 3]}, eth2: {rates: [1, 5, 1, 5]},
   }};
+  const frame = {at:ts, profile:config, generation:'performance', started:ts-3600,
+    changes:['1','1','1','1','1'], buffered:true, updates:{}};
   const files = {[paths.config]: config, [paths.status]: status, [paths.traffic]: snapshot,
-    [paths.service]: {state: 'running', ts, message: '', profile: config}};
+    [paths.service]: {state: 'running', ts, message: '', profile: config},
+    [liveFile]:frame, [displayFile]:{performanceMinutes:1}};
   const view = createView('dashboard-native', files, options);
   const root = await view.render();
   function advance(name, rates, seconds = 1) {
-    snapshot.at = snapshot.ts += seconds;
+    frame.at = snapshot.at = snapshot.ts += seconds;
+    frame.changes[0] = String(frame.at);
     snapshot.ports[name].rates = rates;
   }
-  return {view, root, files, status, advance};
+  return {view, root, files, status, frame, advance};
 }
 
 function preferenceStore() {
@@ -58,7 +64,7 @@ test('pinned ports stay above live sort in pin order and survive a reload', asyn
   unpin.listeners.click();
   assert.deepEqual(order(reopened), ['eth0', 'eth2', 'eth1']);
   assert.equal(unpin.attributes['aria-pressed'], 'false');
-  assert.equal(find(reopened, 'View history for eth1').attributes['aria-expanded'], 'false');
+  assert.equal(find(reopened, 'View history for eth1').attributes['aria-pressed'], 'false');
 });
 
 test('focus and pointer interaction hold sort while traffic values and new sample counters update', async () => {
@@ -116,15 +122,21 @@ test('visible columns and keyboard widths are stored, and hiding a sorted column
   assert.equal(rowFor(next, 'eth0').children[1].hidden, false);
 });
 
-test('graph pause holds the current frame across an in-flight history read while the port table stays live', async () => {
+test('dashboard pause holds Performance across an in-flight history read while the port table stays live', async () => {
   let wait = null;
-  const history = port => ({code: 0, stdout: JSON.stringify({at: ts, port, generation: 'traffic', data: ''})});
   let resolveRead;
-  const {view, root, advance} = await setup({exec: ([, port]) => wait ? new Promise(resolve => {
-    resolveRead = () => resolve(history(port));
-  }) : history(port)});
+  const {view, root, advance, files} = await setup({exec: ([command, metric, port, scope, window]) => {
+    if(command!=='port-series')return {code:1};
+    const at=files[liveFile].at;
+    const history={code:0,stdout:JSON.stringify({
+      at,metric,port,scope,profile:files[paths.config],generation:'traffic',
+      start:at-Number(window),step:1,lanes:[{name:port,rows:[]}],
+    })};
+    if(!wait)return history;
+    return new Promise(resolve=>{resolveRead=()=>resolve(history);});
+  }});
   await find(root, 'View history for eth0').listeners.click();
-  const graph = root.walk().find(node => node.className === 'plot port-plot');
+  const graph = find(root, 'Historical chart');
   const peak = () => graph.walk().filter(node => node.attributes.class === 'axis-rate').at(-1).textContent;
   assert.equal(peak(), '2 Mb/s');
   const graphTimer = [...view.timers].find(([, seconds]) => seconds === 1)[0];
@@ -132,20 +144,20 @@ test('graph pause holds the current frame across an in-flight history read while
   wait = true;
   const pending = graphTimer();
   await new Promise(resolve => setImmediate(resolve));
-  const toggle = find(root, 'Live port chart updates');
+  const toggle = find(root, 'Live dashboard updates');
   toggle.listeners.click();
-  assert.deepEqual([...view.timers.values()].sort(), [2, 5]);
+  assert.deepEqual([...view.timers.values()], [2]);
   assert.equal(toggle.attributes['aria-pressed'], 'false');
   resolveRead();
   await pending;
   assert.equal(peak(), '2 Mb/s');
   await view.tick();
   assert.equal(rowFor(root, 'eth0').children[3].textContent, '70 Mb/s');
-  assert.equal(find(root, 'Live dashboard updates').attributes['aria-pressed'], 'true');
+  assert.equal(toggle.attributes['aria-pressed'], 'false');
   assert.equal(peak(), '2 Mb/s');
   wait = false;
   await toggle.listeners.click();
   assert.equal(toggle.attributes['aria-pressed'], 'true');
   assert.equal(peak(), '70 Mb/s');
-  assert.deepEqual([...view.timers.values()].sort(), [1, 2, 5]);
+  assert.deepEqual([...view.timers.values()].sort(), [1, 2]);
 });

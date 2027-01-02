@@ -4,10 +4,10 @@ Open **Status → Diagnostic Dashboard** in LuCI. The **Dashboard** tab shows li
 
 - **Appearance** — Dashboard and Settings follow LuCI’s Bootstrap light and dark modes, including automatic changes. Green marks downloads and blue marks uploads across the interface table, traffic charts and comparisons.
 - **Live charts** — Click **Live** to pause the dashboard where it is. Click **Paused** to catch up. The collector keeps measuring while you inspect the chart. Browser polling pauses when the tab is hidden.
-- **Monitored interfaces** — The table has its own refresh menu with Off, 1, 2, 3, 5, 10, 15, 30 and 60 seconds. It defaults to 2 seconds. An open port’s traffic chart updates every second, even with the table set to Off or the main dashboard paused.
+- **Monitored interfaces** — The table has its own refresh menu with Off, 1, 2, 3, 5, 10, 15, 30 and 60 seconds. It defaults to 2 seconds. Selecting a port opens its history in Performance. The live chart runs independently of the table, even with the table set to Off.
 - **Sort interfaces** — Click a heading or use **Sort by** on mobile. Click again to reverse the order. Live updates maintain the selected order across units. Unavailable values sort last. **Errors** and **Drops** can rank combined counts, RX only or TX only. **Reset order** restores the configured order. The browser remembers sorting when local storage is available.
 - **Download and upload** — Green ↓ is traffic arriving from the WAN or going out to a LAN device. Blue ↑ is traffic sent to the WAN or coming in from a LAN device. Every monitored interface except the configured WAN uses the LAN convention. Choose **LAN**, **WAN** or **Both** to see local, internet or combined rates for each port. Error, missed packet, drop and carrier counters stay visible.
-- **Traffic units** — Select **Auto** and choose bits or bytes in **Settings → Display**. Each rate scales independently, with one common scale for the traffic chart. You can also lock the display to Kb/s, KB/s, Mb/s, MB/s, Gb/s or GB/s. Units are decimal. The browser remembers the display unit and refresh interval when local storage is available.
+- **Units** — Set **Traffic unit** for rates and speed tests and **Link unit** for negotiated speeds. Each supports automatic bits or bytes, decimal Kb/s, KB/s, Mb/s, MB/s, Gb/s and GB/s, plus binary KiB/s, MiB/s and GiB/s. Each traffic chart uses one scale for both directions.
 - **IPv4 and IPv6** — Switch the live results and the Latency, Jitter, Loss and DNS charts together. DNS switches between A and AAAA records. The optional LAN access point supports either or both address families.
 - **Investigate a problem** — Select a metric tile or a linked incident time to open its history. Compare two metrics with a synchronized cursor. Choose a range from one minute to 30 days. The cursor stays on the selected timestamp as new readings arrive.
 - **Incident alerts** — Send openings and recoveries to [ntfy.sh](#incident-alerts) with an ordered RAM queue that retries through outages.
@@ -19,7 +19,7 @@ The screenshots show the actual application views with simulated data.
 
 ![Diagnostic Dashboard in dark mode](docs/screenshots/dashboard-dark.png)
 
-![Recent traffic for a single port in dark mode](docs/screenshots/traffic-dark.png)
+![Performance for a single port in dark mode](docs/screenshots/traffic-dark.png)
 
 ![Diagnostic Dashboard settings in dark mode](docs/screenshots/settings-dark.png)
 
@@ -33,7 +33,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.11.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.12.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -41,11 +41,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.11.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.12.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.11.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.12.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -60,7 +60,7 @@ Use the negotiated WAN and LAN speeds for link checks. Set either to zero to acc
 
 ### Monitored interfaces
 
-Choose **WAN**, **LAN** or **Both** next to the traffic units. The browser remembers your choice and starts on WAN if you have no saved choice. It applies to Performance, comparisons, Monitored interfaces, Recent history, Traffic usage, daily breakdowns and their exports. Each view keeps its own time range and refresh schedule.
+Choose **WAN**, **LAN** or **Both** next to the traffic units. The browser remembers your choice and starts on WAN if you have no saved choice. It applies to Performance, comparisons, Monitored interfaces, Traffic usage, daily breakdowns and their exports. Each view keeps its own time range and refresh schedule.
 
 - **WAN** measures internet traffic on the configured WAN port. Each LAN port shows its estimated share of internet traffic.
 - **LAN** shows local traffic on the selected LAN ports. The WAN port contributes zero. Performance counts traffic toward devices as download and traffic from devices as upload. A local transfer between two ports can therefore appear once in each direction.
@@ -68,11 +68,15 @@ Choose **WAN**, **LAN** or **Both** next to the traffic units. The browser remem
 
 The collector starts saving the split with v0.11.0. Old WAN performance and full per-port totals remain available where recorded. Select **Both** in Traffic usage to review the original port totals. New LAN and combined Performance history builds from measured intervals. The dashboard leaves unavailable intervals blank.
 
-Select an interface name to open **Recent history**. The **Traffic** dropdown starts at **10m** and remembers your last choice in this browser. Both traffic charts show the unit beside each left-axis value. The top of the scale matches the highest visible rate in that interval. The four other ticks mark 75%, 50%, 25% and zero. Hide a direction to rescale to the other one. Missing readings leave gaps.
+Select an interface name to open **Performance → Ports**. Click a rate, link speed or diagnostic counter for its specific chart. **All interfaces** shows network totals for the chosen traffic scope. Error, drop and fault bars sum measured deltas across the WAN and distinct LAN interfaces. Link shows one lane per port. Select one port to see a speed graph instead. A link can be down, up with an unknown speed, or unmeasured. The filter also applies to port comparisons. Connectivity and Router charts keep their own data.
 
-The worker keeps one hour of per-second readings in RAM, using up to 72 kB per monitored port even with the dashboard closed. Restarting the worker clears this buffer. Opening the graph polls it every second and leaves the table refresh interval unchanged. Errors, drops, carrier changes and negotiated speed still use saved minute samples. **CRC Errors** counts new receive-side CRC errors since the preceding valid sample. A dash means no measurement.
+Rates use byte counter changes divided by elapsed time on a monotonic clock. One MB/s is 1,000,000 bytes per second. One MiB/s is 1,048,576 bytes per second. To compare with another tool, match the units, traffic scope, device and timestamps. A port includes traffic from every device behind it and can include protocol overhead. An application limit applies to a different measurement.
 
-Pin a port to keep it above the sorted rows. Use **Columns** to select visible fields or reset widths. Drag a header divider or focus it and press the arrow keys to resize. Changes stay in this browser. The table holds its order while you interact with a row. Rates keep updating. Pause an open port chart separately from the table and Performance.
+The scale runs from zero to the highest visible rate, with ticks at 25%, 50% and 75%. Every tick includes its unit. Hiding a direction rescales to the remaining series. Missing readings leave gaps.
+
+The worker keeps up to an hour of per-second traffic in RAM, about 72 kB per monitored port. A separate 30-second buffer for rates, port counters and link state uses up to 4 MiB in total. It covers up to a day, less with many interfaces. The collector restarts these buffers on upgrade. Longer ranges use compatible saved minute records. Per-port archive scans stop at 96 MiB or four seconds and flag partial history. **CRC Errors** counts new receive-side CRC errors since the previous valid reading. A dash means no measurement.
+
+Pin a port to keep it above the sorted rows. Use **Columns** to select visible fields or reset widths. Drag a header divider or focus it and press the arrow keys to resize. Changes stay in this browser. The table holds its order while you interact with a row. Rates keep updating.
 
 The split uses passive counters in a separate nftables table named `netdev netdiag_luci`. On LAN ports it compares the remote IPv4 or IPv6 address with directly attached local networks and the router’s own addresses, then applies the measured WAN share to each direction’s byte rate. The counters do not change forwarding decisions. Remote subnets, VPNs or tagged traffic can affect classification. Traffic switched entirely outside the measured interface is invisible. Where counters are unavailable or hardware flow offloading is detected, use **Both** for interface totals.
 
@@ -84,7 +88,7 @@ The dashboard combines LuCI host hints and DHCP names with local neighbor and br
 
 Click **Customize**. Drag sections by the handle or use the up and down buttons. **Collapse** leaves a heading you can open, while **Hide** removes the section until you show it again in Customize. Click **Done** to return. **Restore defaults** resets the section layout. Following an incident can temporarily reveal a hidden chart without changing your saved layout.
 
-Set the clock in **Settings → Display → Time format**. The layout, time format and interface refresh interval are local to this browser. The clock defaults to 24 hours. Open **Advanced settings** for the NVMe controller or external speed test. Use **Save & Apply** for router settings. The page warns before unloading with unsaved changes.
+Set the clock in **Settings → Display → Time format**. The layout, traffic scope and time format are local to this browser. With write access, changes to section windows, usage range, billing day, interface refresh and both units save on the router in `/etc/netdiag/display.json`. Display-only changes leave the collector running. Read-only users can explore temporary choices. The clock defaults to 24 hours. Open **Advanced settings** for the NVMe controller or external speed test. Use **Save & Apply** for router settings. The page warns before unloading with unsaved changes.
 
 ## Traffic usage and exports
 
@@ -98,7 +102,9 @@ Expand **Traffic usage and exports** and choose a time range. **Today**, **Yeste
 
 ## Inspect a chart
 
-Drag across a time interval to zoom, or use **+**. The selected window stays in place while collection continues. Use the arrows to pan, return to the previous zoom or choose **Live range**. Double-click the plot to reset. A finer series loads when the router has readings for the selected times.
+Scroll up over the plot to go back in time or down to move forward. Horizontal trackpad scrolling, touch swipes and the **←** and **→** buttons also move the visible interval. A gesture that starts on the page keeps scrolling the page when the pointer crosses a chart. A new downward scroll at the live edge scrolls the page. Browser zoom gestures stay available.
+
+Drag across a time interval with a mouse to zoom, or use **+**. The selected time stays in place while collection continues. Use **Previous zoom** to step back, or choose **Go live** or double-click to return to the latest readings. The chart loads finer readings where available and can browse up to 30 days subject to retention. Temporary navigation leaves your saved range unchanged.
 
 Click or tap a reading to pin it. With keyboard focus on the chart, use the arrow keys to inspect a point, Enter to pin it, Escape to dismiss it and Shift with the arrow keys to pan. Click a legend entry to hide a line or double-click to isolate it. **Events** shows known incidents, the last recorded speed test, boot time and gaps. A gap means measurements are absent.
 
@@ -106,9 +112,9 @@ Expand **Statistics** for the visible interval. A one-second view can show indiv
 
 ## Live measurements
 
-**Settings → General** controls how often the router sends probes and which window opens by default. The default rolling window is five minutes. The native app reads one small update each second while the dashboard is live. Opening more browser tabs adds no pings or DNS queries.
+**Settings → General** controls how often the router sends probes. The native app reads a small update every second while the dashboard is live. Opening more browser tabs adds no pings or DNS queries.
 
-**Rolling window** and **Performance** each have a dropdown with the 12 ranges below. Performance opens on **Traffic**. **Recent history → Traffic** uses a separate dropdown with the first six ranges, up to **1h** at one-second resolution. For example, you can watch the last five minutes on the cards, review a day in Performance and follow a port over ten minutes. Changing one range leaves the other two and their refresh schedules alone.
+**Health summary**, **Reachability**, **Local DNS** and **Performance** have independent dropdowns with the 12 ranges below. The first three inherit the previous default window on upgrade, or five minutes on a fresh install. Performance opens on **Traffic** at 24 hours. Use **Settings → Display** or change a range directly on the dashboard to save it.
 
 | Range | Time per Performance point |
 | --- | --- |
@@ -117,11 +123,11 @@ Expand **Statistics** for the visible interval. A one-second view can show indiv
 | 3d, 7d | 3 minutes |
 | 30d | 15 minutes |
 
-**Performance** updates the newest point as measurements arrive. Traffic updates every second. CPU and connection tracking update every two seconds, and supported temperature sensors every five seconds. Latency, jitter, loss and DNS follow the configured probe intervals. A missing reply can take a few seconds to confirm. If a target stops responding completely, the final ping count becomes available when the batch ends.
+**Performance** updates the newest point as measurements arrive. Short-range traffic updates every second. Port errors, drops, faults and negotiated speeds use 30-second observations or the available saved summaries. CPU and connection tracking update every two seconds, and supported temperature sensors every five seconds. Latency, jitter, loss and DNS follow the configured probe intervals. A missing reply can take a few seconds to confirm. If a target stops responding completely, the final ping count becomes available when the batch ends.
 
 The worker keeps one hour of one-second data and 24 hours of 30-second averages in a shared RAM buffer of about 1 MiB. These buffers start fresh after a collector restart. Where available, older saved averages appear as individual points marked **saved** in the tooltip. The 3d, 7d and 30d charts use the retained minute records and an in-progress point. The additional buffers and chart caches live in RAM. Disk recording still writes one summary per minute.
 
-**Rolling window** uses completed measurements. The cards and the incident list update when the collector publishes a report. A chart can show a missed ping before it enters the rolling total. Totals use actual attempts and replies, so a short batch carries less weight. The coverage label shows how much data is available. Selecting a longer window leaves retention limits unchanged.
+Health summary, Reachability and Local DNS use completed measurements for their respective windows. The cards and the incident list update when the collector publishes a report. A chart can show a missed ping before it enters the rolling total. Totals use actual attempts and replies, so a short batch carries less weight. The coverage label shows how much data is available. Selecting a longer window leaves retention limits unchanged.
 
 | Setting | Choices | Default |
 | --- | --- | --- |
@@ -281,6 +287,8 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `netdiag/controller.py` | LuCI apply, repair and service registration |
 | `netdiag/accounting.py` | Passive per-port IPv4 and IPv6 counters |
 | `netdiag/usage.py` | Verified counter intervals, daily summaries and usage queries |
+| `netdiag/preferences.py` | Validated display choices and concurrent update checks |
+| `netdiag/port_series.py` | Port history, link intervals and scoped aggregation |
 | `netdiag/traffic.py` | Per-second rates and bounded RAM history |
 | `netdiag/worker.py` | Supervised collection, counter snapshots, retries, cancellation and checkpoints |
 | `netdiag/insights.py` | Availability and passive latency comparison |

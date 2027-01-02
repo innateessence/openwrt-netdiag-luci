@@ -24,11 +24,30 @@ async ({tab, uplink, speedtest, editing}) => {
     return;
   }
   if (tab === 'settings') {
-    const cards = [...one('#nd-settings .nd-columns').children].map(box);
+    const overview = one('#nd-settings .nd-settings-overview');
+    const cards = [...overview.children].map(box);
     check(cards.length === 2 && cards.every(card => card.width > 0), 'General and Display cards must be visible');
-    check(Math.abs(cards[0].width - cards[1].width) <= 1, 'General and Display cards have unequal widths');
-    check(cards[0].top === cards[1].top ? cards[1].left - cards[0].right >= 12 :
-          cards[1].top - cards[0].bottom >= 12, 'General and Display cards are crowded');
+    check(Math.abs(cards[0].left - cards[1].left) <= 1 && Math.abs(cards[0].right - cards[1].right) <= 1,
+          'General and Display cards must align');
+    const cardGap = cards[1].top - cards[0].bottom;
+    check(cardGap >= 12 && cardGap <= 24, 'General and Display cards need consistent spacing');
+    const display = one('#nd-settings .nd-display-grid');
+    const choices = [...display.querySelectorAll('select')];
+    check(choices.length === 10, 'All Display choices must be visible');
+    const controls = choices.map(box);
+    for (const [index, choice] of choices.entries()) {
+      const label = box(choice.labels[0]), control = controls[index];
+      check(control.width >= 132 && control.left - label.right >= 7 && control.right <= cards[1].right,
+            'A Display control is clipped or crowded');
+    }
+    if (controls[5].left > controls[0].left) {
+      check(controls.slice(0, 5).every((control, index) => Math.abs(control.top - controls[index + 5].top) <= 1),
+            'Display choices must align across columns');
+    } else {
+      check(controls.every((control, index) => index === 0 ||
+            Math.abs(control.left - controls[0].left) <= 1 && control.top > controls[index - 1].bottom),
+            'Display choices must align in a single column');
+    }
     const refresh = one('#nd-setting-interfaceRefreshSeconds');
     check(refresh.labels.length === 1 && refresh.labels[0].textContent === 'Interface refresh',
           'Interface refresh needs its own label');
@@ -73,15 +92,14 @@ async ({tab, uplink, speedtest, editing}) => {
   check(!document.querySelector('.headrow .split-refresh'), 'Legacy dashboard refresh is visible');
   const gap = box(one('.tiles')).top - box(one('.measurement-controls')).bottom;
   check(gap >= 10, 'Measurement controls touch the live tiles');
-  const historyOpen = document.querySelector('.port-history:not([hidden])');
+  check(!document.querySelector('.port-history'), 'Duplicate interface inspector');
   const durations = ['1m', '5m', '10m', '15m', '30m', '1h', '6h', '12h', '24h', '3d', '7d', '30d'];
-  const pickers = ['.rolling-ranges', '.performance-ranges'];
-  if (historyOpen) pickers.push('.port-range');
+  const pickers = ['.rolling-ranges', '.performance-ranges', '.reach-range', '.dns-range'];
   const names = new Set();
   for (const picker of pickers) {
     const field = one(picker + '.duration-select > select');
     const options = [...field.options];
-    const expected = picker === '.port-range' ? durations.slice(0, 6) : durations;
+    const expected = durations;
     check(options.length === expected.length && options.every((option, i) => option.label === expected[i]),
           picker + ' must offer all time ranges in order');
     check(field.selectedIndex >= 0 && new Set(options.map(o => o.value)).size === options.length,
@@ -95,9 +113,12 @@ async ({tab, uplink, speedtest, editing}) => {
           icon.left - rect.left >= 44 && icon.right <= rect.right,
           picker + ' is hidden, clipped or crowded');
   }
-  const label = one('.measurement-controls .rowx .caption');
-  check(label.textContent === 'Rolling window' && box(one('.rolling-ranges')).left - box(label).right >= 5,
-        'Rolling window label missing or touching its dropdown');
+  check(one('.measurement-controls .title').textContent === 'Health summary', 'Missing summary heading');
+  const visibleTabs = [...document.querySelectorAll('.metric-bar button:not([hidden])')];
+  check(visibleTabs.length >= 2 && visibleTabs.length <= 5, 'Wrong Performance group');
+  check(visibleTabs.every(tab => box(tab).width && box(tab).top === box(visibleTabs[0]).top),
+        'Performance tabs are clipped or wrap across rows');
+  check(!one('.port-note').textContent.includes('Counters per sample'), 'Verbose table footer');
   const cards = [...document.querySelectorAll('.links .tile')];
   check(cards.length === (uplink ? 2 : 1), 'Wrong number of link cards');
   check(document.querySelectorAll('.health > .panel').length === (speedtest ? 2 : 1),
@@ -119,14 +140,4 @@ async ({tab, uplink, speedtest, editing}) => {
   }
   check(one('.pingmarks').offsetWidth > 50, 'Recent ping markers are missing');
   check(one('.port-table tbody tr').cells.length === 10, 'Incomplete diagnostic counters');
-  if (historyOpen) {
-    const tabs = box(one('.inspector-controls .tabsx'));
-    const range = box(one('.port-range'));
-    check(tabs.height < 60, 'Interface history tabs wrap across rows');
-    check(range.left - tabs.right >= 8 || range.top - tabs.bottom >= 8, 'Range touches history tabs');
-    const ticks = [...document.querySelectorAll('.port-plot .axis-rate')];
-    const graph = box(one('.port-plot svg'));
-    check(ticks.length === 5, 'Traffic requires five labels');
-    check(ticks.every(t => box(t).left >= graph.left - 1 && /\/s$/.test(t.textContent)), 'Clipped traffic label or missing units');
-  }
 }

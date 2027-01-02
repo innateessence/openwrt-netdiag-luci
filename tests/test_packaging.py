@@ -34,10 +34,14 @@ class PackagingTests(unittest.TestCase):
             build_dir = Path(temp) / 'build'
             self.stage(build_dir)
             keep = build_dir / 'lib/upgrade/keep.d/netdiag'
-            self.assertEqual(keep.read_text(), '/etc/netdiag/config.json\n/etc/netdiag/ntfy.url\n/etc/netdiag/alert-rules.json\n')
+            self.assertEqual(keep.read_text().splitlines(), [
+                '/etc/netdiag/config.json', '/etc/netdiag/display.json',
+                '/etc/netdiag/ntfy.url', '/etc/netdiag/alert-rules.json',
+            ])
             self.assertEqual(stat.S_IMODE(keep.stat().st_mode), 0o644)
             listing = build_dir / 'lib/apk/packages/luci-app-netdiag.list'
             paths = listing.read_text().splitlines()
             self.assertIn('/lib/upgrade/keep.d/netdiag', paths)
             self.assertNotIn('/etc/netdiag/config.json', paths)
+            self.assertNotIn('/etc/netdiag/display.json', paths)
             self.assertFalse((build_dir / 'etc/netdiag').exists())

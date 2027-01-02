@@ -278,7 +278,7 @@ function sortControls(tableNode,cells,state){
 }
 
 function portList(refreshControl,openHistory,selectedPort,sortState){
- const cells=new Map(),cadence=sp('caption'),directions=sp('caption'),warning=sp('scope-warning');
+ const cells=new Map(),cadence=sp('caption'),warning=sp('scope-warning');
  let lastLive,ports={},lastSample=null,minute=null;
  const rows=cfg.monitored_interfaces.map(name=>{
   const wan=name===cfg.wan_interface;
@@ -288,7 +288,7 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
   const buttonName=native?button('portname',parts,()=>openHistory(name)):sp('portname',parts);
   if(native){
    buttonName.setAttribute('aria-label','View history for '+name);
-   buttonName.setAttribute('aria-expanded',String(name===selectedPort));
+   buttonName.setAttribute('aria-pressed',String(name===selectedPort));
   }
   if(role)buttonName.append(sp('portrole',role));
   const identity=sp('port-identity',buttonName),host=div('porthost'),link=sp('');
@@ -347,10 +347,9 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
    showRate(cell.upload,cell.values[4],'up',wanCapacity&&cfg.wan_upload_mbps);
   }
   sorting.applyOrder();
-  const span=live?.paused?'Rates paused':Number.isFinite(live?.seconds)?'Rates over the last '+val(live.seconds,1)+' s':
-   live||split&&!fallback?'Waiting for live rates':'Rates since the previous sample';
-  cadence.textContent=(native?trafficScope+' · ':'')+span+(live&&fallback?' · Some rates use the previous sample':'')+' · Counters per sample';
-  directions.textContent='↓ WAN RX / LAN TX · ↑ WAN TX / LAN RX'+(split?'':' · Includes local traffic');
+  cadence.textContent=live?.paused?'Rates paused':fallback?'Using the previous sample for missing rates.':
+   !live&&native?'Waiting for live rates':'';
+  cadence.hidden=!cadence.textContent;
   warning.textContent=split&&live?.warning||'';
   warning.hidden=!warning.textContent;
  }
@@ -368,7 +367,7 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
    cell.values[2]=!p?null:p.up?p.mbps:0;
    cell.signal.style.background=warn?'var(--amber)':p?.up?'var(--green)':'var(--line)';
    cell.link.className=warn?'bad':!p?.up?'faded':'';
-   cell.link.textContent=!p?'Unavailable':!p.up?'Down':speedLabel(p.mbps);
+   cell.link.textContent=!p?'Unavailable':!p.up?'Down':linkLabel(p.mbps);
    if(!changed)continue;
    const counts=[d.rx_crc_errors,d.rx_missed_errors,[d.rx_errors,d.tx_errors],[d.rx_dropped,d.tx_dropped],d.carrier_changes];
    for(const [i,value] of counts.entries()){
@@ -382,18 +381,26 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
   updateRates(live);
  }
  function markPort(selected){
-  if(native)for(const [name,cell] of cells)cell.buttonName.setAttribute('aria-expanded',String(name===selected));
+  if(native)for(const [name,cell] of cells)cell.buttonName.setAttribute('aria-pressed',String(name===selected));
  }
  const data=table(portHeadings,rows,'port-table');
  const sorting=sortControls(data,cells,sortState);
  if(native)for(const [port,cell] of cells){
-  cell.row.addEventListener('click',event=>{
-   if(!cell.identity.contains(event.target)&&!window.getSelection?.()?.toString())openHistory(port);
-  });
+  const metrics=['Traffic','Traffic','Link','Traffic','Traffic','Faults','Faults','Errors','Drops','Faults'];
+  for(const [index,td] of Array.from(cell.row.children).entries()){
+   if(!index)continue;
+   const metric=metrics[index];
+   td.title='View '+port+' · '+metric;
+   if(index===3||index===4)td.title+=' · 1 s samples · Download = WAN RX / LAN TX · Upload = WAN TX / LAN RX';
+   else if(index>=5)td.title+=' · Change since previous sample';
+   td.addEventListener('click',()=>{
+    if(!window.getSelection?.()?.toString())openHistory(port,metric);
+   });
+  }
  }
  const controls=div('rowx port-panel-controls',refreshControl,sorting.options);
  const node=panel('Monitored interfaces',controls,
   div('port-list',sorting.mobile,data,sorting.footer),
-  div('spread port-note',cadence,warning,directions));
+  div('spread port-note',cadence,warning));
  return {node,update,updateRates,markPort,get live(){return lastLive;}};
 }

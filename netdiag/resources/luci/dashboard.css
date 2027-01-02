@@ -264,7 +264,7 @@
  #nd .flow-rate[data-compact]::after {content:attr(data-compact);font-size:12px}
 }
 #nd .portname {display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px 9px;padding:0;white-space:normal;overflow-wrap:anywhere;color:var(--ink);font-weight:600;border:0}
-#nd button.portname:is(:hover,[aria-expanded=true]) strong {color:var(--blue);text-decoration:underline;text-underline-offset:3px}
+#nd button.portname:is(:hover,[aria-pressed=true]) strong {color:var(--blue);text-decoration:underline;text-underline-offset:3px}
 #nd .portrole {color:var(--muted);background:var(--soft);font-size:11px;border-radius:5px;padding:2px 7px;white-space:nowrap}
 #nd .tblwrap {container:measurements / inline-size}
 #nd .port-table th:nth-child(4) {--sort-accent:var(--green);color:var(--green)}
@@ -288,56 +288,29 @@
 #nd .port-table th[aria-sort=ascending] .sort-title:after {transform:rotate(180deg)}
 #nd .port-table td.chosen {background:color-mix(in srgb,var(--blue) 6%,var(--paper))}
 #nd .port-table tbody tr:has(button.portname) {cursor:pointer}
-#nd .port-table tbody tr:has([aria-expanded=true]) {
+#nd .port-table tbody tr:has([aria-pressed=true]) {
  background:color-mix(in srgb,var(--blue) 10%,var(--paper));
  box-shadow:inset 3px 0 var(--blue);
 }
-#nd .port-table tbody tr:has([aria-expanded=true]) td {background:none}
+#nd .port-table tbody tr:has([aria-pressed=true]) td {background:none}
 #nd .port-controls {gap:10px}
 #nd .port-controls .segments button {padding-block:4px}
 #nd .scope-warning {font-size:12px;color:var(--amber);overflow-wrap:anywhere}
 #nd .port-note .scope-warning:not([hidden]) {order:1;width:100%}
-#nd .port-history .title {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
-#nd .port-history .title .caption {font-weight:500;letter-spacing:0;overflow-wrap:anywhere}
-#nd .inspector-controls {margin:8px 0 12px;gap:10px 16px;border-bottom:1px solid var(--line)}
-#nd .inspector-controls .tabsx {display:flex;margin:0;align-self:flex-end;border-bottom:none}
-#nd .port-range {margin-bottom:9px}
-#nd .port-history .legend {font-size:13px}
-#nd .port-history .series-line {display:inline-block;width:16px;height:3px;border-radius:3px}
-#nd .port-history .port-plot {margin:12px 0 0}
-#nd .port-history .port-plot svg text {font-size:12px;font-variant-numeric:tabular-nums}
-#nd .port-history .port-plot .tip {max-width:min(245px,100%);overflow-wrap:anywhere}
 @container dashboard (max-width:710px) {
  #nd .port-controls .refresh .btntext {display:none}
-}
-@container dashboard (max-width:510px) {
- #nd .inspector-controls {column-gap:10px}
- #nd .inspector-controls .tabsx {gap:4px 10px}
-}
-@container dashboard (max-width:359px) {
- /* Give the tabs the entire row and put the picker beside the legend. */
- #nd .port-history {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px}
- #nd .port-history > :first-child,#nd .port-plot,#nd .inspector-controls .tabsx {grid-column:1/-1}
- #nd .inspector-controls {display:contents}
- #nd .inspector-controls .tabsx {margin:8px 0 12px;justify-content:space-between;border-bottom:1px solid var(--line)}
- #nd .port-range {grid-area:3/2;align-self:center;margin:0}
 }
 @container dashboard (max-width:545px) {
  #nd .panel:has(.port-controls)>.inset>.spread>.caption {width:100%}
  #nd .port-controls {justify-content:space-between}
  #nd .port-controls .segments {flex:1}
  #nd .port-controls .segments button {flex:1;justify-content:center;padding-inline:3px}
- #nd .port-history .port-plot svg text {font-size:11px}
 }
 @container dashboard (max-width:360px) {
  #nd .port-controls .segments button {font-size:12px;padding-inline:1px}
  #nd .port-controls {gap:6px}
  #nd .port-controls .split-refresh .selector select {padding-left:6px;padding-right:20px}
  #nd .port-controls .split-refresh .selector .iconx {right:4px}
- #nd .port-history .legend {gap:7px}
- #nd .port-history .legend button {gap:4px}
- #nd .port-history .series-line {width:11px}
- #nd .port-history .legend + .caption .rowx {gap:4px}
 }
 #nd .counter-warning {color:var(--amber);font-weight:650}
 #nd .counter-pair {display:inline-grid;grid-template-columns:1fr 10px 1fr;align-items:center;min-width:46px;text-align:center;color:var(--muted)}

@@ -109,7 +109,7 @@ test('all twelve chart ranges select the right resolution, reuse series and fetc
                               [1440,30],[4320,180],[10080,180],[43200,900]]){
     await change(range,minutes);
     assert.equal(requests.at(-1)[3],String(step));
-    assert.equal(control(root,'Rolling window').value,'5');
+    assert.equal(control(root,'Health summary window').value,'5');
     assert.match(root.visibleText,/WAN download 58/);
     assert.doesNotMatch(JSON.stringify(byClass(root,'plot').walk().map(n=>n.attributes)),/NaN|Infinity/);
   }

@@ -1,0 +1,71 @@
+#nd .unit-menu {position:relative;min-width:0;margin:0}
+#nd .unit-trigger {
+ display:flex;list-style:none;align-items:center;justify-content:space-between;gap:10px;
+ background:var(--paper);color:var(--ink);padding:6px 10px;border:1px solid var(--edge);
+ border-radius:4px;font-size:13px;font-weight:550;cursor:pointer;min-height:36px
+}
+#nd .unit-trigger::-webkit-details-marker {display:none}
+#nd .unit-trigger:hover,#nd .unit-menu[open] summary {border-color:var(--blue)}
+#nd .unit-choices {
+ display:grid;gap:12px;position:absolute;right:0;top:calc(100% + 6px);z-index:12;
+ padding:14px;background:var(--paper);border:1px solid var(--edge);border-radius:5px;box-shadow:0 6px 18px #0003
+}
+#nd .unit-choices label {display:flex;gap:16px;align-items:center;justify-content:space-between;white-space:nowrap;font-size:13px}
+#nd .unit-choices select {width:140px;max-width:100%}
+#nd .performance {scroll-margin-top:68px}
+#nd .performance-title {gap:14px;min-width:0;max-width:100%}
+#nd .performance-title .selector {max-width:100%;min-width:0}
+#nd .performance-title select {width:clamp(158px,19cqi,245px);max-width:100%;text-overflow:ellipsis}
+#nd .metric-bar {display:flex;align-items:center;gap:16px;margin:12px 0 14px;border-bottom:1px solid var(--line)}
+#nd .metric-bar>.selector {margin-bottom:7px}
+#nd .metric-bar .tabsx {display:flex;gap:4px 18px;border:0;margin:0;align-self:end}
+#nd .chart-tools button:disabled {cursor:default;opacity:.42}
+#nd .performance .chart-live {color:var(--blue);font-weight:600}
+#nd .route-status {border-top:1px solid var(--line);padding-block:9px}
+#nd .window-control {justify-content:flex-end;gap:12px}
+#nd .port-note:not(:has(:not([hidden]))) {display:none}
+#nd .plot .tip {max-height:calc(100% - 8px);overflow:hidden}
+#nd .chart-tools {flex-shrink:0}
+#nd .performance .legend {max-height:110px;overflow:auto}
+#nd .performance .plot {touch-action:pan-y pinch-zoom}
+#nd .performance .legend button {max-width:100%}
+#nd .measurement-controls .caption:empty {display:none}
+@container dashboard (max-width:620px) {
+ #nd .metric-bar {flex-wrap:wrap;gap:4px 12px}
+ #nd .metric-bar .tabsx {gap:3px 12px}
+ #nd .performance-title {justify-content:space-between;gap:5px;width:100%}
+ #nd .chart-range-controls {justify-content:space-between;width:100%;gap:6px}
+ #nd .chart-tools {flex-shrink:1}
+ #nd .unit-choices {display:grid;grid-template-columns:1fr;right:0;width:184px}
+ #nd .unit-choices label {display:grid;gap:5px}
+ #nd .unit-choices select {width:153px}
+}
+@container dashboard (max-width:420px) {
+ #nd .metric-bar .tabsx {justify-content:space-between;width:100%;gap:3px 5px}
+ #nd .metric-bar .tabsx button {font-size:12px!important}
+ #nd .chart-tools button {min-width:30px;min-height:34px}
+ #nd .chart-tools {gap:2px}
+ #nd .chart-range-controls .duration-select {margin-left:auto}
+ #nd .performance-title select {width:145px}
+}
+#nd .unit-choices select {transition:none}
+#nd .stats-open:hover .stats-label {color:var(--blue)}
+#nd .tabsx button:not([aria-pressed=true]):hover {border-color:transparent}
+#nd .performance .plot:focus-visible {outline-offset:2px}
+#nd .performance .stats-peaks {text-wrap:pretty}
+@container dashboard (max-width:545px) {
+ #nd .headrow .actionsx {display:grid;width:100%;grid-template-columns:auto 1fr auto;gap:8px}
+ #nd .actionsx>.segments {justify-self:center}
+ #nd .actionsx>.segments button {padding-inline:5px}
+ #nd .actionsx .live-toggle {min-width:76px;padding-inline:7px}
+ #nd .actionsx .layout-customize {padding-inline:7px}
+ #nd .port-panel-controls .port-controls {flex:0 1 auto}
+ #nd .port-panel-controls {gap:6px}
+}
+@container dashboard (max-width:299px) {
+ #nd .headrow .actionsx {display:flex}
+ #nd .actionsx .traffic-controls {width:100%}
+}
+/* SVG cursor children are replaced during pointerup. Keep the click target
+   stable so browsers deliver double-clicks while the marker is moving. */
+#nd .performance .plot > svg {pointer-events:none}

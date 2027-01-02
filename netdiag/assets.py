@@ -28,9 +28,11 @@ def read_resource(relative_path):
 def dashboard_source(*, native=False):
     paths = NATIVE_DASHBOARD if native else LEGACY_DASHBOARD
     script = read_resource("luci/dashboard.js")
-    # LuCI loads a single view. Keep its data source and inspector independently editable.
+    # LuCI loads a single view. Keep its data source and control modules independently editable.
     script = script.replace("// INSERT TRAFFIC FEED", read_resource("luci/traffic.js"))
-    script = script.replace("// INSERT PORT INSPECTOR", read_resource("luci/inspector.js"))
+    script = script.replace("// INSERT DISPLAY PREFERENCES", read_resource("luci/preferences.js"))
+    script = script.replace("// INSERT PORT SERIES", read_resource("luci/port-series.js"))
+    script = script.replace("// INSERT PERFORMANCE CONTROLS", read_resource("luci/inspector.js"))
     script = script.replace("// INSERT PERFORMANCE FEED", read_resource("luci/performance.js"))
     script = script.replace("// INSERT PORT TABLE", read_resource("luci/ports.js"))
     script = script.replace("// INSERT CHART INTERACTION", read_resource("luci/chart-interaction.js"))
@@ -57,13 +59,13 @@ def settings_source(directory):
     return view_source(
         (directory / "netdiag-settings.js").read_text(encoding="utf-8").replace(
             "// INSERT TIME DISPLAY", read_resource("luci/time-display.js")
-        ),
+        ).replace("// INSERT DISPLAY PREFERENCES", read_resource("luci/preferences.js")),
         settings_styles(directory),
     )
 
 
 def dashboard_styles():
-    parts = ("theme", "dashboard", "chart-interaction", "statistics", "ports", "insights", "dashboard-layout", "usage")
+    parts = ("theme", "dashboard", "chart-interaction", "statistics", "ports", "insights", "dashboard-layout", "usage", "navigation")
     return "\n".join(read_resource(f"luci/{part}.css") for part in parts)
 
 

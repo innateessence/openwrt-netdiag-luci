@@ -43,7 +43,7 @@
 #nd .port-table tbody tr:is(:hover,:focus-within) td.chosen {
  background:color-mix(in srgb,var(--blue) 11%,var(--paper));
 }
-#nd .port-table tbody tr:has([aria-expanded=true]):is(:hover,:focus-within) td {background:transparent}
+#nd .port-table tbody tr:has([aria-pressed=true]):is(:hover,:focus-within) td {background:transparent}
 #nd .port-table .flow.faded {color:var(--muted);font-weight:500}
 #nd .port-table .counter-new {border-radius:3px;animation:nd-counter-emphasis 6s ease-out}
 @keyframes nd-counter-emphasis {
@@ -82,7 +82,7 @@
  #nd .port-table table {width:100% !important;min-width:0 !important}
  #nd .port-table tbody tr:is(:hover,:focus-within) {background:color-mix(in srgb,var(--blue) 6%,var(--paper))}
  #nd .port-table tbody tr:is(:hover,:focus-within) td {background:none}
- #nd .port-table tbody tr:has([aria-expanded=true]):is(:hover,:focus-within) {
+ #nd .port-table tbody tr:has([aria-pressed=true]):is(:hover,:focus-within) {
   background:color-mix(in srgb,var(--blue) 10%,var(--paper));
  }
  #nd .port-table.filtered-columns tbody tr {display:flex;flex-wrap:wrap;gap:4px 5px}

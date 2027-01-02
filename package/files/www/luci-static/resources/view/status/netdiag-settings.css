@@ -81,11 +81,26 @@
   background: var(--healthy);
 }
 
-#nd-settings .nd-columns {
+#nd-settings .nd-settings-overview {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
   gap: 16px;
+}
+
+#nd-settings .nd-general-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#nd-settings .nd-display-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(5, auto);
+}
+
+#nd-settings .nd-general-grid > .cbi-value + .cbi-value,
+#nd-settings .nd-display-grid > .cbi-value:nth-child(n+6) {
+  border-inline-start: 1px solid var(--line);
 }
 
 #nd-settings .cbi-section {
@@ -193,13 +208,17 @@
   gap: 16px;
 }
 
-#nd-settings .nd-columns .cbi-value {
+#nd-settings .nd-general-grid .cbi-value {
+  grid-template-columns: minmax(0, 1fr) minmax(76px, 44%);
+  gap: 12px;
+}
+
+#nd-settings .nd-display-grid .cbi-value {
   grid-template-columns: minmax(0, 1fr) minmax(152px, 48%);
 }
 
-#nd-settings .nd-columns .nd-note {
-  background: var(--soft);
-  border-radius: 0 0 4px 4px;
+#nd-settings .nd-general-grid .nd-toggle {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 #nd-settings .cbi-value-title,
@@ -450,12 +469,18 @@
 }
 
 @container settings (max-width: 740px) {
-  #nd-settings .nd-columns {
+  #nd-settings :is(.nd-general-grid, .nd-display-grid) {
+    grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
+    grid-template-rows: none;
   }
 
-  #nd-settings .nd-columns .cbi-value {
+  #nd-settings .nd-general-grid > .cbi-value + .cbi-value,
+  #nd-settings .nd-display-grid > .cbi-value:nth-child(n+6) {
+    border-inline-start: 0;
+  }
+
+  #nd-settings :is(.nd-general-grid, .nd-display-grid) .cbi-value:not(.nd-toggle) {
     grid-template-columns: minmax(0, 1fr) minmax(230px, 42%);
   }
 
@@ -545,17 +570,20 @@
     padding-inline: 12px;
   }
 
-  #nd-settings .cbi-value,
-  #nd-settings .nd-columns .cbi-value {
+  #nd-settings .cbi-value {
     grid-template-columns: minmax(0, 1fr);
     gap: 7px;
   }
 
-  #nd-settings .nd-columns .nd-toggle,
   #nd-settings .nd-toggle,
   #nd-settings .nd-disable {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 12px;
+  }
+
+  #nd-settings :is(.nd-general-grid, .nd-display-grid) .cbi-value:not(.nd-toggle) {
+    grid-template-columns: minmax(0, 1fr) minmax(144px, 48%);
+    gap: 10px;
   }
 
   #nd-settings .nd-pair {

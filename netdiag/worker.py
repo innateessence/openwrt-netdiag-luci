@@ -18,6 +18,7 @@ from . import retention
 from .accounting import Accounting
 from .hosts import port_hostnames
 from .traffic import TrafficHistory
+from .port_series import PortHistory
 from .windows import LiveWindows
 
 STOP = threading.Event()
@@ -198,6 +199,7 @@ def counters(profile, source=Path("/proc/net/dev")):
 def stream_traffic(profile, identity, scripts=None, extended=None):
     """Take one sample per second independently of the slower checks and LuCI."""
     history = TrafficHistory(profile)
+    series = PortHistory(profile)
     feed = Feed(profile, ProbeStream(profile, scripts / "probe-live" if scripts else None))
     accounting = Accounting(profile)
     deadline = time.monotonic()
@@ -216,6 +218,10 @@ def stream_traffic(profile, identity, scripts=None, extended=None):
                 if STOP.is_set() or read_object(router.RUNTIME / "ready.json") != identity:
                     return
                 history.update(snapshot, splits, warning)
+                try:
+                    series.update(snapshot, (snapshot.get("accounting") or {}).get("aggregate"))
+                except ERRORS + (ArithmeticError,):
+                    snapshot["warning"] = "Port history unavailable. Check free RAM."
                 try:
                     history.store()
                 except OSError:

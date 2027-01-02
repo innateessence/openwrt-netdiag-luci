@@ -39,7 +39,7 @@ class Alerts(unittest.TestCase):
             directory.mkdir(mode=0o700)
         if os.getuid() != 0:
             self.enter(patch.object(native, "secure_config_dir"))
-            self.enter(patch.object(native, "private_dir", side_effect=lambda p: p.mkdir(exist_ok=True)))
+            self.enter(patch.object(native, "private_dir", side_effect=lambda p: p.mkdir(mode=0o700, exist_ok=True)))
         self.profile = dict(native.DEFAULTS, enabled=True)
         native.atomic(native.CONFIG, json.dumps(self.profile))
         alerts.set_destination(URL)

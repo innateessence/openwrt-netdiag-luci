@@ -465,6 +465,7 @@ for (let label in labels) {
     let base='/sys/class/net/'+label+'/', up=value(base+'carrier');
     let speed=up==1 ? value(base+'speed') : null;
     let link={up:up==1, mbps:speed>0 ? speed : null, duplex:up==1 ? text(base+'duplex') : null, delta:{}};
+    if (native) link.carrier=up===1 ? true : up===0 ? false : null;
     let old=prev.ports?.[label], total={}, bytes={};
     for (let k in [...errors,'carrier_changes','rx_bytes','tx_bytes']) {
         let rawCounter=text(base+(k=='carrier_changes' ? k : 'statistics/'+k));
@@ -731,6 +732,7 @@ if (native) {
     sample.ap_id=@ND_AP_ENABLED@ ? '@ND_AP_IP@' : null;
     sample.ap6_id=@ND_AP_IPV6_ENABLED@ ? '@ND_AP_IPV6@' : null;
     sample.startup=startup;
+    sample.port_delta_from=fresh ? prev.ts : null;
     sample.traffic_usage={v:1,from:trafficFresh ? previousTraffic.ts : null,ports:trafficDeltas,wan:wanTrafficDeltas};
     if (type(accounting?.aggregate)=='array' && length(aggregatePorts)==length(accounting.aggregate))
         sample.traffic_aggregate=aggregatePorts;

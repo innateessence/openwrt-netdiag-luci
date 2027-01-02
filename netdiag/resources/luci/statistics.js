@@ -11,6 +11,25 @@ function byteSize(bytes){
 }
 function chartStats(h,mode,ipv6,hidden){
  const [unit,start,...labels]=chartSpec(mode,ipv6);
+ if(counterChart(mode)||mode==='Link'){
+  const link=mode==='Link';
+  const columns=link?['Interface','Last observed','Peak speed']:['Series','Latest','Total','Peak'];
+  const rows=[];
+  for(const [i,label] of labels.entries()){
+   if(hidden.has(i))continue;
+   if(link){
+    const data=(h.portLinkData?.[i]||[]).filter(([a,b])=>a<h.start+h.slots*h.step&&b>h.start);
+    if(data.length){
+     const peak=data.reduce((max,item)=>Math.max(max,item[2]),0);
+     rows.push([selectedInterface==='@all'?label:selectedInterface,portLinkText(data[data.length-1][2]),peak?linkLabel(peak):'—']);
+    }
+   }else{
+    const values=h.rows.map(row=>row[start+i]).filter(Number.isFinite);
+    if(values.length)rows.push([label,val(values[values.length-1],0),val(values.reduce((a,b)=>a+b,0),0),val(Math.max(...values),0)]);
+   }
+  }
+  return rows.length?table(columns,rows,'stats-table'):cap('No measurements in this interval.');
+ }
  const raw=h.step===1&&!h.rows.some(r=>(r.metricResolutions?.[mode]||r.resolution)>1);
  const traffic=mode==='Traffic';
  const loss=mode==='Loss';

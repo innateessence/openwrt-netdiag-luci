@@ -1,255 +1,105 @@
-// Selected interface. Per-second rates and slower diagnostic counters use separate sources.
-const portSeries=[
- {label:'Download',color:trafficColors[0],column:1},
- {label:'Upload',color:trafficColors[1],column:2}
-];
-
-// A subpath per run avoids inventing readings across gaps. A zero length
-// segment with round caps makes an isolated sample visible too.
-function portTrace(rows,series,x,y) {
- let path='',last=null;
- for(const r of rows.values()){
-  const v=r[series.column];
-  if(!Number.isFinite(v))continue;
-  const point=x(r[0]).toFixed(2)+' '+y(v).toFixed(2);
-  path+=(last===r[0]-1?'L'+point:'M'+point+'l0 0');
-  last=r[0];
+// The interface filter belongs to the port charts, including the comparison.
+// Connectivity probes and router sensors never inherit an interface constraint.
+let selectedInterface='@all';
+const chartGroups={
+ Ports:['Traffic','Errors','Drops','Faults','Link'],
+ Connectivity:['Latency','Jitter','Loss','DNS'],
+ Router:['Temperature','Utilization']
+};
+const counterChart=name=>['Errors','Drops','Faults'].includes(name);
+function performanceControls(tabs,selectMetric,selectInterface){
+ const groups=Object.keys(chartGroups);
+ const last={};
+ const group=selectControl('Performance group',groups.map(key=>[key,key]),'Ports',
+  key=>selectMetric(last[key]||chartGroups[key][0]));
+ const device=selectControl('Performance interface',[],selectedInterface,selectInterface);
+ let fingerprint='';
+ function populate(hosts){
+  const options=[['@all','All interfaces']];
+  for(const name of cfg?.monitored_interfaces||[]){
+   const label=hostLabel(hosts,name);
+   options.push([name,label==='Unknown'?name:name+' · '+label]);
+  }
+  const key=JSON.stringify(options);
+  if(key===fingerprint)return;
+  fingerprint=key;
+  const field=device.children[0];
+  field.replaceChildren(...options.map(([value,text])=>{
+   const option=el('option','',text);
+   option.value=value;
+   return option;
+  }));
+  field.value=selectedInterface;
  }
- return svg('path',{d:path,stroke:series.color,'stroke-width':rows.size>1200?1.25:1.7,
-  'stroke-linejoin':'round','stroke-linecap':'round',fill:'none'});
+ function sync(mode,other){
+  const category=groups.find(key=>chartGroups[key].includes(mode));
+  last[category]=mode;
+  group.children[0].value=category;
+  device.hidden=![mode,other].some(name=>chartGroups.Ports.includes(name));
+  device.children[0].value=selectedInterface;
+  for(const b of tabs.children)b.hidden=!chartGroups[category].includes(b.textContent);
+ }
+ return {device,sync,populate,bar:div('metric-bar',group,tabs)};
 }
 
-function drawPortTraffic(plot,{at,rows},minutes,series,probe) {
- // A cold collector fills from the right. Never stretch the samples it
- // already has to fill a longer interval, or bridge a missing second.
- const start=at-minutes*60+1;
- const byTime=new Map();
- let peak=null;
- for(const r of rows){
-  if(r[0]<start||r[0]>at)continue;
-  byTime.set(r[0],r);
-  for(const {column} of series)if(Number.isFinite(r[column]))peak=Math.max(peak,r[column]);
+function unitMenu(root,prefs,onChange){
+ const trigger=el('summary','unit-trigger','Units',ico('chevron'));
+ const body=div('unit-choices');
+ const menu=el('details','unit-menu',trigger,body);
+ const fields={};
+ for(const key of ['trafficUnit','linkUnit']){
+  const label=key==='linkUnit'?'Link unit':'Traffic unit';
+  const input=selectControl(label,displayUnitChoices,prefs.get(key),value=>{
+   prefs.save(key,value);
+   onChange(key,value);
+  });
+  fields[key]=input.children[0];
+  body.append(el('label','',label,input));
  }
- if(peak==null){
-  const scope=trafficScope==='Both'?'traffic':trafficScope;
-  plot.append(div('empty',rows.length?'No '+scope+' rates in this window.':'Waiting for traffic samples…'));
-  return;
- }
- const unit=unitFor(peak);
- const width=Math.floor(plot.getBoundingClientRect().width)||820;
- const height=width<460?190:208,top=10,bottom=height-28,right=width-5;
- const graph=svg('svg',{viewBox:'0 0 '+width+' '+height,role:'img',
-  'aria-label':trafficScope+' traffic · Last '+rangeLabel(minutes)+' · Peak '+speedLabel(peak)});
- plot.append(graph);
- // The domain is the raw maximum of the visible lines. Rounding a label
- // for display never changes the scale or adds headroom above the peak.
- const y=v=>peak?bottom-(bottom-top)*(v/peak):bottom;
- const x=t=>left+(t-start)/(at-start)*(right-left);
- const ticks=[];
- for(let i=0;i<=4;i++){
-  const label=rateTick(rate(peak*i/4,unit),unit,i);
-  const tick=svg('text',{class:'axis-rate',y:bottom-(bottom-top)*i/4+4,'text-anchor':'end'},label);
-  graph.append(tick);
-  ticks.push(tick);
- }
- const left=12+Math.ceil(Math.max(56,...ticks.map(tick=>tick.getComputedTextLength?.()||0)));
- for(const [i,tick] of ticks.entries()){
-  const yy=bottom-(bottom-top)*i/4;
-  tick.setAttribute('x',left-10);
-  graph.append(svg('line',{x1:left,x2:right,y1:yy,y2:yy,stroke:'var(--line)'}));
- }
- graph.append(svg('text',{x:left,y:height-6},stamp(start)),
-  svg('text',{x:right,y:height-6,'text-anchor':'end'},stamp(at)));
- if(!peak)graph.append(svg('text',{x:(left+right)/2,y:(top+bottom)/2-9,'text-anchor':'middle'},'No traffic'));
- for(const line of series)graph.append(portTrace(byTime,line,x,y));
- const markers=svg('g',{}),tip=div('tip');
- tip.hidden=true;
- graph.append(markers);
- plot.append(tip);
- function hide(){
-  probe.time=null;
-  probe.pinned=false;
-  tip.hidden=true;
-  markers.replaceChildren();
- }
- function show(t){
-  if(t<start||t>at){hide();return;}
-  const r=byTime.get(t),xx=x(t);
-  probe.time=t;
-  markers.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)'}));
-  tip.replaceChildren(cap(stamp(t)));
-  if(!r)tip.append('No sample');
-  else for(const {column,color,label} of series){
-   const v=r[column];
-   if(Number.isFinite(v))markers.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:color}));
-   tip.append(row(sp('rowx',dot(color),label),el('strong','',speedLabel(v))));
-  }
-  tip.hidden=false;
-  const preferred=xx>width/2?xx-tip.offsetWidth-10:xx+10;
-  tip.style.left=Math.max(0,Math.min(width-tip.offsetWidth,preferred))+'px';
- }
- function point(e){
-  const px=e.clientX-plot.getBoundingClientRect().left;
-  show(Math.round(start+(at-start)*(px-left)/(right-left)));
- }
- plot.onpointermove=e=>{if(!probe.pinned&&e.pointerType!=='touch')point(e);};
- plot.onpointerdown=e=>{
-  if(probe.pinned&&e.pointerType==='mouse'){hide();return;}
-  probe.pinned=true;
-  point(e);
- };
- plot.onpointerleave=()=>{if(!probe.pinned)hide();};
- plot.onblur=hide;
- plot.onkeydown=e=>{
-  if(e.key==='Escape')hide();
-  if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
-   e.preventDefault();
-   probe.pinned=true;
-   const next=(probe.time??at)+(e.key==='ArrowRight'?1:-1);
-   show(e.key==='Home'?start:e.key==='End'?at:Math.max(start,Math.min(at,next)));
-  }
- };
- if(probe.time!=null)show(probe.time);
-}
-
-function inspector(onSelect) {
- const modes={
-  Traffic:['Mb/s',2,'Download','Upload'],
-  Errors:['count',4,'RX','TX'],
-  Drops:['count',6,'RX','TX'],
-  Faults:['count',8,'CRC Errors','Missed RX','Carrier Δ'],
-  Link:['Mb/s',11,'Negotiated speed']
- };
- let selected=null,history=null,mode='Traffic',revision=0,payload=null,cursor=null,pendingAt=null,paused=false;
- // The one-second ring contains only the latest hour.
- const durations=rollingSizes.filter(n=>n<=60);
- let minutes=Number(preference('portMinutes',durations.map(String),'10'));
- const probe={time:null,pinned:false},visible=[true,true];
- const ranges=durationSelect('Recent traffic range','port-range',minutes,value=>{
-   minutes=value;
-   remember('portMinutes',String(value));
-   clearProbe();
-   paint();
- },durations);
- const heading=title(''),tabs=div('tabsx'),summary=cap(),legend=div('legend'),plot=div('plot port-plot');
- const close=button('close-inspector','Close',()=>choose(null));
- const pause=button('port-chart-refresh','Pause',toggleUpdates,true);
- pause.setAttribute('aria-label','Live port chart updates');
- const controls=div('spread inspector-controls',tabs,ranges);
- const actions=div('rowx port-history-actions',pause,close);
- const panel=div('panel inset section port-history',row(heading,actions),controls,row(legend,summary),plot);
- const feed=createTrafficFeed(()=>{if(selected&&mode==='Traffic')paint();});
- panel.hidden=true;
- plot.tabIndex=0;
- plot.setAttribute('aria-label','Interface history. Use the arrow keys to inspect readings.');
- function clearProbe(){
-  probe.time=null;
-  probe.pinned=false;
- }
- function clearPlot(){
-  plot.onpointermove=plot.onpointerdown=plot.onpointerleave=plot.onblur=plot.onkeydown=null;
-  plot.replaceChildren();
- }
- const lines=portSeries.map(({label,color},i)=>{
-  const swatch=sp('series-line');
-  swatch.style.background=color;
-  return button('',[swatch,label],()=>{
-   visible[i]=!visible[i];
-   if(!visible.some(Boolean))visible[1-i]=true;
-   paint();
-  },true);
+ menu.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){menu.open=false;trigger.focus();}
  });
- function paintTraffic(){
-  const readings=feed.read(minutes);
-  heading.replaceChildren('Recent history',sp('caption',selected+' · '+trafficScope));
-  if(legend.children[0]!==lines[0])legend.replaceChildren(...lines);
-  lines.forEach((line,i)=>line.setAttribute('aria-pressed',String(visible[i])));
-  if(paused)summary.replaceChildren(sp('port-paused','Paused'));
-  else if(readings.warning||!readings.rows.length)summary.replaceChildren(sp(readings.warning?'scope-warning':'',readings.warning||'Collecting…'));
-  else summary.replaceChildren(sp('rowx',dot('var(--green)'),'Live · 1s'));
-  clearPlot();
-  drawPortTraffic(plot,readings,minutes,portSeries.filter((_,i)=>visible[i]),probe);
- }
- function paint(){
-  if(!selected)return;
-  pause.textContent=paused?'Resume':'Pause';
-  pause.title=paused?'Resume port chart updates':'Pause port chart updates';
-  pause.setAttribute('aria-pressed',String(!paused));
-  ranges.hidden=mode!=='Traffic';
-  if(mode==='Traffic'){paintTraffic();return;}
-  heading.replaceChildren('Recent history',sp('caption',selected));
-  if(!history){
-   clearPlot();
-   summary.textContent=paused?'Paused':'';
-   legend.replaceChildren();
-   plot.append(div('empty','Recent history unavailable for this interface.'));
-   return;
-  }
-  const [unit,start,...names]=modes[mode];
-  legend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(colors[i]),name)));
-  summary.textContent=(paused?'Paused · ':'')+history.slots+' min · '+(unit==='count'?'Changes per minute':chartUnit(history,start));
-  cursor=draw(plot,history,selected+' '+mode,new Set(),false,null,modes[mode]);
-  pendingAt=locateIncident(history,pendingAt,cursor,text=>{summary.textContent=text;});
- }
- function setMode(next){
-  mode=next;
-  clearProbe();
-  for(const node of tabs.children)node.setAttribute('aria-pressed',String(node.textContent===mode));
-  const ready=feed.watch(selected,mode==='Traffic'&&!paused);
-  paint();
-  return ready;
- }
- function toggleUpdates(){
-  paused=!paused;
-  revision++;
-  const ready=feed.watch(selected,mode==='Traffic'&&!paused);
-  paint();
-  if(!paused)return Promise.all([ready,load()]);
- }
- for(const key of Object.keys(modes)){
-  tabs.append(button('',key,()=>{
-   pendingAt=null;
-   return setMode(key);
-  },key===mode));
- }
- async function load(){
-  if(!selected||paused)return;
-  const id=++revision;
-  try{
-   const raw=await fs.read(files.hour);
-   if(id!==revision||raw===payload)return;
-   const hour=JSON.parse(raw);
-   if(!sameProfile(cfg,hour.profile)||hour.step!==60||hour.slots!==60||!Array.isArray(hour.ports?.[selected]))throw Error();
-   const slots=hour.port_slots??hour.slots;
-   const start=hour.start+(hour.slots-slots)*60;
-   const rows=hour.ports[selected].map(([ts,rx,tx,...counters])=>{
-    const rates=selected===cfg.wan_interface?[rx,tx]:[tx,rx];
-    return [ts,1,...rates,...counters];
-   });
-   history={step:60,slots:Math.max(2,slots),start:slots===1?start-60:start,rows,at:hour.at};
-   payload=raw;
-   if(mode!=='Traffic')paint();
-  }catch(err){
-   if(id!==revision)return;
-   payload=history=null;
-   if(mode!=='Traffic')paint();
+ const close=e=>{
+  if(root.isConnected===false)document.removeEventListener('pointerdown',close,true);
+  else if(menu.open&&!menu.contains(e.target))menu.open=false;
+ };
+ document.addEventListener?.('pointerdown',close,true);
+ return {menu,sync(){
+  fields.trafficUnit.value=trafficUnit;
+  fields.linkUnit.value=linkUnit;
+ }};
+}
+
+// Column widths track measured time, including the coarser saved intervals.
+function drawCounterBars(g,h,axes,metric,indices,visible,y,palette){
+ const {left,right,bottom,x,at}=axes;
+ const paths=visible.map(()=>'');
+ for(const row of h.rows){
+  const start=Math.max(left,x(at(row[0])-0.5));
+  const end=Math.min(right,x(at(row[0])-0.5+Math.max(1,(row.metricResolutions?.[metric]||h.step)/h.step)));
+  const width=(end-start)/visible.length;
+  for(const [lane,i] of visible.entries()){
+   const value=row[indices[i]];
+   if(!Number.isFinite(value)||value<=0)continue;
+   const xx=Math.min(right-1,start+lane*width);
+   paths[lane]+='M'+xx.toFixed(2)+' '+bottom+'V'+y(value).toFixed(2)+'h'+Math.max(1,width*0.87).toFixed(2)+'V'+bottom+'Z';
   }
  }
- async function choose(port,metric,at){
-  selected=port===selected&&!metric?null:port;
-  pendingAt=at??null;
-  onSelect(selected);
-  revision++;
-  paused=false;
-  panel.hidden=!selected;
-  history=payload=null;
-  if(!selected){clearPlot();return feed.watch(null,false);}
-  visible.fill(true);
-  const ready=setMode(metric||'Traffic');
-  if(mode!=='Traffic')plot.replaceChildren(div('empty','Reading history…'));
-  panel.scrollIntoView?.({block:'nearest'});
-  await Promise.all([ready,load()]);
+ for(const [lane,path] of paths.entries())if(path)
+  g.append(svg('path',{class:'counter-bars',d:path,fill:palette[visible[lane]],opacity:0.86}));
+}
+
+function drawLinkSpeed(g,h,axes,y,unit,color){
+ const {left,right,x,at,bottom}=axes;
+ let previous=null;
+ const position=t=>Math.max(left,Math.min(right,x(at(t)-0.5)));
+ for(const [from,to,speed] of h.portLinkData?.[0]||[]){
+  if(to<=h.start||from>=h.start+h.step*h.slots)continue;
+  const start=position(from),end=position(to);
+  const yy=speed<0?bottom-5:y(rate(speed,unit));
+  const line=previous?.to===from&&previous.speed>=0&&speed>=0?'M'+start+' '+previous.yy+'V'+yy:'M'+start+' '+yy;
+  g.append(svg('path',{d:line+'H'+end,stroke:speed>0?color:speed===0?'var(--red)':'var(--amber)',
+   'stroke-width':2.5,'stroke-dasharray':speed<0?'4 3':'none',fill:'none'}));
+  previous={to,yy,speed};
  }
- return {panel,plot,choose,load,paint,get selected(){return selected;},
-  get pending(){return !!selected&&pendingAt!=null;}};
 }

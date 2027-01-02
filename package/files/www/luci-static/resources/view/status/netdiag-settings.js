@@ -5,6 +5,7 @@
 'require ui';
 
 // INSERT TIME DISPLAY
+// INSERT DISPLAY PREFERENCES
 
 const configPath = '/etc/netdiag/config.json';
 const servicePath = '/tmp/netdiag-app/service.json';
@@ -13,11 +14,10 @@ const interfaceName = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/;
 const validName = name => typeof name === 'string' && name === name.trim() && interfaceName.test(name);
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const sizeDigits = {KB: 3, MB: 6, GB: 9, TB: 12};
-const speedFactors = {'Kb/s': 1000, 'KB/s': 125, 'Mb/s': 1, 'MB/s': 1 / 8, 'Gb/s': 1 / 1000, 'GB/s': 1 / 8000};
-const trafficUnitKey = 'netdiag.trafficUnit';
-const refreshChoices = [0, 1, 2, 3, 5, 10, 15, 30, 60];
+const speedFactors = {'Kb/s': 1000, 'KB/s': 125, 'Mb/s': 1, 'MB/s': 1 / 8, 'Gb/s': 1 / 1000, 'GB/s': 1 / 8000,
+  'KiB/s': 125000 / 1024, 'MiB/s': 125000 / 1024 ** 2, 'GiB/s': 125000 / 1024 ** 3};
 const newFields = {access_point_ipv6: null, wan_download_mbps: 0, wan_upload_mbps: 0};
-const intervals = {ping_interval: [1, 2, 5, 12], dns_interval: [5, 10, 30, 60], rolling_minutes: [1, 5, 10, 15, 30, 60, 360, 720, 1440, 4320, 10080, 43200]};
+const intervals = {ping_interval: [1, 2, 5, 12], dns_interval: [5, 10, 30, 60], rolling_minutes: displayWindowChoices};
 const metrics = {latency: _('Latency'), jitter: _('Jitter'), loss: _('Packet loss'), dns: _('DNS')};
 
 function validMetricDays(days) {
@@ -116,21 +116,11 @@ function parseSize(input, unit) {
   throw new Error(_('Enter a positive size in whole bytes or leave the size blank.'));
 }
 
-function readTrafficUnit() {
-  try {
-    const unit = window.localStorage.getItem(trafficUnitKey);
-    if (unit === 'Auto' || Object.hasOwn(speedFactors, unit)) return unit;
-  } catch (error) {
-    // The view can still change units when the browser blocks storage.
-  }
-  return 'Auto';
-}
-
-function linkSpeedUnit(mbps, selected, base) {
-  if (selected !== 'Auto') return selected;
+function linkSpeedUnit(mbps, selected) {
   // Negotiated link speeds are positive whole megabits per second.
-  if (base === 'bytes') return mbps >= 8000 ? 'GB/s' : mbps >= 8 ? 'MB/s' : 'KB/s';
-  return mbps >= 1000 ? 'Gb/s' : 'Mb/s';
+  if (selected === 'auto-bytes') return mbps >= 8000 ? 'GB/s' : mbps >= 8 ? 'MB/s' : 'KB/s';
+  if (selected === 'auto-bits') return mbps >= 1000 ? 'Gb/s' : 'Mb/s';
+  return selected;
 }
 
 async function readProfile() {
@@ -495,12 +485,12 @@ function ruleControls(data) {
 return view.extend({
   async load() {
     const canWrite = L.hasViewPermission() === true;
-    const config = await readProfile();
+    const [config, display] = await Promise.all([readProfile(), readDisplayPreferences().catch(() => null)]);
     const suggestions = canWrite && ['valid', 'missing', 'invalid'].includes(config.state) ? await readSuggestions() : null;
-    return {config, suggestions, canWrite};
+    return {config, suggestions, display, canWrite};
   },
 
-  async render({config, suggestions, canWrite}) {
+  async render({config, suggestions, display, canWrite}) {
     const configured = E('p', {'class': 'nd-error'});
     const service = E('span', {'role': 'status', 'class': 'nd-service'});
     const form = E('div', {'class': 'cbi-map', 'id': 'nd-settings'}, [
@@ -625,36 +615,42 @@ return view.extend({
     }
 
     function intervalField(key, label, desc, unit) {
-      const display = n => {
-        if (key !== 'rolling_minutes') return n + ' ' + unit;
-        if (n < 60) return n + 'm';
-        return n <= 1440 ? n / 60 + 'h' : n / 1440 + 'd';
-      };
-      return field(key, label, desc, 'select', intervals[key].map(n => [String(n), display(n)]));
+      return field(key, label, desc, 'select', intervals[key].map(n => [String(n), n + ' ' + unit]));
     }
 
-    function interfaceRefreshField() {
-      const label = _('Interface refresh');
-      const id = 'nd-setting-interfaceRefreshSeconds';
-      const storageKey = 'netdiag.interfaceRefreshSeconds';
-      let seconds = 2;
-      try {
-        const stored = window.localStorage.getItem(storageKey);
-        if (refreshChoices.some(n => String(n) === stored)) seconds = Number(stored);
-      } catch (error) {
-        // Fall back to the same defaults the dashboard uses.
-      }
-      const control = select(id, label, refreshChoices.map(n => [String(n), n ? n + ' s' : _('Off')]), seconds);
-      control.addEventListener('change', () => saveLocal(storageKey, control.value));
-      return row(id, label, '', control);
+    const displayFields = {};
+    let savedDisplay = display || {};
+    function displayField(key, label, choices, desc = '') {
+      const id = 'nd-setting-' + key;
+      const control = select(id, label, choices, displayPreferenceValue(key, savedDisplay, profile) ?? '');
+      if (display === null) control.disabled = true;
+      displayFields[key] = control;
+      return row(id, label, desc, control);
     }
 
-    function saveLocal(key, value) {
-      try {
-        window.localStorage.setItem(key, value);
-      } catch (error) {
-        setText(browserNote, _('Browser storage unavailable. Display choices cannot be saved.'));
+    function displayDraft() {
+      return Object.fromEntries(Object.entries(displayFields).map(([key, control]) => [key, control.value]));
+    }
+
+    function displayChanges(draft) {
+      const changes = {};
+      for (const [key, value] of Object.entries(draft)) {
+        if (value === String(displayPreferenceValue(key, savedDisplay, profile) ?? '')) continue;
+        const choice = displayChoices[key].find(valueOfChoice => value === String(valueOfChoice ?? ''));
+        if (choice === undefined) throw new Error(_('Choose a listed display preference.'));
+        changes[key] = choice;
       }
+      return changes;
+    }
+
+    function showSavedDisplay(next, submitted = null) {
+      for (const [key, control] of Object.entries(displayFields)) {
+        const previous = String(displayPreferenceValue(key, savedDisplay, profile) ?? '');
+        if (control.value === (submitted?.[key] ?? previous))
+          control.value = String(displayPreferenceValue(key, next, profile) ?? '');
+      }
+      savedDisplay = next;
+      showPorts();
     }
 
     function amount(id, inputmode, value, placeholder = _('No limit')) {
@@ -679,14 +675,25 @@ return view.extend({
       return E('div', {}, [E('label', {'for': id}, [label, ' ', _('(days)')]), input]);
     });
     const storageNote = E('div', {'class': 'nd-note', 'role': 'status'});
-    const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Traffic units, time format and interface refresh apply to this browser immediately. Save the router auto scale for all browsers.'));
+    const browserNote = E('div', {'class': 'nd-error nd-note', 'role': 'status'});
+    browserNote.hidden = true;
     const alerts = canWrite ? alertControls(suggestions?.alerts) : null;
     const alertRules = canWrite ? ruleControls(suggestions?.alert_rules) : null;
-    const trafficUnit = select('nd-setting-traffic_unit', _('Traffic unit'),
-      [['Auto', _('Auto')], ...Object.keys(speedFactors).map(u => [u, u])], readTrafficUnit());
     const timeFormat = select('nd-setting-timeFormat', _('Time format'),
       [['24', _('24-hour')], ['12', _('12-hour')]], readTimeDisplay());
-    timeFormat.addEventListener('change', () => saveLocal(timeDisplayKey, timeFormat.value));
+    timeFormat.addEventListener('change', () => {
+      if (!canWrite) return;
+      try {
+        window.localStorage.setItem(timeDisplayKey, timeFormat.value);
+        browserNote.hidden = true;
+      } catch (error) {
+        browserNote.hidden = false;
+        setText(browserNote, _('Could not save the time format in this browser.'));
+      }
+    });
+    const windows = displayWindowChoices.map(minutes => [String(minutes), displayWindowLabel(minutes)]);
+    const inheritedWindows = [['', _('Default') + ' (' + displayWindowLabel(profile.rolling_minutes) + ')'], ...windows];
+    const units = displayUnitChoices.map(([value, label]) => [value, _(label)]);
     const ports = new Map();
     const bridgeInfo = E('span', {role: 'status'});
     const portList = E('div', {'class': 'nd-ports'});
@@ -694,19 +701,30 @@ return view.extend({
     let interfaces = suggestions?.interfaces;
 
     form.append(
-      E('div', {'class': 'nd-columns'}, [
-        section(_('General'),
+      E('div', {'class': 'nd-settings-overview'}, [
+        section(_('General'), E('div', {'class': 'nd-general-grid'}, [
           field('enabled', _('Enable monitoring'), '', 'check'),
           intervalField('ping_interval', _('Ping interval'), '', _('s')),
           intervalField('dns_interval', _('DNS interval'), '', _('s')),
-          intervalField('rolling_minutes', _('Rolling window'), '', _('min')),
-          E('div', {'class': 'nd-note'}, _('The rolling window sets how much recent data contributes to live measurements.'))),
+        ])),
         section(_('Display'),
-          row('nd-setting-traffic_unit', _('Traffic unit'), '', trafficUnit),
-          row('nd-setting-timeFormat', _('Time format'), '', timeFormat),
-          field('traffic_auto_base', _('Auto scale (router)'), '', 'select',
-            [['bits', _('Bits per second')], ['bytes', _('Bytes per second')]]),
-          interfaceRefreshField(),
+          ...(display === null ? [E('div', {'class': 'nd-error nd-note', 'role': 'status'},
+            _('Display preferences could not be read. Reload settings to try again.'))] : []),
+          E('div', {'class': 'nd-display-grid'}, [
+            displayField('summaryMinutes', _('Summary window'), inheritedWindows),
+            displayField('reachabilityMinutes', _('Reachability window'), inheritedWindows),
+            displayField('dnsMinutes', _('Local DNS window'), inheritedWindows),
+            displayField('performanceMinutes', _('Performance window'), windows),
+            row('nd-setting-timeFormat', _('Time format'), _('This browser only.'), timeFormat),
+            displayField('trafficUnit', _('Traffic units'), units),
+            displayField('linkUnit', _('Link speed units'), units),
+            displayField('interfaceRefreshSeconds', _('Interface refresh'),
+              displayRefreshChoices.map(seconds => [String(seconds), seconds ? seconds + ' ' + _('s') : _('Off')])),
+            displayField('usageRange', _('Usage range'), [
+              ...displayUsageCalendar.map(([value, label]) => [value, value === 'billing' ? _('Billing cycle') : _(label)]), ...windows,
+            ]),
+            displayField('usageBillingDay', _('Billing cycle start day'), displayChoices.usageBillingDay.map(day => [String(day), String(day)])),
+          ]),
           browserNote),
       ]),
       ...(alerts ? [section(_('Incident alerts'),
@@ -784,7 +802,7 @@ return view.extend({
       if (port.carrier === false) return _('Down');
       if (port.carrier !== true) return _('Unknown');
       if (!Number.isFinite(port.mbps)) return _('Up');
-      const unit = linkSpeedUnit(port.mbps, trafficUnit.value, fields.traffic_auto_base.control.value);
+      const unit = linkSpeedUnit(port.mbps, displayFields.linkUnit.value);
       const speed = port.mbps * speedFactors[unit];
       return Number(speed.toPrecision(8)).toLocaleString(undefined, {maximumSignificantDigits: 8}) + ' ' + unit;
     }
@@ -867,11 +885,7 @@ return view.extend({
         showPorts();
         refreshLinks.disabled = false;
       });
-      fields.traffic_auto_base.control.addEventListener('change', showPorts);
-      trafficUnit.addEventListener('change', () => {
-        saveLocal(trafficUnitKey, trafficUnit.value);
-        showPorts();
-      });
+      displayFields.linkUnit.addEventListener('change', showPorts);
       for (const control of [wan, lan, bridge]) {
         control.addEventListener('input', showPorts);
         control.addEventListener('change', () => {
@@ -884,15 +898,13 @@ return view.extend({
     showPorts();
 
     function readForm() {
-      const next = {};
+      const next = {traffic_auto_base: profile.traffic_auto_base, rolling_minutes: profile.rolling_minutes};
       for (const [key, {control, kind}] of Object.entries(fields))
         next[key] = kind === 'check' ? control.checked : kind === 'number' ? Number(control.value) : control.value.trim();
       for (const [key, choices] of Object.entries(intervals)) {
         next[key] = Number(next[key]);
         if (!choices.includes(next[key])) throw new Error(_('Choose a listed interval or calculation window.'));
       }
-      if (!['bits', 'bytes'].includes(next.traffic_auto_base))
-        throw new Error(_('Choose bits or bytes for automatic traffic units.'));
       next.access_point_ipv4 = next.access_point_ipv4 || null;
       next.access_point_ipv6 = next.access_point_ipv6 || null;
       if (next.access_point_ipv4 && !validIPv4(next.access_point_ipv4))
@@ -961,7 +973,8 @@ return view.extend({
     }
     let savedSnapshot = snapshot(), watching = false;
     function dirty() {
-      return form.isConnected !== false && (snapshot() !== savedSnapshot || alerts?.dirty() || alertRules?.dirty());
+      return form.isConnected !== false && (snapshot() !== savedSnapshot || alerts?.dirty() || alertRules?.dirty() ||
+        Object.entries(displayDraft()).some(([key, value]) => value !== String(displayPreferenceValue(key, savedDisplay, profile) ?? '')));
     }
     function leave(event) {
       if (!dirty()) return;
@@ -994,15 +1007,28 @@ return view.extend({
       updateSave();
       setText(status, _('Validating and applying…'));
       try {
-        const next = readForm();
         const submitted = snapshot();
+        const submittedDisplay = displayDraft();
+        const changes = displayChanges(submittedDisplay);
+        const displayPatch = Object.keys(changes).length ? displayPreferencePatch(changes, savedDisplay) : null;
+        if (displayPatch && !repairing && submitted === savedSnapshot && !alerts.dirty() && !alertRules?.dirty()) {
+          const saved = await writeDisplayPreferences(changes, savedDisplay);
+          showSavedDisplay(saved, submittedDisplay);
+          setText(status, _('Display preferences saved.'));
+          ui.addNotification(null, E('p', {}, [status.textContent]), 'info');
+          return;
+        }
+        const next = readForm();
         const rules = alertRules?.changes();
         const submittedRules = alertRules?.snapshot();
         const revision = alerts.revision;
         const change = await alerts.change();
-        const request = {...next, ...change, ...(rules ? {alert_rules: rules} : {})};
+        const request = {...next, ...change, ...(rules ? {alert_rules: rules} : {}),
+          ...(displayPatch ? {display_preferences: displayPatch} : {})};
         const result = await fs.exec(controller, [repairing ? 'repair' : 'apply', JSON.stringify(request)]);
+        if (result.code === 2) throw displayPreferenceError(result);
         if (result.code !== 0) throw new Error((result.stderr || result.stdout || _('Validation failed')).trim());
+        if (displayPatch) showSavedDisplay(parseDisplayPreferences(result.stdout), submittedDisplay);
         repairing = false;
         configuredState = 'valid';
         configuredProfile = next;
@@ -1019,7 +1045,16 @@ return view.extend({
         syncDirty();
         await Promise.all([refreshService(), refreshedAlerts]);
       } catch (error) {
-        setText(status, String(error.message || error));
+        let message = String(error.message || error);
+        if (error.conflict) {
+          try {
+            showSavedDisplay(await readDisplayPreferences());
+            message = _('Display preferences changed in another session. Review your edits, then save again.');
+          } catch (readError) {
+            message = _('Display preferences changed in another session and could not be reloaded.');
+          }
+        }
+        setText(status, message);
         ui.addNotification(null, E('p', {}, [status.textContent]), 'error');
         await refreshService();
       } finally {

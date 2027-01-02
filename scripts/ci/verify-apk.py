@@ -106,6 +106,8 @@ def check_payload(package, apk, archive_files):
         'usr/share/netdiag/netdiag/worker.py',
         'usr/share/netdiag/netdiag/alerts.py',
         'usr/share/netdiag/netdiag/hosts.py',
+        'usr/share/netdiag/netdiag/port_series.py',
+        'usr/share/netdiag/netdiag/preferences.py',
         'usr/share/netdiag/netdiag/retention.py',
         'usr/share/netdiag/netdiag/resources/collector/compute.uc',
         'usr/share/netdiag/netdiag/resources/charts/rollup.uc',
@@ -131,7 +133,8 @@ def check_payload(package, apk, archive_files):
             expect(attrs.st_uid == attrs.st_gid == 0, f'wrong extracted owner for {name}')
         styles = ROOT / 'netdiag/resources/luci'
         palette = (styles / 'theme.css').read_bytes()
-        parts = ('theme', 'dashboard', 'chart-interaction', 'statistics', 'ports', 'insights', 'dashboard-layout', 'usage')
+        parts = ('theme', 'dashboard', 'chart-interaction', 'statistics', 'ports', 'insights',
+                 'dashboard-layout', 'usage', 'navigation')
         bundled = b'\n'.join((styles / f'{part}.css').read_bytes() for part in parts)
         expect((root / view_base / 'netdiag-app.css').read_bytes() == bundled,
                'wrong dashboard theme or stylesheet')
@@ -141,6 +144,7 @@ def check_payload(package, apk, archive_files):
                 content = palette + content
             if name == f'{view_base}/netdiag-settings.js':
                 content = content.replace(b'// INSERT TIME DISPLAY', (styles / 'time-display.js').read_bytes())
+                content = content.replace(b'// INSERT DISPLAY PREFERENCES', (styles / 'preferences.js').read_bytes())
                 digest = hashlib.sha256(palette + source.with_suffix('.css').read_bytes()).hexdigest()[:16]
                 content = content.replace(b'@ND_CSS_REVISION@', digest.encode())
             expect((root / name).read_bytes() == content, f'wrong content for {name}')
@@ -155,9 +159,10 @@ def check_payload(package, apk, archive_files):
         paths = (root / bookkeeping).read_text().splitlines()
         expect(paths == sorted('/' + name for name in expected - {bookkeeping}),
                'OpenWrt package file list differs from the packaged files')
-        keep = (root / 'lib/upgrade/keep.d/netdiag').read_text()
-        expect(keep == '/etc/netdiag/config.json\n/etc/netdiag/ntfy.url\n/etc/netdiag/alert-rules.json\n',
-               'firmware backups must include the private profile and notification destination')
+        keep = (root / 'lib/upgrade/keep.d/netdiag').read_text().splitlines()
+        expect(keep == ['/etc/netdiag/config.json', '/etc/netdiag/display.json',
+                        '/etc/netdiag/ntfy.url', '/etc/netdiag/alert-rules.json'],
+               'firmware backups must include the profile, display preferences and notification settings')
         for name in ('usr/libexec/netdiag-run', 'usr/sbin/netdiagctl'):
             with (root / name).open('rb') as stream:
                 expect(stream.readline() == b'#!/usr/bin/python3\n',

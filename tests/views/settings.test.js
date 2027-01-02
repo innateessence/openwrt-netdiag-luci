@@ -16,6 +16,8 @@ const button = (root, label) => root.walk().find(node => node.tagName === 'butto
 const field = (root, key) => root.walk().find(node => node.attributes.id === 'nd-setting-' + key);
 const byId = (root, id) => root.walk().find(node => node.attributes.id === id);
 const writes = view => view.calls.filter(call => call[0] === 'exec' && ['repair', 'apply'].includes(call[2][0]));
+const displayPath = '/etc/netdiag/display.json';
+const displayWrites = view => view.calls.filter(call => call[0] === 'exec' && call[2][0] === 'preferences');
 
 const noAlerts = {configured: false, pending: 0, capacity: 1024, state: 'idle', overflow: 0, retry_seconds: 0};
 
@@ -212,16 +214,27 @@ test('a read-only session disables every editing control and makes no exec reque
   }
 });
 
-function editView(config, links = members, storage) {
-  const files = {[paths.config]: config};
+function editView(config, links = members, storage, display) {
+  const files = {[paths.config]: config, [displayPath]: display};
   return createView('settings', files, {
     write: true, storage,
     exec(args) {
       if (args[0] === 'suggest') return suggestions(links, defaults);
       const saved = JSON.parse(args[1]);
+      const patch = args[0] === 'preferences' ? saved : saved.display_preferences;
+      if (patch) {
+        const current = {...files[displayPath]};
+        for (const [key, value] of Object.entries(patch.changes)) {
+          if (value === null) delete current[key];
+          else current[key] = value;
+        }
+        files[displayPath] = current;
+        if (args[0] === 'preferences') return {code: 0, stdout: JSON.stringify(current)};
+        delete saved.display_preferences;
+      }
       files[paths.config] = saved;
       files[paths.service] = {...disabled, profile: saved};
-      return {code: 0};
+      return {code: 0, stdout: patch ? JSON.stringify(files[displayPath]) : ''};
     },
   });
 }
@@ -317,55 +330,64 @@ test('invalid retention and name fields never silently disable a limit or save',
   }
 });
 
-test('settings use the dashboard link unit without modifying the speed in the profile', async () => {
-  const store = new Map([['netdiag.trafficUnit', 'GB/s']]);
-  const view = editView(defaults, members, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
+test('traffic and link units are separate router choices saved without applying the collector profile', async () => {
+  const view = editView(defaults, members, null, {trafficUnit: 'GB/s', linkUnit: 'Mb/s'});
   const root = await view.render();
-  assert.match(root.visibleText, /0\.3125 GB\/s/);
-  field(root, 'traffic_unit').value = 'MB/s';
-  field(root, 'traffic_unit').listeners.change();
+  assert.equal(field(root, 'trafficUnit').value, 'GB/s');
+  assert.match(root.visibleText, /2,?500 Mb\/s/);
+  field(root, 'trafficUnit').value = 'Kb/s';
+  assert.match(root.visibleText, /2,?500 Mb\/s/);
+  field(root, 'linkUnit').value = 'MB/s';
+  field(root, 'linkUnit').listeners.change();
   assert.match(root.visibleText, /312\.5 MB\/s/);
-  assert.equal(store.get('netdiag.trafficUnit'), 'MB/s');
+  assert.equal(displayWrites(view).length, 0);
   await button(root, 'Save & Apply').listeners.click();
-  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+  assert.equal(writes(view).length, 0);
+  assert.deepEqual(JSON.parse(displayWrites(view)[0][2][1]), {
+    changes: {trafficUnit: 'Kb/s', linkUnit: 'MB/s'}, expected: {trafficUnit: 'GB/s', linkUnit: 'Mb/s'},
+  });
+  assert.match(root.visibleText, /Display preferences saved/);
 });
 
-test('Auto previews each negotiated rate in the selected base and saves only the router preference', async () => {
+test('legacy auto base migrates for traffic while links default to bits and preview either scale', async () => {
   const links = [...members, {name: 'eth4', carrier: true, mbps: 10000}, {name: 'eth5', carrier: true, mbps: 1}];
-  const store = new Map();
-  const view = editView(defaults, links, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
+  const view = editView({...defaults, traffic_auto_base: 'bytes'}, links);
   const root = await view.render();
-  const unit = field(root, 'traffic_unit');
-  const base = field(root, 'traffic_auto_base');
-  assert.equal(unit.value, 'Auto');
-  assert.equal(base.value, 'bits');
+  const unit = field(root, 'linkUnit');
+  assert.equal(field(root, 'trafficUnit').value, 'auto-bytes');
+  assert.equal(field(root, 'traffic_auto_base'), undefined);
+  assert.equal(unit.value, 'auto-bits');
+  assert.deepEqual(unit.children.map(option => option.attributes.value),
+    ['auto-bits', 'auto-bytes', 'Kb/s', 'KB/s', 'Mb/s', 'MB/s', 'Gb/s', 'GB/s', 'KiB/s', 'MiB/s', 'GiB/s']);
   assert.match(root.visibleText, /2\.5 Gb\/s/);
   assert.match(root.visibleText, /10 Gb\/s/);
-  base.value = 'bytes';
-  base.listeners.change();
+  unit.value = 'auto-bytes';
+  unit.listeners.change();
   assert.match(root.visibleText, /312\.5 MB\/s/);
   assert.match(root.visibleText, /1\.25 GB\/s/);
   assert.match(root.visibleText, /125 KB\/s/);
   unit.value = 'Mb/s';
   unit.listeners.change();
   assert.match(root.visibleText, /2,?500 Mb\/s/);
-  unit.value = 'Auto';
+  unit.value = 'MiB/s';
   unit.listeners.change();
-  assert.equal(store.get('netdiag.trafficUnit'), 'Auto');
+  assert.match(root.visibleText, /298\.02322 MiB\/s/);
+  unit.value = 'auto-bytes';
+  unit.listeners.change();
   await button(root, 'Save & Apply').listeners.click();
-  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, traffic_auto_base: 'bytes'});
-  assert.equal(field(await view.render(), 'traffic_auto_base').value, 'bytes');
+  assert.equal(writes(view).length, 0);
+  assert.equal(field(await view.render(), 'linkUnit').value, 'auto-bytes');
 });
 
-test('probe intervals, live window and saved history limits round-trip independently', async () => {
-  const config = {...defaults, metric_days: {dns: 9, jitter: 7}};
+test('probe intervals, legacy defaults and saved history limits round-trip independently', async () => {
+  const config = {...defaults, rolling_minutes: 60, traffic_auto_base: 'bytes', metric_days: {dns: 9, jitter: 7}};
   const view = editView(config);
   const root = await view.render();
   assert.match(root.visibleText, /History by measurement/);
   assert.equal(field(root, 'metric_days-dns').value, '9');
   assert.equal(field(root, 'metric_days-latency').value, '');
   for (const [key, choices, initial] of [
-    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10], ['rolling_minutes', [1, 5, 10, 15, 30, 60, 360, 720, 1440, 4320, 10080, 43200], 5],
+    ['ping_interval', [1, 2, 5, 12], 1], ['dns_interval', [5, 10, 30, 60], 10],
   ]) {
     assert.equal(field(root, key).value, String(initial));
     assert.deepEqual(field(root, key).children.map(option => Number(option.attributes.value)), choices);
@@ -375,11 +397,64 @@ test('probe intervals, live window and saved history limits round-trip independe
   field(root, 'metric_days-loss').value = '1';
   field(root, 'metric_days-jitter').value = ' ';
   await button(root, 'Save & Apply').listeners.click();
-  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...defaults, ping_interval: 12,
-    dns_interval: 60, rolling_minutes: 43200, metric_days: {latency: 365000, loss: 1, dns: 9}});
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), {...config, ping_interval: 12,
+    dns_interval: 60, metric_days: {latency: 365000, loss: 1, dns: 9}});
   for (const key of ['latency', 'jitter', 'dns', 'loss']) field(root, 'metric_days-' + key).value = '';
   await button(root, 'Save & Apply').listeners.click();
   assert.deepEqual(JSON.parse(writes(view)[1][2][1]).metric_days, {});
+});
+
+test('section ranges use all supported windows and can return to the inherited profile window', async () => {
+  const view = editView({...defaults, rolling_minutes: 60}, members, null, {reachabilityMinutes: 720});
+  const root = await view.render();
+  const windows = [1, 5, 10, 15, 30, 60, 360, 720, 1440, 4320, 10080, 43200].map(String);
+  for (const key of ['summaryMinutes', 'reachabilityMinutes', 'dnsMinutes', 'performanceMinutes']) {
+    const control = field(root, key);
+    const inherited = key !== 'performanceMinutes';
+    assert.deepEqual(control.children.map(option => option.attributes.value), inherited ? ['', ...windows] : windows);
+    if (inherited) assert.match(control.children[0].textContent, /Default \(1h\)/);
+    assert.equal(control.value, key === 'reachabilityMinutes' ? '720' : inherited ? '' : '1440');
+  }
+  field(root, 'summaryMinutes').value = '43200';
+  field(root, 'reachabilityMinutes').value = '';
+  field(root, 'usageRange').value = 'billing';
+  field(root, 'usageBillingDay').value = '31';
+  field(root, 'ping_interval').value = '2';
+  await button(root, 'Save & Apply').listeners.click();
+  const saved = JSON.parse(writes(view)[0][2][1]);
+  assert.equal(saved.ping_interval, 2);
+  assert.equal(saved.rolling_minutes, 60);
+  assert.deepEqual(saved.display_preferences, {
+    changes: {summaryMinutes: 43200, reachabilityMinutes: null, usageRange: 'billing', usageBillingDay: 31},
+    expected: {summaryMinutes: null, reachabilityMinutes: 720, usageRange: null, usageBillingDay: null},
+  });
+  assert.equal(displayWrites(view).length, 0);
+  assert.equal(field(await view.render(), 'reachabilityMinutes').value, '');
+});
+
+test('a display conflict refreshes saved values and preserves the draft until the next explicit save', async () => {
+  const files = {[paths.config]: defaults, [displayPath]: {summaryMinutes: 15, dnsMinutes: 30}};
+  const view = createView('settings', files, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions();
+      assert.equal(args[0], 'preferences');
+      const {changes, expected} = JSON.parse(args[1]);
+      if (expected.summaryMinutes !== files[displayPath].summaryMinutes) return {code: 2};
+      files[displayPath] = {...files[displayPath], ...changes};
+      return {code: 0, stdout: JSON.stringify(files[displayPath])};
+    },
+  });
+  const root = await view.render();
+  field(root, 'summaryMinutes').value = '1440';
+  files[displayPath] = {summaryMinutes: 720, dnsMinutes: 360};
+  await button(root, 'Save & Apply').listeners.click();
+  assert.match(root.visibleText, /changed in another session/);
+  assert.equal(field(root, 'summaryMinutes').value, '1440');
+  assert.equal(field(root, 'dnsMinutes').value, '360');
+  assert.deepEqual(files[displayPath], {summaryMinutes: 720, dnsMinutes: 360});
+  await button(root, 'Save & Apply').listeners.click();
+  assert.deepEqual(files[displayPath], {summaryMinutes: 1440, dnsMinutes: 360});
 });
 
 test('invalid per-measurement limits and unsupported live choices never reach apply', async () => {
@@ -387,8 +462,8 @@ test('invalid per-measurement limits and unsupported live choices never reach ap
   const root = await view.render();
   for (const [key, bad] of [
     ['metric_days-latency', '0'], ['metric_days-dns', '1.5'], ['metric_days-jitter', '365001'],
-    ['metric_days-loss', '-1'], ['metric_days-loss', '1e2'], ['traffic_auto_base', 'unknown'],
-    ['ping_interval', '3'], ['dns_interval', '1'], ['rolling_minutes', '90'],
+    ['metric_days-loss', '-1'], ['metric_days-loss', '1e2'], ['trafficUnit', 'unknown'],
+    ['ping_interval', '3'], ['dns_interval', '1'], ['summaryMinutes', '90'], ['usageBillingDay', '32'],
   ]) {
     const control = field(root, key);
     const valid = control.value;
@@ -482,21 +557,24 @@ test('rejects unusable AP addresses and invalid WAN speeds before applying', asy
   assert.equal(writes(view).length, 0);
 });
 
-test('interface refresh is an independent browser setting', async () => {
+test('interface refresh is an independent router choice', async () => {
   const store = new Map([['netdiag.refreshSeconds', '30'], ['netdiag.interfaceRefreshSeconds', '0']]);
-  const view = editView(defaults, members, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
+  const view = editView(defaults, members, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)},
+    {interfaceRefreshSeconds: 10});
   const root = await view.render();
   assert.equal(field(root, 'refreshSeconds'), undefined);
   const ports = field(root, 'interfaceRefreshSeconds');
   assert.deepEqual(ports.children.map(option => Number(option.attributes.value)), [0, 1, 2, 3, 5, 10, 15, 30, 60]);
-  assert.equal(ports.value, '0');
+  assert.equal(ports.value, '10');
   ports.value = '1';
-  ports.listeners.change();
   assert.equal(store.get('netdiag.refreshSeconds'), '30');
-  assert.equal(store.get('netdiag.interfaceRefreshSeconds'), '1');
+  assert.equal(store.get('netdiag.interfaceRefreshSeconds'), '0');
   assert.equal(writes(view).length, 0);
   await button(root, 'Save & Apply').listeners.click();
-  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+  assert.equal(writes(view).length, 0);
+  assert.deepEqual(JSON.parse(displayWrites(view)[0][2][1]), {
+    changes: {interfaceRefreshSeconds: 1}, expected: {interfaceRefreshSeconds: 10},
+  });
 });
 
 test('a masked ntfy topic is staged privately, never stored in command arguments, and blank preserves it', async () => {

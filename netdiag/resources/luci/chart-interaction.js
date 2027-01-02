@@ -39,6 +39,35 @@ function chartViewport(){
   set([start,start+width],false);
   return true;
  }
+ function canSlide(h,direction){
+  if(!h||!direction)return false;
+  const [start,end]=range||extent(h);
+  if(!range&&h.slots*h.step>=2592000)return false;
+  return direction<0?start>chartEnd(h)-2591999:end<chartEnd(h);
+ }
+ function slide(h,amount){
+  if(!canSlide(h,amount))return false;
+  const [start,end]=range||extent(h);
+  const latest=chartEnd(h),width=end-start;
+  const offset=Math.sign(amount)*Math.max(1,Math.round(Math.abs(amount)));
+  const next=Math.min(latest-width,Math.max(latest-2591999,start+offset));
+  if(next===start)return false;
+  if(next+width===latest&&!past.length){state.reset();return true;}
+  // Refresh only newly exposed data. The frozen portion stays anchored
+  // even if more samples arrived while browsing.
+  if(snapshot&&next+width>chartEnd(snapshot)&&h.step===snapshot.step){
+   const rows=[...snapshot.rows.filter(row=>row[0]<h.start),...h.rows];
+   const slots=h.slots+Math.round((h.start-snapshot.start)/h.step);
+   const portLinkData=h.portLinkData?.map((lane,i)=>[
+    ...(snapshot.portLinkData?.[i]||[]).filter(([from])=>from<h.start)
+      .map(([from,to,value])=>[from,Math.min(h.start,to),value]),...lane
+   ]);
+   snapshot={...h,rows,slots,start:snapshot.start,portLinkData};
+  }
+  snapshot??=h;
+  set([next,next+width],false);
+  return true;
+ }
  function back(){
   if(!past.length)return false;
   set(past.pop(),false);
@@ -53,7 +82,7 @@ function chartViewport(){
    range=detail=snapshot=null;past.length=0;
    state.pinned=false;state.dragging=false;state.marker=state.hoverMarker=null;
   },
-  choose,zoom,pan,back,
+  choose,zoom,pan,back,slide,canSlide,
   source:h=>snapshot||h,
   replaceSource(h){
    snapshot=range?h:null;
@@ -80,7 +109,7 @@ function chartViewport(){
     const width=r.resolution||h.step;
     if(detail&&r[0]<until&&r[0]+width>first)continue;
     if(width>step){
-     const saved=r.slice();
+     const saved=Object.assign(r.slice(),r);
      saved.resolution=width;
      saved.dnsFailed=r.dnsFailed;
      saved.metricResolutions=r.metricResolutions;
@@ -89,7 +118,7 @@ function chartViewport(){
    }
    for(const r of detail?.rows||[])if(r[0]>=start&&r[0]<=end)rows.set(r[0],r);
    const visible=Array.from(rows.values()).sort((a,b)=>a[0]-b[0]);
-   return {...latest,start,step,slots,rows:visible,coarse,
+   return {...latest,start,step,slots,rows:visible,coarse,portLinkData:detail?.portLinkData||h.portLinkData,
     probes4:visible.reduce((sum,r)=>sum+(r[39]??r[1]??0),0)};
   }
  };
@@ -199,6 +228,8 @@ function chartAnnotations(report,h,metric,ipv6){
    if(previous?.until==null)incidents.set(event,{...active,key,until:report.ts,active:true});
   }
   for(const [key,item] of incidents){
+   const port=item.key.match(/^(.+)_(link|errors|drops|flaps)$/)?.[1];
+   if(port&&selectedInterface!=='@all'&&chartGroups.Ports.includes(metric)&&selectedInterface!==port)continue;
    // Do not associate an incident from a retired target with the current profile.
    if(item.wan_interface&&item.wan_interface!==cfg.wan_interface||
       item.ap_id&&item.ap_id!==(item.key==='ap6'?cfg.access_point_ipv6:cfg.access_point_ipv4)||
@@ -231,7 +262,7 @@ function chartAnnotations(report,h,metric,ipv6){
  const [,column]=chartSpec(metric,ipv6);
  let last=null,width=0;
  const gaps=[];
- for(const r of h.rows){
+ if(metric!=='Link')for(const r of h.rows){
   if(!sampleCount(r,metric,ipv6)&&
      !names.some((_,i)=>Number.isFinite(chartValue(r,metric,ipv6,i,chartColumn(metric,column,ipv6,i)))))continue;
   if(last!=null){
@@ -317,6 +348,7 @@ function drawAnnotations(node,g,items,axes,interaction,focusedMarker){
 
 function chartGestures(node,g,h,axes,cursor,interaction){
  const {left,right,top,bottom}=axes;
+ node.chartAxes=axes;
  const {state}=interaction;
  const selection=svg('rect',{class:'chart-selection',y:top,height:bottom-top,visibility:'hidden','aria-hidden':'true'});
  g.append(selection);
@@ -334,8 +366,11 @@ function chartGestures(node,g,h,axes,cursor,interaction){
  node.onpointerdown=e=>{
   if(e.button>0||e.isPrimary===false||drag||marker(e))return;
   if(!Number.isFinite(e.clientX))return;
+  const rect=node.getBoundingClientRect();
+  if(e.clientX<rect.left+left||e.clientX>rect.left+right||
+     e.clientY<rect.top+top||e.clientY>rect.top+bottom)return;
   const x=point(e);
-  drag={x,clientX:e.clientX,y:e.clientY,id:e.pointerId,pan:e.shiftKey&&!!state.range,moved:false};
+  drag={x,clientX:e.clientX,y:e.clientY,id:e.pointerId,pan:e.shiftKey||e.pointerType==='touch',moved:false};
   state.dragging=true;
   if(e.pointerId!=null)node.setPointerCapture?.(e.pointerId);
  };
@@ -392,10 +427,116 @@ function chartGestures(node,g,h,axes,cursor,interaction){
   }
   if(e.key==='+'||e.key==='='){e.preventDefault();return interaction.zoom();}
   if(e.key==='-'||e.key==='Backspace'){e.preventDefault();return interaction.back();}
-  if(e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)&&state.range){
+  if(e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)){
    e.preventDefault();
-   return interaction.pan(state.span/3*(e.key==='ArrowLeft'?-1:1));
+   return interaction.pan((state.span||end-h.start)/3*(e.key==='ArrowLeft'?-1:1));
   }
   return cursor.key(e);
  };
+}
+
+// Lock wheel ownership on the first event, including events above the plot.
+// Replacing SVG children on refresh must not reset the gesture or its tail.
+function chartWheel(root,nodes,canMove,span,move){
+ let last=-Infinity,owner=null,horizontal=false,pending=0,fractional=0,scheduled=false;
+ function flush(){
+  scheduled=false;
+  const amount=pending;
+  pending=0;
+  if(amount&&root.isConnected!==false)move(amount);
+ }
+ function hit(event){
+  return nodes.find(node=>{
+   if(!node.contains(event.target)||!node.chartAxes)return false;
+   const {left,right,top,bottom}=node.chartAxes,rect=node.getBoundingClientRect();
+   const x=event.clientX-rect.left,y=event.clientY-rect.top;
+   return x>=left&&x<=right&&y>=top&&y<=bottom;
+  });
+ }
+ function wheel(e){
+  if(root.isConnected===false){
+   document.removeEventListener('wheel',wheel,true);
+   return;
+  }
+  if(!e.deltaX&&!e.deltaY)return;
+  const start=e.timeStamp-last>250||e.timeStamp<last;
+  last=e.timeStamp;
+  if(start){
+   horizontal=Math.abs(e.deltaX)>Math.abs(e.deltaY);
+   fractional=0;
+  }
+  const delta=horizontal?e.deltaX:e.deltaY;
+  if(e.ctrlKey||e.metaKey||e.altKey||e.defaultPrevented){owner=null;return;}
+  if(start)owner=delta&&e.cancelable&&canMove(delta)?hit(e):null;
+  if(!owner||!owner.chartAxes)return;
+  if(e.cancelable)e.preventDefault();
+  const {left,right}=owner.chartAxes;
+  const width=Math.max(320,right-left);
+  const pixels=delta*(e.deltaMode===1?16:e.deltaMode===2?width:1);
+  fractional+=span()*pixels*(horizontal?1:0.56)/width;
+  const seconds=Math.trunc(fractional);
+  fractional-=seconds;
+  pending+=seconds;
+  if(!pending)return;
+  if(!scheduled){
+   scheduled=true;
+   if(window.requestAnimationFrame)window.requestAnimationFrame(flush);
+   else flush();
+  }
+ }
+ document.addEventListener?.('wheel',wheel,{capture:true,passive:false});
+ return wheel;
+}
+
+// A browsing session loads each older tier at most once. Prefer fine points
+// where available and never stretch a coarse average into fake 1 s readings.
+function historyBrowser(){
+ const cache=new Map();
+ function get(minutes,frame,read){
+  if(!cache.has(minutes)){
+   const load=async()=>{
+    const feed=performanceFeed(),ports=portSeriesFeed();
+    if(frame)feed.accept(frame);
+    const file=files[{60:'hour',1440:'day',10080:'week',43200:'month'}[minutes]];
+    let base=null;
+    try{
+     const obj=JSON.parse(await fs.read(file));
+     if([2,3].includes(obj.version)&&obj.slots&&obj.step&&Array.isArray(obj.rows)&&
+        (!native||sameProfile(cfg,obj.profile)))base=obj;
+    }catch(err){ /* A live stream can cover this interval by itself. */ }
+    return native?read(feed,ports,minutes,base):base;
+   };
+   cache.set(minutes,load().catch(()=>null));
+  }
+  return cache.get(minutes);
+ }
+ function prepend(source,old){
+  if(!old||old.start>=source.start)return source;
+  const width=source.step;
+  const before=old.rows.filter(row=>row[0]+(row.resolution||old.step)<=source.start);
+  const rows=before.map(row=>{
+   if(old.step===width)return row;
+   const copy=Object.assign(row.slice(),row);
+   copy.resolution=row.resolution||old.step;
+   return copy;
+  });
+  const start=old.start;
+  const portLinkData=old.portLinkData?.map((lane,i)=>[
+   ...lane.filter(([a])=>a<source.start).map(([a,b,v])=>[a,Math.min(b,source.start),v]),
+   ...(source.portLinkData?.[i]||[]).filter(([,b])=>b>source.start).map(([a,b,v])=>[Math.max(a,source.start),b,v])
+  ])||source.portLinkData;
+  return {...source,start,slots:source.slots+Math.ceil((source.start-start)/width),
+    rows:[...rows,...source.rows],portLinkData};
+ }
+ async function extend(source,range,frame,read){
+  const age=Math.max(0,source.at-range[0]);
+  for(const minutes of [60,1440,10080,43200]){
+   if(range[0]>=source.start||source.at-source.start>=minutes*60-source.step)continue;
+   const old=await get(minutes,frame,read);
+   source=prepend(source,old);
+   if(age<minutes*60)break;
+  }
+  return source;
+ }
+ return {extend,get,clear(){cache.clear();}};
 }

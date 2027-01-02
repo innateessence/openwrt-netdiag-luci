@@ -220,6 +220,28 @@ def main():
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                     page.locator('.nd-alert-rules > summary').click()
                 if tab == 'dashboard' and uplink and speedtest:
+                    # Wheel input is owned by the element where the gesture began.
+                    page.set_viewport_size({'width': 1280, 'height': 1000})
+                    plot = page.locator('.performance .plot:not(.comparison)')
+                    follow = page.get_by_role('button', name='Return to live range', exact=True)
+                    plot.hover()
+                    page.mouse.wheel(-120, 0)
+                    expect(follow).to_be_visible()
+                    follow.click()
+                    expect(follow).to_be_hidden()
+                    page.wait_for_timeout(300)
+                    page.locator('.headrow').hover()
+                    page.mouse.wheel(0, 40)
+                    plot.hover()
+                    page.mouse.wheel(0, -60)
+                    page.wait_for_timeout(120)
+                    expect(follow).to_be_hidden()
+                    page.wait_for_timeout(280)
+                    plot.hover()
+                    page.mouse.wheel(0, -120)
+                    expect(follow).to_be_visible()
+                    plot.dblclick()
+                    expect(follow).to_be_hidden()
                     # Exercise the expanded states on phone, tablet and desktop.
                     page.locator('.layout-customize').click()
                     for width in (320, 390, 768, 1280):
@@ -248,7 +270,10 @@ def main():
                         page.set_viewport_size({'width': width, 'height': 1000})
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                     units = page.get_by_label('Traffic unit', exact=True)
+                    page.locator('.unit-trigger').click()
                     units.select_option('MB/s')
+                    page.get_by_label('Link unit', exact=True).select_option('Gb/s')
+                    page.locator('.unit-trigger').click()
                     scope = page.get_by_role('group', name='Traffic scope')
                     for value, series in [('LAN', 'LAN'), ('Both', 'Total'), ('WAN', 'WAN')]:
                         scope.get_by_role('button', name=value, exact=True).click()
@@ -261,28 +286,39 @@ def main():
                         for width in (320, 390, 768, 1280):
                             page.set_viewport_size({'width': width, 'height': 1000})
                             page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
-                    units.select_option('Auto')
+                    page.locator('.unit-trigger').click()
+                    units.select_option('MiB/s')
+                    page.locator('.unit-trigger').click()
                     page.get_by_role('button', name='Pan earlier', exact=True).click()
                     restore.click()
                     expect(restore).to_be_hidden()
                     page.locator('.stats-open').click()
                     page.get_by_role('button', name='View history for eth1').click()
-                    page.locator('.axis-rate').first.wait_for()
+                    port = page.get_by_label('Performance interface', exact=True)
+                    expect(port).to_have_value('eth1')
+                    performance = page.get_by_label('Chart range', exact=True)
+                    performance.select_option('10')
+                    expect(page.locator('.plot:not(.comparison) .axis-rate').last).to_contain_text('MiB/s')
                     for width in (1280, 1024, 760, 390, 320):
                         page.set_viewport_size({'width': width, 'height': 1000})
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                         if width == 1280:
-                            page.locator('.port-history').screenshot(path=str(dest / 'traffic-dark.png'))
-                    # Changing each menu must leave both unrelated ranges intact.
-                    rolling = page.get_by_label('Rolling window', exact=True)
-                    performance = page.get_by_label('Chart range', exact=True)
-                    recent = page.get_by_label('Recent traffic range', exact=True)
+                            page.locator('.performance').screenshot(path=str(dest / 'traffic-dark.png'))
+                    for metric in ('Errors', 'Drops', 'Faults', 'Link'):
+                        page.locator('.tabsx').get_by_role('button', name=metric, exact=True).click()
+                        expect(page.locator('.plot:not(.comparison) svg').first).to_be_visible()
+                    port.select_option('@all')
+                    expect(page.locator('.port-link-segment').first).to_be_visible()
+                    page.locator('.tabsx').get_by_role('button', name='Traffic', exact=True).click()
+                    rolling = page.get_by_label('Health summary window', exact=True)
+                    reach = page.get_by_label('Reachability window', exact=True)
+                    dns = page.get_by_label('Local DNS window', exact=True)
                     rolling.select_option('360')
                     performance.select_option('4320')
-                    recent.select_option('60')
-                    page.get_by_text('Live · 1s', exact=True).wait_for()
-                    assert [menu.input_value() for menu in (rolling, performance, recent)] == [
-                        '360', '4320', '60']
+                    reach.select_option('60')
+                    dns.select_option('30')
+                    assert [menu.input_value() for menu in (rolling, performance, reach, dns)] == [
+                        '360', '4320', '60', '30']
                     for width in (320, 518, 1280):
                         page.set_viewport_size({'width': width, 'height': 1000})
                         page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
