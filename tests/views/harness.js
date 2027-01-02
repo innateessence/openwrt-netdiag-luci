@@ -142,7 +142,7 @@ function createView(name, files, options = {}) {
   const source = fs.readFileSync(path.join(process.env.NETDIAG_VIEW_DIR, name + '.js'), 'utf8');
   const app = new Function(...Object.keys(bindings), source)(...Object.values(bindings));
   return {
-    app, calls, notifications, timers,
+    app, calls, notifications, timers, document: bindings.document,
     tick: () => Promise.all(Array.from(timers.keys(), tick => tick())),
     render: async () => app.render(await app.load()),
   };

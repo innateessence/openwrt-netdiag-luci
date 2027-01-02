@@ -84,6 +84,7 @@
 #nd-settings .nd-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 16px;
 }
 
@@ -133,7 +134,12 @@
 }
 
 #nd-settings .nd-columns .cbi-value {
-  grid-template-columns: minmax(0, 1fr) minmax(154px, 48%);
+  grid-template-columns: minmax(0, 1fr) minmax(152px, 48%);
+}
+
+#nd-settings .nd-columns .nd-note {
+  background: var(--soft);
+  border-radius: 0 0 4px 4px;
 }
 
 #nd-settings .cbi-value-title,
@@ -383,17 +389,16 @@
   }
 }
 
-@container settings (max-width: 850px) {
+@container settings (max-width: 740px) {
   #nd-settings .nd-columns {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
   }
 
   #nd-settings .nd-columns .cbi-value {
     grid-template-columns: minmax(0, 1fr) minmax(230px, 42%);
   }
-}
 
-@container settings (max-width: 740px) {
   #nd-settings .nd-metric-days {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;

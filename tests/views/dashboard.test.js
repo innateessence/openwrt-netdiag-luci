@@ -265,23 +265,20 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   assert.match(plot.visibleText, /3.5 ms/);
 });
 
-test('automatic refresh changes cadence without duplicating polls and supports manual refresh while off', async () => {
-  const saved = new Map();
+test('Live toggle pauses and resumes the dashboard, independently of port refresh', async () => {
+  const saved = new Map([['netdiag.refreshSeconds','0']]);
   const storage = {setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k)};
   const files = {[paths.config]: profile, [paths.status]: report(), [paths.service]: running};
   const view = createView('dashboard-native', files, {storage});
   const root = await view.render();
-  assert.deepEqual([...view.timers.values()], [30,2]);
-  const field = select(root, 'Live refresh interval');
+  assert.deepEqual([...view.timers.values()].sort(), [2,5]);
+  const toggle = namedButton(root,'Live dashboard updates');
   const ports = select(root, 'Interface refresh interval');
-  const intervals = ['Off', '1s', '2s', '3s', '5s', '10s', '15s', '30s', '60s'];
-  assert.deepEqual(field.children.map(node => node.textContent), intervals);
-  assert.deepEqual(ports.children.map(node => node.textContent), intervals);
-  for (const seconds of ['1', '5', '10', '60', '30', '5']) {
-    change(field, seconds);
-    assert.deepEqual([...view.timers.values()], [2,+seconds]);
-  }
-  change(field, '0');
+  assert.equal(select(root, 'Live refresh interval'),undefined);
+  assert.deepEqual(ports.children.map(node => node.textContent),
+    ['Off', '1s', '2s', '3s', '5s', '10s', '15s', '30s', '60s']);
+  await toggle.listeners.click();
+  assert.equal(toggle.textContent,'Paused');
   change(ports, '3');
   assert.deepEqual([...view.timers.values()], [3]);
   const before = view.calls.length;
@@ -291,13 +288,14 @@ test('automatic refresh changes cadence without duplicating polls and supports m
   const calls = view.calls.length;
   await view.tick();
   assert.equal(view.calls.length, calls);
-  await action(root, 'Refresh').listeners.click();
+  await toggle.listeners.click();
   assert.ok(view.calls.length > calls);
+  assert.deepEqual([...view.timers.values()], [5]);
   change(select(root, 'Traffic unit'), 'GB/s');
   const next = createView('dashboard-native', files, {storage});
   const again = await next.render();
   assert.equal(select(again, 'Traffic unit').value, 'GB/s');
-  assert.equal(next.timers.size, 0);
+  assert.deepEqual([...next.timers.values()],[5]);
 });
 
 test('short live intervals use successive byte counters safely while the probe report stays unchanged', async () => {
@@ -308,7 +306,6 @@ test('short live intervals use successive byte counters safely while the probe r
     [paths.traffic]: counters(timestamp - 10, 1000, 2000)};
   const view = createView('dashboard-native', files);
   const root = await view.render();
-  change(select(root, 'Live refresh interval'), '5');
   assert.equal(rateColumn(root), '2');
   const firstRow = firstPort(root);
   files[paths.traffic] = counters(timestamp - 5, 5001000, 627000);
@@ -364,9 +361,8 @@ test('small traffic values remain measurable and blocked browser storage does no
   const view = createView('dashboard-native', files, {storage: {getItem: blocked, setItem: blocked}});
   const root = await view.render();
   change(select(root, 'Traffic unit'), 'GB/s');
-  change(select(root, 'Live refresh interval'), '10');
   await view.tick();
-  assert.deepEqual([...view.timers.values()], [2,10]);
+  assert.deepEqual([...view.timers.values()].sort(), [2,5]);
   assert.equal(rateColumn(root), '0.000000001');
   assert.equal(rateColumn(root, 4), '—');
 });
@@ -442,7 +438,7 @@ test('turning off refresh immediately retires the live rate and a long pause inv
   assert.equal(rateColumn(root), '8');
   change(select(root, 'Interface refresh interval'), '0');
   assert.equal(rateColumn(root), '2');
-  assert.deepEqual([...view.timers.values()], [30]);
+  assert.deepEqual([...view.timers.values()], [5]);
 });
 
 test('automatic scales, directions and diagnostic counters survive unit and live updates', async () => {
@@ -664,7 +660,7 @@ test('fast poll reorders original rows through a wall clock jump and uses WAN ca
   const root=await view.render();
   const original=firstPort(root);
   namedButton(root,'Sort by Download').listeners.click();
-  change(select(root,'Live refresh interval'),'0');
+  await namedButton(root,'Live dashboard updates').listeners.click();
   counters.ts-=3600;
   counters.monotonic++;
   counters.ports.eth1.tx_bytes=5000000;
@@ -983,12 +979,14 @@ test('saved long windows use measured coverage, separate retention and DNS denom
     assert.match(root.visibleText,/WAN latency\s+6\s+ms/);
   }
   windows[43200].dns.google={sent:200000,received:199999};
-  await namedButton(root,'Refresh readings').listeners.click();
+  await namedButton(root,'Live dashboard updates').listeners.click();
+  await namedButton(root,'Live dashboard updates').listeners.click();
   assert.match(root.visibleText,/DNS success\s+>99\.999\s+%/);
   assert.match(root.visibleText,/199,999 of 200,000 lookups/);
   assert.match(root.visibleText,/>99\.999%/);
   files[path].profile={...profile,wan_interface:'eth9'};
-  await namedButton(root,'Refresh readings').listeners.click();
+  await namedButton(root,'Live dashboard updates').listeners.click();
+  await namedButton(root,'Live dashboard updates').listeners.click();
   assert.match(root.visibleText,/Window unavailable/);
   assert.doesNotMatch(root.visibleText,/WAN replies/);
   await change(group,'1');

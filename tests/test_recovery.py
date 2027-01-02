@@ -113,7 +113,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([call.args[0][0] for call in child.call_args_list],
                          ["/bin/sh", "ucode", "/bin/sh", "ucode"])
         self.assertEqual(probes[0][-1], "startup")
-        self.assertEqual(probes[1][-2:], ["1", "10"])
+        self.assertEqual(probes[1][-3:], ["1", "10", str(native.RUNTIME / "probe-live")])
         self.assertEqual(worker.read_object(native.RUNTIME / "status.json")["windows"]["5"]["minutes"], 1)
         self.assertEqual(worker.read_object(native.RUNTIME / "service.json")["state"], "running")
 

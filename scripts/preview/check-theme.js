@@ -6,6 +6,7 @@ async tab => {
   const card = root.querySelector(settings ? '.cbi-section' : '.tile');
   const control = root.querySelector('select');
   const label = settings ? root.querySelector('.nd-help') : root.querySelector('.caption');
+  const toggle = settings ? null : root.querySelector('.live-toggle');
   const original = doc.getAttribute('data-darkmode');
   const style = element => getComputedStyle(element);
   const check = (condition, message) => {
@@ -25,6 +26,13 @@ async tab => {
       const property = settings ? 'backgroundColor' : 'borderTopColor';
       check(style(accent)[property] === style(document.querySelector('nav a[aria-current]')).color,
             'accent differs from LuCI');
+      if (!settings) {
+        check(toggle, 'Live control is missing');
+        const dot = style(toggle.querySelector('.dot'));
+        check(dot.backgroundColor === dot.color && dot.color !== style(toggle).backgroundColor,
+              'Live status dot is invisible');
+        check(style(toggle).borderTopColor !== style(toggle).backgroundColor, 'Live control border is invisible');
+      }
     }
   } finally {
     if (original === null) doc.removeAttribute('data-darkmode');

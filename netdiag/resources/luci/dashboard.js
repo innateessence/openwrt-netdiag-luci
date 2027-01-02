@@ -194,6 +194,7 @@ function hostLabel(hosts,port) {
 }
 
 // INSERT TRAFFIC FEED
+// INSERT PERFORMANCE FEED
 
 function byteCount(value) {
  if(Number.isSafeInteger(value)&&value>=0)return BigInt(value);
@@ -657,6 +658,13 @@ function lossSummary(history,ipv6) {
  summary.children[0].setAttribute('aria-label',(ipv6?'IPv6':'IPv4')+' packet loss for the selected chart range');
  return summary;
 }
+function metricCadence(metric){
+ if(metric==='Temperature')return 5;
+ if(metric==='Utilization')return 2;
+ if(metric==='DNS')return cfg?.dns_interval||10;
+ if(ipv6Charts[metric])return cfg?.ping_interval||1;
+ return 1;
+}
 function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricName,ipv6)) {
  const [defaultUnit,start,...labels]=spec;
  const palette=seriesColors(metricName);
@@ -681,7 +689,7 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const x=i=>count===1?(left+right)/2:left+i/(count-1)*(right-left), y=v=>bottom-v/scale*(bottom-top);
  const g=svg('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':metricName+family+' bucket means in '+unit});
  const label=v=>maximum===0&&v>0?'':v>=1e6?val(v/1e6,2)+'M':v>=1000?val(v/1000,2)+'k':
-  (traffic||loss)&&v>0&&v<0.001?Number(v.toPrecision(3)).toExponential():val(v,traffic||loss?5:2);
+  v>0&&v<0.001?Number(v.toPrecision(3)).toExponential():val(v,v>=1?2:v>=0.1?3:5);
  const ticks=Array.from({length:5},(_,i)=>{
    const v=i/4*scale;
    return svg('text',{y:y(v)+4,'text-anchor':'end'},label(v));
@@ -696,26 +704,30 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  }
  // The 3d view can include two ticks on the same date. Include the
  // hour and leave room for both labels at narrow widths.
- const showHour=h.step===3600&&count<168;
+ const days=h.step*count/86400;
+ const showHour=days>1&&days<=3;
  const available=right-left;
  const nt=Math.min(count,showHour?(available<305?2:available<565?3:available<810?5:7):
    available<225?2:W<480?3:W<740?5:7);
  for(let i=0;i<nt;i++){
   const k=nt===1?0:Math.round(i/(nt-1)*(count-1));
   const date=new Date(1000*(h.start+k*h.step));
-  const text=h.step<=300?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'})+
+  const text=h.step===1?date.toTimeString().slice(0,8):days<=1?date.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'}):date.toLocaleDateString('en-US',{month:'short',day:'numeric'})+
    (showHour?' '+date.toTimeString().slice(0,5):'');
   g.append(svg('text',{x:x(k),y:H-6,'text-anchor':nt===1?'middle':i===0?'start':i===nt-1?'end':'middle'},text));
  }
  for(const i of all) {
-   let path='',last=-2,only=null;
+   let path='',last=null,lastWidth=1,only=null;
    const point=(idx,v)=>svg('circle',{cx:x(idx),cy:y(v),r:3.1,fill:palette[i],stroke:'var(--paper)','stroke-width':1});
    for(const r of rows) {
     const k=at(r[0]),v=value(r,i);
     if(!Number.isFinite(v))continue;
-    if(k!==last+1 && only)g.append(point(...only));
-    only=k===last+1?null:[k,v];
-    path+=(k===last+1?'L':'M')+x(k).toFixed(1)+' '+y(v).toFixed(1);last=k;
+    const width=r.resolution?r.resolution/h.step:h.step===1?metricCadence(metricName):1;
+    const connected=last!=null&&k-last<=Math.max(width,lastWidth);
+    if(!connected&&only)g.append(point(...only));
+    only=connected?null:[k,v];
+    path+=(connected?'L':'M')+x(k).toFixed(1)+' '+y(v).toFixed(1);
+    last=k;lastWidth=width;
    }
    if(path) g.append(svg('path',{d:path,stroke:palette[i],'stroke-width':1.9,'stroke-linejoin':'round','stroke-linecap':'round',fill:'none'}));
    if(only)g.append(point(...only));
@@ -727,7 +739,9 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  function show(i) {
    pos=Math.max(0,Math.min(count-1,i)); const xx=x(pos),r=timed.get(pos);
    mark.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)','stroke-dasharray':'3 3'}));
-   tip.replaceChildren(cap(stamp(h.start+pos*h.step,true)));
+   const when=h.start+pos*h.step;
+   tip.replaceChildren(cap((h.step<60?stamp(when):stamp(when,true))+
+     (r?.resolution?' · '+durationText(r.resolution)+' saved':'')));
    const samples=r?sampleCount(r,metricName,ipv6):0;
    if(!samples)tip.append('No sample');
    else for(const i of all) {
@@ -745,12 +759,31 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
   else if(index==null)hide();
   else show(index);
  }
- function find(e){move(Math.round((e.clientX-node.getBoundingClientRect().left-left)/(right-left)*(count-1)));}
+ // Snap sparse sensors and probes to a real timestamp within their own
+ // cadence. Leave gaps from genuine outages available for inspection.
+ function nearest(index,direction=0){
+  index=Math.max(0,Math.min(count-1,index));
+  if(!h.live||h.step!==1)return index;
+  const distance=metricCadence(metricName);
+  for(let d=0;d<distance;d++){
+   for(const k of direction?[index+direction*d]:[index-d,index+d]){
+    const r=timed.get(k);
+    if(r&&sampleCount(r,metricName,ipv6))return k;
+   }
+  }
+  return index;
+ }
+ function find(e){
+  const index=Math.round((e.clientX-node.getBoundingClientRect().left-left)/(right-left)*(count-1));
+  move(nearest(index));
+ }
  node.onpointermove=find; node.onpointerdown=find;node.onpointerleave=e=>{if(e.pointerType!=='touch')move(null);};node.onblur=()=>move(null);
  node.onkeydown=e=>{
    if(e.key==='Escape')move(null);
    if(['ArrowLeft','ArrowRight','End','Home'].includes(e.key)){
-     e.preventDefault(); move(e.key==='Home'?0:e.key==='End'?count-1:pos+(e.key==='ArrowRight'?1:-1));
+     e.preventDefault();
+     const dir=e.key==='ArrowRight'||e.key==='Home'?1:-1;
+     move(nearest(e.key==='Home'?0:e.key==='End'?count-1:pos+dir,dir));
    }
  };
  return index=>index==null?hide():show(index);
@@ -907,7 +940,24 @@ return view.extend({
   trafficScope=native?preference('trafficScope',scopes,'Both'):'Both';
   const ports=inspector(port=>portPanel?.markPort(port));
   const sortState=readSort();
-  let interval=preference('refreshSeconds',refreshChoices,'30');
+  const performance=performanceFeed();
+  let paused=false,polling=false,liveEpoch=0,statusRead=0,online=false;
+  let savedChart=null,lastPoint=null,renderID=0;
+  let cadence=native?1:30;
+  function setCadence(seconds){
+    if(cadence===seconds)return;
+    cadence=seconds;
+    poll.remove(automaticUpdate);
+    if(!paused)poll.add(automaticUpdate,cadence);
+  }
+  function indicate(){
+    const label=paused?'Paused':!cfg?.enabled?'Off':!native?'Live':
+     service?.state!=='running'?'Waiting':online&&performance.fresh()?'Live':'Offline';
+    refresh.className='live-toggle'+(!paused&&label!=='Live'?' unavailable':'');
+    refresh.setAttribute('aria-pressed',String(!paused));
+    refresh.title=paused?'Resume dashboard updates':'Pause dashboard updates';
+    if(refresh.textContent!==label)refresh.replaceChildren(dot(),label);
+  }
   let portInterval=preference('interfaceRefreshSeconds',refreshChoices,'2'),readingTraffic=false;
   let ipv6=preference('protocol',['4','6'],'4')==='6',minutes=initialConfig?.profile?.rolling_minutes||5;
   trafficUnit=preference('trafficUnit',unitChoices,'Auto');
@@ -919,16 +969,42 @@ return view.extend({
     ports.paint();
     controls();
   });
-  const automaticUpdate=()=>document.hidden?undefined:update(false);
   const automaticTraffic=()=>document.hidden||!current?undefined:refreshTraffic();
   const choices=refreshChoices.map(v=>[v,v==='0'?'Off':v+'s']);
-  const selectInterval=selectControl('Live refresh interval',choices,interval,value=>{
-    if(value===interval)return;
-    interval=value;
-    remember('refreshSeconds',value);
-    poll.remove(automaticUpdate);
-    if(interval!=='0')poll.add(automaticUpdate,Number(interval));
-  });
+  async function automaticUpdate(force=false){
+    if(paused||document.hidden||polling)return;
+    const epoch=liveEpoch;
+    polling=true;
+    try{
+      if(!native)return await update(force===true);
+      let frame=null;
+      try{
+        frame=JSON.parse(await fs.read(liveFile));
+      }catch(err){ /* Older and disabled workers have no live feed. */ }
+      if(paused||epoch!==liveEpoch||document.hidden)return;
+      const before=performance.frame;
+      const changed=!frame||!before||frame.generation!==before.generation||
+        !sameProfile(cfg,frame.profile)||frame.changes?.slice(0,3).join()!==before.changes.slice(0,3).join();
+      const now=Date.now();
+      if(force===true||changed||now<statusRead||now-statusRead>=15000){
+        await update(force===true);
+        statusRead=now;
+      }
+      if(paused||epoch!==liveEpoch||document.hidden)return;
+      online=false;
+      if(frame&&cfg?.enabled&&service?.state==='running'){
+        try{
+          performance.accept(frame);
+          online=true;
+        }catch(err){return;}
+        if(frame.at!==before?.at||force===true||changed)
+          await redrawLive();
+      }
+    }finally{
+      if(native&&epoch===liveEpoch)setCadence(online&&performance.fresh()?1:5);
+      polling=false;indicate();
+    }
+  }
   const selectTraffic=selectControl('Interface refresh interval',choices,portInterval,value=>{
     if(value===portInterval)return;
     portInterval=value;
@@ -965,10 +1041,19 @@ return view.extend({
     scopeSelector.append(option);
   }
   const portControl=native?div('rowx port-controls',scopeSelector,div('split-refresh',loadTraffic,selectTraffic)):null;
-  const refresh=button('refresh',[ico('refresh'),sp('btntext','Refresh')],()=>update(true));
-  refresh.setAttribute('aria-label','Refresh readings');
+  const refresh=button('live-toggle',[dot(),'Waiting'],async()=>{
+    paused=!paused;
+    liveEpoch++;renderID++;requestID++;windowRequest++;
+    indicate();
+    poll.remove(automaticUpdate);
+    if(!paused){
+      poll.add(automaticUpdate,cadence);
+      await automaticUpdate(true);
+    }
+  },true);
+  refresh.setAttribute('aria-label','Live dashboard updates');
   const state=sp(''), meta=div('meta'), alertbox=div(''),tiles=div('tiles'), detail=div('');
-  const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),div('split-refresh',refresh,selectInterval));
+  const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),refresh);
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
   const tabs=div('tabsx'),legend=div('legend'),plot=div('plot'),note=div('chart-note'),units=sp('caption');
@@ -977,7 +1062,7 @@ return view.extend({
     if(!id||period===id)return;
     pendingAt=null;
     period=id;
-    history=chartPayload=null;
+    lastPoint=savedChart=history=chartPayload=null;renderID++;
     chartError=false;
     controls();
     return getChart();
@@ -991,7 +1076,7 @@ return view.extend({
       pendingAt=null;
       ipv6=version===6;
       remember('protocol',String(version));
-      lastKey='';hidden.clear();sync();controls();
+      lastKey='';hidden.clear();sync();return selectedChart();
     },ipv6===(version===6)));
   }
   let archive=null,windowRequest=0,windowError=false;
@@ -1033,7 +1118,7 @@ return view.extend({
   const comparison=div('comparison-section',row(compareTitle,compareLegend),comparePlot);
   const compare=selectControl('Compare with',[['','Off'],...Object.keys(charts).map(key=>[key,key])],'',key=>{
     compareMode=key;
-    controls();
+    return selectedChart();
   });
   const compareControl=el('label','rowx compare-control',sp('caption','Compare'),compare);
   const totals=div('chart-totals');
@@ -1041,7 +1126,30 @@ return view.extend({
     div('chart-footer',totals,note,compareControl));
   root.append(styles,top,alertbox,measurements,tiles,main,detail);
   function scrub(position){
+    lastPoint=position==null||!history?null:history.start+position*history.step;
     for(const move of cursors)move?.(position);
+  }
+  function selectedChart(){
+    lastPoint=null;
+    if(!performance.frame){controls();return;}
+    history=null;
+    controls();
+    return redrawLive(true);
+  }
+  async function redrawLive(rebuild=false){
+    if(!performance.frame||!current)return;
+    const id=++renderID;
+    const next=await performance.read([mode,compareMode],ipv6,periods[period],savedChart);
+    if(id!==renderID||!next)return;
+    const same=!rebuild&&history?.live&&next.live&&history.step===next.step;
+    history=next;
+    if(!same)controls();
+    else{
+      updateUnits();
+      chartNote();
+      paint();
+    }
+    focusIncident();
   }
   function paint() {
     cursors=[];
@@ -1060,6 +1168,10 @@ return view.extend({
       compareLegend.replaceChildren(...names.map((name,i)=>sp('rowx',dot(seriesColors(compareMode)[i]),name)));
       cursors.push(draw(comparePlot,history,compareMode,new Set(),ipv6,scrub));
     }
+    if(lastPoint!=null){
+      const index=Math.round((lastPoint-history.start)/history.step);
+      scrub(index>=0&&index<history.slots?index:null);
+    }
   }
   function controls() {
     if(compareMode===mode)compareMode='';
@@ -1067,10 +1179,7 @@ return view.extend({
     for(const option of compare.children[0].children)option.disabled=option.value===mode;
     ranges.children[0].value=String(periods[period]);
     for(const b of tabs.children) b.setAttribute('aria-pressed',String(b.textContent===mode));
-    const [defaultUnit,start,...names]=chartSpec(mode,ipv6);
-    const unit=mode==='Traffic'?chartUnit(history):defaultUnit;
-    const family=mode==='DNS'?(ipv6?'AAAA':'A'):(ipv6?'IPv6':'IPv4');
-    const scope=ipv6Charts[mode]?family+' · ':'';
+    const [,,...names]=chartSpec(mode,ipv6);
     legend.replaceChildren(...names.map((n,i)=>{
       const b=button('',[dot(seriesColors(mode)[i]),n],()=>{
         if(hidden.has(i))hidden.delete(i);
@@ -1079,10 +1188,17 @@ return view.extend({
       },!hidden.has(i));
       return b;
     }));
-    const step=history?.step||chartSteps[subranges[period]?.[0]||period];
-    units.textContent=scope+(step<3600?step/60+' min':step/3600+' hr')+(mode==='Loss'?' loss':' mean')+' · '+unit;
+    updateUnits();
     chartNote();
     paint();
+  }
+  function updateUnits(){
+    const step=history?.step||chartSteps[subranges[period]?.[0]||period];
+    const unit=mode==='Traffic'?chartUnit(history):charts[mode][0];
+    const family=mode==='DNS'?(ipv6?'AAAA':'A'):(ipv6?'IPv6':'IPv4');
+    const scope=ipv6Charts[mode]?family+' · ':'';
+    const resolution=step===1?metricCadence(mode)+'s':durationText(step);
+    units.textContent=scope+resolution+(mode==='Loss'?' loss':step===1?'':' mean')+' · '+unit;
   }
   function chartNote() {
     note.replaceChildren();
@@ -1094,11 +1210,11 @@ return view.extend({
       const buckets=history.rows.some(r=>!Array.isArray(r[41]));
       const packets=mode==='Loss'&&history.rows.length&&history.rows.every(r=>Array.isArray(r[40]));
       if(packets&&total)totals.append(lossSummary(history,ipv6));
-      const count=mode==='DNS'?sum(ipv6?34:35):ipv6?sum(33):(history.probes4??sum(1));
+      const count=mode==='DNS'?sum(ipv6?34:35):ipv6?sum(33):history.live?sum(39):(history.probes4??sum(1));
       const failures=mode==='DNS'?sum(ipv6?32:3):sum(ipv6?31:2);
       const summary=mode==='DNS'?'All three DNS targets failed':'Both '+family+' targets failed';
       const description=packets?'All WAN pings lost · ':summary+' in ';
-      const stats=ipv6Charts[mode]&&count&&total?cap(description+val(failures,0)+' of '+val(count,0)+' checks'):null;
+      const stats=ipv6Charts[mode]&&count&&(total||history.live)?cap(description+val(failures,0)+' of '+val(count,0)+' checks'):null;
       note.append(div('rowx',cap(el('strong','',sampleLabel(total,buckets)),' · Local time'),stats));
       const [unit,start,...labels]=chartSpec(mode,ipv6);
       const peaks=[];
@@ -1111,6 +1227,9 @@ return view.extend({
         peaks.push(label+' '+(mode==='Traffic'?speedLabel(max):mode==='Loss'?percentageNumber(max)+' %':val(max,2,' '+unit)));
       }
       if(peaks.length)note.append(cap((mode==='Loss'?'Peak loss':'Peak means')+' · '+peaks.join(' · ')));
+      if(history.coarse)note.append(cap('Older points use saved averages.'));
+      if(history.retry||history.buffered===false)note.append(cap('Full resolution unavailable. Showing available readings.'));
+      if(history.live&&mode==='Loss')note.append(cap('Includes current probes. Rolling totals use completed minutes.'));
       const days=cfg?.metric_days?.[mode.toLowerCase()];
       if(days)note.append(cap('Saved '+mode+' history · '+days+' day'+(days===1?'':'s')+' maximum'));
       if(history.slots>1&&history.rows.length<2)note.append(cap('Collecting history. The first measurements appear at the right edge.'));
@@ -1145,7 +1264,7 @@ return view.extend({
       if(history&&payload===chartPayload){chartError=false;chartNote();focusIncident();return;}
       const obj=JSON.parse(payload);
       if(![2,3].includes(obj.version)||!Array.isArray(obj.rows)||!obj.slots||!obj.step)throw Error();
-      if(native&&!sameProfile(cfg,obj.profile)){history=chartPayload=null;chartError='profile';}
+      if(native&&!sameProfile(cfg,obj.profile)){savedChart=history=chartPayload=null;chartError='profile';}
       else{
         if(slots){
           if(obj.slots<slots||obj.step!==chartSteps[source])throw Error();
@@ -1154,13 +1273,15 @@ return view.extend({
           obj.rows=obj.rows.filter(r=>r[0]>=obj.start&&r[0]<obj.start+slots*obj.step);
           obj.probes4=obj.rows.reduce((sum,r)=>sum+(r[39]??r[1]),0);
         }
-        history=obj;chartPayload=payload;chartError=false;
+        savedChart=obj;chartPayload=payload;chartError=false;
+        if(!performance.frame)history=obj;
       }
     }catch(err){
       if(id!==requestID)return;
       chartError=true;
       if(history){chartNote();return;}
     }
+    if(performance.frame)return redrawLive();
     controls();
     focusIncident();
   }
@@ -1173,11 +1294,12 @@ return view.extend({
       sync();
     }
     mode=metric;
+    lastPoint=null;renderID++;
     pendingAt=since;
     hidden.clear();
     if(period!==range){
       period=range;
-      history=chartPayload=null;
+      savedChart=history=chartPayload=null;
       chartError=false;
     }
     controls();
@@ -1185,7 +1307,7 @@ return view.extend({
     await getChart();
   }
   for(const m in charts) tabs.append(button('',m,()=>{
-    if(mode!==m){pendingAt=null;mode=m;hidden.clear();controls();}
+    if(mode!==m){pendingAt=null;mode=m;hidden.clear();return selectedChart();}
   },mode===m));
   const historyWarnings={
    storage_full:'History writes are paused because available storage is low. Live monitoring continues.',
@@ -1218,7 +1340,7 @@ return view.extend({
     if(r) {
       const age=Math.floor(Date.now()/1000-r.ts);
       meta.textContent=age<0?stamp(r.ts):age<60?age+'s ago':ago(age)+' ago';
-      meta.title=r.host+' · Updated '+stamp(r.ts,true);
+      meta.title=r.host+' · Last completed summary '+stamp(r.ts,true);
     }
     if(!cfg) {
       const messages={
@@ -1325,7 +1447,7 @@ return view.extend({
         pendingAt=null;
         mode=metric;
         hidden.clear();
-        controls();
+        selectedChart();
         main.scrollIntoView?.({block:'nearest'});
         plot.focus?.({preventScroll:true});
       };
@@ -1379,9 +1501,12 @@ return view.extend({
   }
   async function update(force,initial) {
     if(busy)return;
-    busy=true; refresh.disabled=true;
+    const epoch=liveEpoch;
+    busy=true;
     try {
-      configuration=initial||await readConfiguration();
+      const loaded=initial||await readConfiguration();
+      if(epoch!==liveEpoch||paused)return;
+      configuration=loaded;
       cfg=configuration.profile;
       const key=JSON.stringify(configuration);
       const changed=key!==profileKey;
@@ -1392,7 +1517,8 @@ return view.extend({
         minutes=cfg?.rolling_minutes||5;
         selectUnit.children[0].children[0].textContent='Auto · '+(cfg?.traffic_auto_base||'bits');
         hidden.clear();
-        current=history=chartPayload=previousCounters=live=portPanel=null;
+        performance.reset();renderID++;
+        current=lastPoint=savedChart=history=chartPayload=previousCounters=live=portPanel=null;
         checkedAt=checkedSample=pendingAt=null;
         lastKey='';
         missed=chartError=false;
@@ -1415,13 +1541,21 @@ return view.extend({
         }catch(err){missed=err.name||'Error';}
       })());
       await Promise.all(requests);
+      if(epoch!==liveEpoch||paused)return;
       if(minutes>60&&cfg?.enabled&&(force||!archive||archive.at!==current?.ts))await readWindows();
       sync();
       if(cfg?.enabled&&(force||chartDue())){
         const retry=!force&&checkedAt!=null&&checkedSample===current?.ts;
-        await Promise.all([getChart(retry),ports.load()]);
+        // Once the live series covers the range it no longer depends on
+        // the coarse fallback. Avoid reloading that file every minute.
+        const covered=history?.live&&!history.coarse&&!history.retry&&!chartError&&
+          pendingAt==null&&(history.step>=180||performance.frame?.started<=history.start);
+        if(!force&&covered){
+          checkedAt=Date.now();checkedSample=current?.ts;
+          await ports.load();
+        }else await Promise.all([getChart(retry),ports.load()]);
       }
-    } finally {busy=false;refresh.disabled=false;}
+    } finally {busy=false;indicate();}
   }
   let width=0;
   if(window.ResizeObserver){
@@ -1432,8 +1566,23 @@ return view.extend({
     obs.observe(plot);
   }
   controls();
-  if(interval!=='0')poll.add(automaticUpdate,Number(interval));
+  poll.add(automaticUpdate,cadence);
   if(native&&portInterval!=='0')poll.add(automaticTraffic,Number(portInterval));
-  return update(true,initialConfig).then(()=>root);
+  return update(true,initialConfig).then(async()=>{
+    if(native&&cfg?.enabled){
+      try{
+        const frame=JSON.parse(await fs.read(liveFile));
+        if(service?.state==='running'){
+          performance.accept(frame);
+          online=true;
+          statusRead=Date.now();
+          await redrawLive();
+        }
+      }catch(err){online=false;}
+    }
+    if(native&&!online)setCadence(5);
+    indicate();
+    return root;
+  });
  }
 });

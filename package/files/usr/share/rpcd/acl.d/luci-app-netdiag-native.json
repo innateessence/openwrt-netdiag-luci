@@ -36,6 +36,12 @@
         "/usr/sbin/netdiagctl history *": [
           "exec"
         ],
+        "/usr/sbin/netdiagctl series *": [
+          "exec"
+        ],
+        "/tmp/netdiag-app/live.json": [
+          "read"
+        ],
         "/tmp/netdiag-app/traffic.json": [
           "read"
         ]

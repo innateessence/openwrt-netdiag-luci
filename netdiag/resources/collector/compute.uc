@@ -1,6 +1,7 @@
-// OpenWrt 25.12. Traffic probes are made by collect.sh. No raw replies are retained.
+// OpenWrt 25.12. Traffic probes are made by collect.sh. History contains only summaries.
 import * as fs from 'fs';
 const tmp = ARGV[0] + '/';
+const raw = (ARGV[3] ?? ARGV[0]) + '/';
 const history = (ARGV[1] ?? 'history') + '/';
 const persistent = @ND_DISK_ALERT@;
 const native = @ND_NATIVE@;
@@ -125,7 +126,7 @@ function watch(key, bad, msg, limit, good) {
 let recentReplies={};
 let rttSamples={};
 function ping(name) {
-    let data = text(tmp+name), sum=0.0, diffs=0.0, last=null, samples=0;
+    let data = text(raw+name), sum=0.0, diffs=0.0, last=null, samples=0;
     let summary=match(data,/([0-9]+) packets transmitted, ([0-9]+) (packets )?received/);
     let sequences={}, highest=-1;
     for (let line in split(data,'\n')) {
@@ -165,10 +166,10 @@ function ping(name) {
             jitter_ms: samples>1 ? round(diffs/(samples-1)) : null};
 }
 function lookup(name, ipv6) {
-    let p = split(text(tmp+name),' ');
+    let p = split(text(raw+name),' ');
     if (length(p)!=3) return null;
     let found=false, seen=false, empty=false;
-    for (let line in split(text(tmp+name+'.txt'),'\n')) {
+    for (let line in split(text(raw+name+'.txt'),'\n')) {
         if (match(line,/^Name[ \t]*:/)) seen=true;
         if (match(line,/: No answer$/)) empty=true;
         // Skip the resolver's own address and verify the answer family.

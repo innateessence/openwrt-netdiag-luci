@@ -17,6 +17,15 @@ async ({tab, uplink, speedtest}) => {
   check(document.documentElement.scrollWidth <= innerWidth, 'Page overflows horizontally');
 
   if (tab === 'settings') {
+    const cards = [...one('#nd-settings .nd-columns').children].map(box);
+    check(cards.length === 2 && cards.every(card => card.width > 0), 'General and Display cards must be visible');
+    check(Math.abs(cards[0].width - cards[1].width) <= 1, 'General and Display cards have unequal widths');
+    check(cards[0].top === cards[1].top ? cards[1].left - cards[0].right >= 12 :
+          cards[1].top - cards[0].bottom >= 12, 'General and Display cards are crowded');
+    const refresh = one('#nd-setting-interfaceRefreshSeconds');
+    check(refresh.labels.length === 1 && refresh.labels[0].textContent === 'Interface refresh',
+          'Interface refresh needs its own label');
+    check(!document.querySelector('#nd-setting-refreshSeconds'), 'Legacy dashboard refresh is visible');
     const fields = [...document.querySelectorAll('.nd-metric-days input')];
     check(fields.length === 4, 'All retention fields must be visible');
     const first = box(fields[0]);
@@ -33,6 +42,14 @@ async ({tab, uplink, speedtest}) => {
 
   check(![...document.querySelectorAll('#nd [hidden]')].some(el => el.getClientRects().length),
         'A hidden dashboard section is visible');
+  const toggle = one('.headrow button.live-toggle');
+  const dot = box(one('.headrow .live-toggle .dot'));
+  const control = box(toggle);
+  const header = box(one('.headrow'));
+  check(control.left >= header.left && control.right <= header.right && control.height >= 36 &&
+        dot.width >= 7 && dot.left > control.left && toggle.textContent.trim().length > 0,
+        'Live control is clipped or lacks a status indicator');
+  check(!document.querySelector('.headrow .split-refresh'), 'Legacy dashboard refresh is visible');
   const gap = box(one('.tiles')).top - box(one('.measurement-controls')).bottom;
   check(gap >= 10, 'Measurement controls touch the live tiles');
   const historyOpen = document.querySelector('.port-history:not([hidden])');

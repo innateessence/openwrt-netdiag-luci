@@ -409,6 +409,32 @@ class DataTests(unittest.TestCase):
             (self.root / name).symlink_to(fake)
         return clock, script, compute
 
+    def test_native_collector_spools_existing_probes_and_keeps_summaries(self):
+        from netdiag.probe_stream import ProbeStream
+
+        profile = native.DEFAULTS | {"ping_interval": 2, "dns_interval": 10}
+        clock, script, compute = self.stub_collector(profile)
+        clock.write_text("100.00 0\n")
+        spool = self.root / "probe-live"
+        for name in ("ping", "dns"):
+            (self.data / f"{name}.log").write_text("")
+        result = subprocess.run(
+            ["sh", script, self.data, compute, self.history, "0", "2", "10", spool],
+            env={**os.environ, "PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
+            timeout=12, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        status = json.loads((self.data / "status.json").read_text())
+        self.assertEqual(status["sample"]["probes"]["cf"]["sent"], 30)
+        self.assertEqual(status["sample"]["probes"]["cf"]["avg_ms"], 2.14)
+        self.assertEqual(status["sample"]["dns"]["openwrt"]["sent"], 6)
+        self.assertEqual(len((self.data / "ping.log").read_text().splitlines()), 4)
+        self.assertEqual(len((self.data / "dns.log").read_text().splitlines()), 36)
+        epoch = int((spool / "current" / "batch").read_text().split("|")[0])
+        changes = dict(ProbeStream(profile, spool).read(epoch + 60))
+        self.assertEqual(changes[epoch][4], 2.14)
+        self.assertEqual(changes[epoch + 11][13], 0)
+
     def test_collector_intervals_and_fast_startup(self):
         clock, script, compute = self.stub_collector(native.DEFAULTS)
         for args in ([], [1, 5], [2, 10], [5, 30], [12, 60]):

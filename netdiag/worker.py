@@ -11,7 +11,9 @@ import threading
 import time
 
 from . import native as router
-from . import alerts
+from . import alerts, archives
+from .live import Feed
+from .probe_stream import ProbeStream
 from . import retention
 from .accounting import Accounting
 from .hosts import port_hostnames
@@ -193,9 +195,10 @@ def counters(profile, source=Path("/proc/net/dev")):
     return {"ts": time.time(), "monotonic": time.monotonic(), "ports": ports, "profile": profile}
 
 
-def stream_traffic(profile, identity):
+def stream_traffic(profile, identity, scripts=None, extended=None):
     """Take one sample per second independently of the slower checks and LuCI."""
     history = TrafficHistory(profile)
+    feed = Feed(profile, ProbeStream(profile, scripts / "probe-live" if scripts else None))
     accounting = Accounting(profile)
     deadline = time.monotonic()
     try:
@@ -218,6 +221,11 @@ def stream_traffic(profile, identity):
                 except OSError:
                     snapshot["warning"] = "Recent history unavailable. Check free RAM."
                 router.atomic(router.RUNTIME / "traffic.json", json.dumps(snapshot, separators=(",", ":")))
+                try:
+                    feed.publish(snapshot, extended.active if extended else None)
+                except (OSError, ValueError, ArithmeticError):
+                    # A chart failure must never stop the port sampler.
+                    pass
             except ERRORS:
                 # A missing counter or a full tmpfs must not stop probes.
                 pass
@@ -300,7 +308,8 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
         if initial:
             command.append("startup")
         else:
-            command.extend([str(profile["ping_interval"]), str(profile["dns_interval"])])
+            command.extend([str(profile["ping_interval"]), str(profile["dns_interval"]),
+                            str(scripts / "probe-live")])
     run_child(command, lock_fd, timeout=78 if timed else 45)
     report = read_object(data / "status.json")
     if not report.get("ts") or report.get("sample", {}).get("wan_interface") != profile["wan_interface"]:
@@ -332,7 +341,37 @@ def sample(profile, scripts, lock_fd, refresh, windows=None, initial=False):
             print(f"Could not refresh history charts: {exc}", file=sys.stderr, flush=True)
 
 
-def loop(profile, scripts, identity, traffic=None, sender=None):
+    return (history, report["ts"]) if refresh and history is not None else None
+
+
+class ArchiveWorker:
+    """Coalesce updates while rebuilding the cache after boot or retention changes."""
+
+    def __init__(self, profile):
+        self.profile = profile
+        self.pending = None
+        self.active = {}
+        self.wake = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def schedule(self, request):
+        self.pending = request
+        self.wake.set()
+
+    def run(self):
+        while not STOP.is_set():
+            self.wake.wait()
+            self.wake.clear()
+            if STOP.is_set():
+                break
+            history, through = self.pending
+            try:
+                self.active = archives.refresh(history, self.profile, through, cancelled=STOP.is_set) or {}
+            except (OSError, ValueError, RecursionError, ArithmeticError) as exc:
+                print(f"Could not refresh extended charts: {exc}", file=sys.stderr, flush=True)
+
+
+def loop(profile, scripts, identity, traffic=None, sender=None, extended=None):
     retry = 2
     windows = WorkerWindows()
     initial = True
@@ -359,7 +398,9 @@ def loop(profile, scripts, identity, traffic=None, sender=None):
                 retry = 2
                 try:
                     # A loss just observed on a card must also reach its chart.
-                    sample(profile, scripts, fd, True, windows, initial)
+                    completed = sample(profile, scripts, fd, True, windows, initial)
+                    if extended and completed:
+                        extended.schedule(completed)
                     delay = 0 if initial else max(0, 60 - (time.monotonic() - start))
                     initial = False
                 except ERRORS as exc:
@@ -386,13 +427,18 @@ def main():
                 router.atomic(scripts / name, content)
             identity = {"pid": os.getpid(), "profile": router.fingerprint(profile)}
             router.atomic(router.RUNTIME / "ready.json", json.dumps(identity))
-            traffic = threading.Thread(target=stream_traffic, args=(profile, identity), daemon=True)
+            extended = ArchiveWorker(profile)
+            traffic = threading.Thread(target=stream_traffic, args=(profile, identity, scripts, extended),
+                                       daemon=True)
             sender = threading.Thread(target=alerts.run, args=(STOP,), daemon=True)
             try:
-                loop(profile, scripts, identity, traffic, sender)
+                extended.thread.start()
+                loop(profile, scripts, identity, traffic, sender, extended)
             finally:
                 STOP.set()
                 alerts.WAKE.set()
+                extended.wake.set()
+                extended.thread.join(timeout=1)
                 if sender.is_alive():
                     sender.join(timeout=0.25)
                 if traffic.is_alive():

@@ -37,7 +37,7 @@ async function setup(exec) {
     scope:s=>click('segments port-scope',s),
     range:n=>ui.set('Recent traffic range',String(n)),
     tab:name=>click('panel inset section port-history',name),
-    timer:seconds=>[...view.timers].find(([,s])=>s===seconds)[0](),
+    timer:seconds=>[...view.timers].reverse().find(([,s])=>s===seconds)[0](),
     ticks:()=>byClass('plot port-plot').walk().filter(n=>n.attributes.class==='axis-rate').map(n=>n.textContent),
     plot:()=>byClass('plot port-plot'),
     rates:()=>root.walk().filter(n=>n.className==='flow-rate').map(n=>n.textContent),
@@ -54,7 +54,7 @@ test('traffic scopes recalculate both directions and chart without reloading or 
   const u=await setup(()=>record([[ts-3,20,50,8,30]]));
   u.set('Interface refresh interval','15');
   await u.choose('eth1');
-  assert.deepEqual([...u.view.timers.values()],[30,15,1]);
+  assert.deepEqual([...u.view.timers.values()],[5,15,1]);
   assert.deepEqual(u.rates(),['24','12','40','12']);
   assert.deepEqual(u.ticks(),['0 b/s','12.5 Mb/s','25 Mb/s','37.5 Mb/s','50 Mb/s']);
   await u.scope('LAN');
@@ -78,9 +78,9 @@ test('traffic scopes recalculate both directions and chart without reloading or 
   assert.deepEqual(u.rates(),['24','12','53','21']);
   assert.equal(u.view.calls.filter(([name])=>name==='exec').length,1);
   await u.tab('Drops');
-  assert.deepEqual([...u.view.timers.values()],[30,15]);
+  assert.deepEqual([...u.view.timers.values()],[5,15]);
   u.set('Interface refresh interval','0');
-  u.set('Live refresh interval','0');
+  await u.root.walk().find(n=>n.attributes['aria-label']==='Live dashboard updates').listeners.click();
   await u.tab('Traffic');
   assert.deepEqual([...u.view.timers.values()],[1]);
   await u.tab('Close');
@@ -191,5 +191,5 @@ test('time dropdowns keep independent state and recent traffic is capped at one 
   await u.range(1);
   assert.deepEqual(selected(),['30','4320','1']);
   await u.tab('Close');
-  assert.deepEqual([...u.view.timers.values()],[30,2]);
+  assert.deepEqual([...u.view.timers.values()].sort(),[2,5]);
 });

@@ -437,17 +437,18 @@ return view.extend({
       return field(key, label, desc, 'select', intervals[key].map(n => [String(n), display(n)]));
     }
 
-    function refreshField(key, label, fallback) {
-      const id = 'nd-setting-' + key;
-      const storageKey = 'netdiag.' + key;
-      let seconds = fallback;
+    function interfaceRefreshField() {
+      const label = _('Interface refresh');
+      const id = 'nd-setting-interfaceRefreshSeconds';
+      const storageKey = 'netdiag.interfaceRefreshSeconds';
+      let seconds = 2;
       try {
         const stored = window.localStorage.getItem(storageKey);
         if (refreshChoices.some(n => String(n) === stored)) seconds = Number(stored);
       } catch (error) {
         // Fall back to the same defaults the dashboard uses.
       }
-      const control = select(id, label, refreshChoices.map(n => [String(n), n ? n + 's' : _('Off')]), seconds);
+      const control = select(id, label, refreshChoices.map(n => [String(n), n ? n + ' s' : _('Off')]), seconds);
       control.addEventListener('change', () => saveLocal(storageKey, control.value));
       return row(id, label, '', control);
     }
@@ -482,7 +483,7 @@ return view.extend({
       return E('div', {}, [E('label', {'for': id}, [label, ' ', _('(days)')]), input]);
     });
     const storageNote = E('div', {'class': 'nd-note', 'role': 'status'});
-    const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Refresh and traffic unit changes apply here immediately. Save the Auto scale for all browsers.'));
+    const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Interface refresh and traffic units apply to this browser immediately. Save the router auto scale for all browsers.'));
     const alerts = canWrite ? alertControls(suggestions?.alerts) : null;
     const trafficUnit = select('nd-setting-traffic_unit', _('Traffic unit'),
       [['Auto', _('Auto')], ...Object.keys(speedFactors).map(u => [u, u])], readTrafficUnit());
@@ -504,8 +505,7 @@ return view.extend({
           row('nd-setting-traffic_unit', _('Traffic unit'), '', trafficUnit),
           field('traffic_auto_base', _('Auto scale (router)'), '', 'select',
             [['bits', _('Bits per second')], ['bytes', _('Bytes per second')]]),
-          refreshField('refreshSeconds', _('Dashboard refresh'), 30),
-          refreshField('interfaceRefreshSeconds', _('Interface refresh'), 2),
+          interfaceRefreshField(),
           browserNote),
       ]),
       ...(alerts ? [section(_('Incident alerts'),

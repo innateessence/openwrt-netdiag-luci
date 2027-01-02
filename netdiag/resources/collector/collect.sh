@@ -44,14 +44,33 @@ elif [ "$#" -ge 5 ]; then
 fi
 read_clock
 start_cs=$now_cs
+probe_dir=$t
+# A native worker owns the spool. Rotate under the collector lock and keep
+# the previous batch available for a reader racing the minute boundary.
+if [ "$ping_deadline" -eq 60 ] && [ -n "${7:-}" ]; then
+    live=$7
+    if mkdir -p "$live" &&
+       rm -rf "$live/previous" &&
+       { [ ! -d "$live/current" ] || mv "$live/current" "$live/previous"; } &&
+       mkdir "$live/current" &&
+       epoch=$(date +%s) &&
+       printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$epoch" "$start_cs" "$ping_step" "$dns_step" \
+           '@ND_WAN@' '@ND_BRIDGE@' '@ND_AP_IP@' '@ND_AP_IPV6@' >"$live/current/batch"; then
+        probe_dir="$live/current"
+    fi
+fi
 probe() {
-    ping "-$2" -I "$3" -i "$ping_step" -c "$ping_count" -w "$ping_deadline" -W 2 "$4" >"$t/$1" 2>&1 || :
+    if [ "$probe_dir" != "$t" ]; then
+        read_clock
+        printf '%s\n' "$now_cs" >"$probe_dir/$1.start" || :
+    fi
+    ping "-$2" -I "$3" -i "$ping_step" -c "$ping_count" -w "$ping_deadline" -W 2 "$4" >"$probe_dir/$1" 2>&1 || :
 }
 dns() {
     # Both record types go through the same local resolver, including cache hits.
     # AAAA queries are useful even when the WAN has no IPv6 default route.
     # The clock is monotonic and has 10 ms resolution on Linux.
-    file="$t/$1$suffix"
+    file="$probe_dir/$1$suffix"
     read -r a _ < /proc/uptime
     rc=0
     nslookup -type="$3" -retry=1 -timeout=2 "$2" 127.0.0.1 >"$file.txt" 2>&1 || rc=$?
@@ -91,7 +110,7 @@ fi
 dns_rounds &
 wait
 # A failed echo probe alone cannot identify an ISP outage.
-if ! grep -q 'bytes from' "$t/cf" "$t/google" && command -v uclient-fetch >/dev/null; then
+if ! grep -q 'bytes from' "$probe_dir/cf" "$probe_dir/google" && command -v uclient-fetch >/dev/null; then
     if uclient-fetch -4 -q -T 5 --no-proxy -O - https://www.gstatic.com/generate_204 >/dev/null 2>&1; then
         echo 1 >"$t/https"
     else
@@ -106,4 +125,4 @@ fi
 if [ @ND_SPEEDTEST_SH@ = yes ] && [ -r /tmp/speedtest-cgi.log ]; then
     tail -n 45 /tmp/speedtest-cgi.log > "$t/tests" || :
 fi
-ucode "$compute" "$t" "${3:-history}" "${4:-0}"
+ucode "$compute" "$t" "${3:-history}" "${4:-0}" "$probe_dir"

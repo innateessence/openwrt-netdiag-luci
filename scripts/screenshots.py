@@ -12,10 +12,11 @@ import sys
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import time
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from package.build import stage
+from netdiag.live import LIMITS, grouped
 from netdiag.windows import LiveWindows
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
@@ -90,6 +91,28 @@ def interface_fixtures():
     return traffic, histories
 
 
+def performance_fixtures(traffic):
+    fields = dict(zip((16, 17), traffic['ports']['eth0']['rates']))
+    feed = dict(at=now, generation=traffic['generation'], profile=PROFILE, buffered=True,
+                changes=['1'] * 5, updates={
+                    str(step): [grouped({now: fields}, now // step * step, step)] for step in LIMITS
+                })
+    series = {}
+    record = struct.Struct('<ff3H')
+    for step, slots in LIMITS.items():
+        end = now // step * step
+        start = end - (slots - 1) * step
+        data = bytearray()
+        for tick in range(start, end + 1, step):
+            elapsed = (tick - now) / 60
+            wave = .7 * math.sin(elapsed / 13) + .2 * math.sin(elapsed / 1.9)
+            data.extend(record.pack(102 + 16 * wave, 20 + 6 * wave, 1, 0, 0))
+        series[str(step)] = dict(portion='Traffic', family='4', step=step, at=now, start=start,
+                                 generation=traffic['generation'] if step < 180 else None,
+                                 profile=PROFILE, data=base64.b64encode(data).decode('ascii'))
+    return feed, series
+
+
 class QuietHandler(SimpleHTTPRequestHandler):
     def log_message(self, _format, *args):
         pass
@@ -114,8 +137,9 @@ def main():
         for item in interfaces:
             item.update(wired=True, hostnames=hosts.get(item['name'], []))
         traffic, histories = interface_fixtures()
+        feed, series = performance_fixtures(traffic)
         fixtures = dict(
-            traffic=traffic, histories=histories,
+            traffic=traffic, histories=histories, live=feed, series=series,
             windows=dict(profile=PROFILE, at=now, windows={
                 str(minutes): dict(status['windows']['5'], start=now-(minutes-1)*60)
                 for minutes in (360, 720, 1440, 4320, 10080, 43200)
@@ -146,10 +170,20 @@ def main():
                                         color_scheme='dark')
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
+                page.clock.set_fixed_time(now + 1.5)
                 page.goto(f'http://127.0.0.1:{server.server_port}/index.html?tab={tab}')
                 page.locator('#site > *').first.wait_for()
                 if tab == 'dashboard':
                     page.get_by_text('Operational', exact=True).wait_for()
+                    live = page.get_by_role('button', name='Live dashboard updates')
+                    expect(live).to_have_text('Live')
+                    expect(live).to_have_attribute('aria-pressed', 'true')
+                    live.click()
+                    expect(live).to_have_text('Paused')
+                    expect(live).to_have_attribute('aria-pressed', 'false')
+                    live.click()
+                    expect(live).to_have_text('Live')
+                    expect(live).to_have_attribute('aria-pressed', 'true')
                 else:
                     page.get_by_role('button', name='Save & Apply').click()
                     page.get_by_text('Configuration saved.', exact=True).wait_for()

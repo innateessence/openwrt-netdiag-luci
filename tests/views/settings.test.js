@@ -482,23 +482,18 @@ test('rejects unusable AP addresses and invalid WAN speeds before applying', asy
   assert.equal(writes(view).length, 0);
 });
 
-test('dashboard and interface refresh choices are independent per browser', async () => {
+test('interface refresh is an independent browser setting', async () => {
   const store = new Map([['netdiag.refreshSeconds', '30'], ['netdiag.interfaceRefreshSeconds', '0']]);
   const view = editView(defaults, members, {getItem: key => store.get(key), setItem: (key, value) => store.set(key, value)});
   const root = await view.render();
-  const page = field(root, 'refreshSeconds');
+  assert.equal(field(root, 'refreshSeconds'), undefined);
   const ports = field(root, 'interfaceRefreshSeconds');
-  for (const choice of [page, ports])
-    assert.deepEqual(choice.children.map(option => Number(option.attributes.value)), [0, 1, 2, 3, 5, 10, 15, 30, 60]);
-  assert.equal(page.value, '30');
+  assert.deepEqual(ports.children.map(option => Number(option.attributes.value)), [0, 1, 2, 3, 5, 10, 15, 30, 60]);
   assert.equal(ports.value, '0');
   ports.value = '1';
   ports.listeners.change();
   assert.equal(store.get('netdiag.refreshSeconds'), '30');
-  page.value = '60';
-  page.listeners.change();
   assert.equal(store.get('netdiag.interfaceRefreshSeconds'), '1');
-  assert.equal(store.get('netdiag.refreshSeconds'), '60');
   assert.equal(writes(view).length, 0);
   await button(root, 'Save & Apply').listeners.click();
   assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);

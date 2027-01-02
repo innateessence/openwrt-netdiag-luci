@@ -31,6 +31,7 @@ def dashboard_source(*, native=False):
     # LuCI loads a single view. Keep its data source and inspector independently editable.
     script = script.replace("// INSERT TRAFFIC FEED", read_resource("luci/traffic.js"))
     script = script.replace("// INSERT PORT INSPECTOR", read_resource("luci/inspector.js"))
+    script = script.replace("// INSERT PERFORMANCE FEED", read_resource("luci/performance.js"))
     return view_source(script, dashboard_styles(), **paths)
 
 
