@@ -95,12 +95,52 @@
   display: grid;
   grid-auto-flow: column;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(5, auto);
+  grid-template-rows: repeat(4, auto);
 }
 
 #nd-settings .nd-general-grid > .cbi-value + .cbi-value,
-#nd-settings .nd-display-grid > .cbi-value:nth-child(n+6) {
+#nd-settings .nd-display-grid > .cbi-value:nth-child(n+5),
+#nd-settings .nd-rate-field + .nd-rate-field {
   border-inline-start: 1px solid var(--line);
+}
+
+#nd-settings .nd-rate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#nd-settings .nd-rate-field {
+  border-top: 1px solid var(--line);
+  padding: 10px 18px 14px;
+}
+
+#nd-settings .nd-rate-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+
+#nd-settings .nd-rate-heading output {
+  color: var(--blue);
+  font-size: 12px;
+}
+
+#nd-settings .nd-rate-selects {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 8px;
+}
+
+#nd-settings .nd-rate-selects label {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 #nd-settings .cbi-section {
@@ -214,7 +254,7 @@
 }
 
 #nd-settings .nd-display-grid .cbi-value {
-  grid-template-columns: minmax(0, 1fr) minmax(152px, 48%);
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 48%);
 }
 
 #nd-settings .nd-general-grid .nd-toggle {
@@ -267,6 +307,10 @@
   font: inherit;
   font-size: 13px;
   box-shadow: none;
+}
+
+#nd-settings :is(.nd-display-grid, .nd-rate-selects) select {
+  padding-inline: 6px;
 }
 
 #nd-settings input::placeholder {
@@ -437,7 +481,15 @@
 }
 
 #nd-settings .cbi-page-actions button {
+  flex: 0 0 auto;
+  width: auto;
+  white-space: nowrap;
   margin: 0;
+}
+
+#nd-settings .cbi-page-actions > [role="status"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 #nd-settings .cbi-page-actions [role="status"]:empty {
@@ -476,7 +528,7 @@
   }
 
   #nd-settings .nd-general-grid > .cbi-value + .cbi-value,
-  #nd-settings .nd-display-grid > .cbi-value:nth-child(n+6) {
+  #nd-settings .nd-display-grid > .cbi-value:nth-child(n+5) {
     border-inline-start: 0;
   }
 
@@ -565,6 +617,7 @@
   #nd-settings .nd-disable,
   #nd-settings .nd-queue,
   #nd-settings .nd-toolbar,
+  #nd-settings .nd-rate-field,
   #nd-settings .cbi-section > p,
   #nd-settings .nd-metric-days {
     padding-inline: 12px;
@@ -582,12 +635,20 @@
   }
 
   #nd-settings :is(.nd-general-grid, .nd-display-grid) .cbi-value:not(.nd-toggle) {
-    grid-template-columns: minmax(0, 1fr) minmax(144px, 48%);
+    grid-template-columns: minmax(0, 1fr) minmax(174px, 48%);
     gap: 10px;
   }
 
   #nd-settings .nd-pair {
     gap: 6px;
+  }
+
+  #nd-settings .nd-rate-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #nd-settings .nd-rate-field + .nd-rate-field {
+    border-inline-start: 0;
   }
 }
 

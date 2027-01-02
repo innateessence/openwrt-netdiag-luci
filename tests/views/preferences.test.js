@@ -91,3 +91,56 @@ test('read-only users see router values and neither migrate nor save browser sta
   assert.equal(await prefs.save('usageRange', 'billing'), false);
   assert.deepEqual(env.writes, []);
 });
+
+test('automatic units switch at exact decimal and binary thresholds, including float32 history', () => {
+  const {displayRateUnit,rateFactors} = new Function(source + '\nreturn {displayRateUnit, rateFactors};')();
+  for (const [choice, divisor, base, labels] of [
+    ['auto-bits', 1000000, 1000, ['b/s', 'kb/s', 'Mb/s', 'Gb/s', 'Tb/s']],
+    ['auto-bytes', 125000, 1000, ['B/s', 'KB/s', 'MB/s', 'GB/s', 'TB/s']],
+    ['auto-binary-bits', 1000000, 1024, ['b/s', 'Kib/s', 'Mib/s', 'Gib/s', 'Tib/s']],
+    ['auto-binary-bytes', 125000, 1024, ['B/s', 'KiB/s', 'MiB/s', 'GiB/s', 'TiB/s']],
+  ]) {
+    assert.equal(displayRateUnit(0, choice), labels[0]);
+    for (const [index, unit] of labels.entries()) {
+      const threshold = base ** index / divisor;
+      assert.equal(displayRateUnit(threshold, choice), unit);
+      assert.equal(displayRateUnit(Math.fround(threshold), choice), unit);
+      assert.equal(displayRateUnit(threshold * 0.999, choice), labels[Math.max(0, index - 1)]);
+      assert.equal(displayRateUnit(threshold * 1.001, choice), unit);
+      assert.ok(Math.abs(threshold * rateFactors[unit] - 1) < 1e-12);
+    }
+  }
+});
+
+test('all 24 choices have unique stored values and round-trip on both controls', async () => {
+  const {displayRateFormats, displayRateScales, joinRateChoice, splitRateChoice, ratePreview} =
+    new Function(source + '\nreturn {displayRateFormats, displayRateScales, joinRateChoice, splitRateChoice, ratePreview};')();
+  const keys = new Set();
+  const env = fixture();
+  const prefs = env.create();
+  await prefs.load();
+  for (const [format] of displayRateFormats) {
+    for (const [scale, label] of displayRateScales(format)) {
+      const key = joinRateChoice(format, scale);
+      keys.add(key);
+      assert.deepEqual(splitRateChoice(key), {format, scale});
+      assert.equal(await prefs.save('trafficUnit', key), true);
+      assert.equal(await prefs.save('linkUnit', key), true);
+      const after = env.create();
+      await after.load();
+      for (const field of ['trafficUnit', 'linkUnit']) assert.equal(after.get(field), key);
+      if (scale !== 'auto') assert.equal(ratePreview(0, key), '0 ' + label);
+    }
+  }
+  assert.equal(keys.size, 24);
+  assert.equal(joinRateChoice('db', '1'), 'Kb/s');
+  assert.equal(joinRateChoice('ib', '5'), '');
+  assert.equal(joinRateChoice('bad', '2'), '');
+  assert.equal(joinRateChoice('__proto__', '2'), '');
+  assert.equal(ratePreview(946.906071, 'auto-binary-bytes'), '112.88 MiB/s');
+  assert.equal(ratePreview(946.906071, 'auto-bytes'), '118.36 MB/s');
+  assert.equal(ratePreview(10000, 'auto-bits'), '10 Gb/s');
+  assert.equal(ratePreview(null, 'auto-bytes'), '—');
+  assert.equal(ratePreview(0.000001, 'b/s'), '1 b/s');
+  assert.notEqual(ratePreview(0.000001, 'TiB/s'), '0 TiB/s');
+});

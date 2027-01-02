@@ -212,6 +212,12 @@ const change = (field, value) => {
   field.value = value;
   return field.listeners.change();
 };
+const chooseRate = (root, label, format, scale) => {
+  const family = select(root, label + ' format');
+  if (family.value !== format) change(family, format);
+  const magnitude = select(root, label + ' scale');
+  if (magnitude.value !== scale) return change(magnitude, scale);
+};
 const firstPort = root => root.walk().find(node => node.tagName === 'tbody').children[0];
 const rateColumn = (root, index = 3) => {
   const cell = firstPort(root).children[index];
@@ -231,13 +237,15 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   const root = await view.render();
   assert.match(root.visibleText, /Diagnostic Dashboard/);
   assert.equal(root.walk().find(node => node.tagName === 'a'), undefined);
-  const selector = select(root, 'Traffic unit');
-  const rates = {'Kb/s': '80,000', 'KB/s': '10,000', 'Mb/s': '80', 'MB/s': '10', 'Gb/s': '0.08', 'GB/s': '0.01'};
-  assert.deepEqual(selector.children.map(node => node.value), ['auto-bits','auto-bytes', ...Object.keys(rates), 'KiB/s','MiB/s','GiB/s']);
+  const rates = [
+    ['db', '1', 'kb/s', '80,000'], ['dB', '1', 'KB/s', '10,000'],
+    ['db', '2', 'Mb/s', '80'], ['dB', '2', 'MB/s', '10'],
+    ['db', '3', 'Gb/s', '0.08'], ['dB', '3', 'GB/s', '0.01'],
+  ];
   action(root, 'Traffic').listeners.click();
-  for (const [unit, expected] of Object.entries(rates)) {
-    change(selector, unit);
-    change(select(root, 'Link unit'), unit);
+  for (const [format, scale, unit, expected] of rates) {
+    chooseRate(root, 'Traffic', format, scale);
+    chooseRate(root, 'Link speed', format, scale);
     assert.equal(rateColumn(root), expected);
     assert.equal(rateColumn(root, 2), expected + ' ' + unit);
     assert.equal(firstPort(root).children[3].textContent, expected + ' ' + unit);
@@ -266,6 +274,43 @@ test('traffic units cover link rates, RX/TX, speed tests, incidents, charts and 
   assert.equal(plot.children[0].attributes['aria-label'], 'Latency IPv6 in ms');
   plot.onkeydown({key: 'End', preventDefault() {}});
   assert.match(plot.visibleText, /3.5 ms/);
+});
+
+test('the Units popover preserves scale across formats and restores preferences after a conflict', async () => {
+  const path = '/etc/netdiag/display.json';
+  const reading = report();
+  reading.sample.ports.eth0.rx_mbps = 80;
+  const files = {[paths.config]: profile, [paths.status]: reading, [paths.service]: running,
+    [path]: {trafficUnit: 'Mb/s', linkUnit: 'GB/s'}};
+  const root = await createView('dashboard-native', files, {write: true, exec([command, body]) {
+    assert.equal(command, 'preferences');
+    assert.deepEqual(JSON.parse(body), {changes: {trafficUnit: 'MiB/s'}, expected: {trafficUnit: 'Mb/s'}});
+    files[path].trafficUnit = 'auto-binary-bits';
+    files[path].linkUnit = 'auto-bits';
+    return {code: 2, stderr: 'Preferences changed elsewhere.'};
+  }}).render();
+  const format = select(root, 'Traffic format');
+  const scale = select(root, 'Traffic scale');
+  const previews = () => root.walk().filter(node => node.tagName === 'output').map(node => node.textContent);
+  assert.deepEqual(format.children.map(node => node.textContent),
+    ['Decimal bits', 'Decimal bytes', 'Binary bits', 'Binary bytes']);
+  assert.deepEqual(scale.children.map(node => node.textContent), ['Auto', 'b/s', 'kb/s', 'Mb/s', 'Gb/s', 'Tb/s']);
+  assert.equal(format.value, 'db');
+  assert.equal(scale.value, '2');
+  assert.deepEqual(previews(), ['80 Mb/s', '0.125 GB/s']);
+  const save = change(format, 'iB');
+  assert.equal(scale.value, '2');
+  assert.deepEqual(scale.children.map(node => node.textContent), ['Auto', 'B/s', 'KiB/s', 'MiB/s', 'GiB/s', 'TiB/s']);
+  assert.equal(previews()[0], '9.537 MiB/s');
+  await save;
+  assert.equal(format.value, 'ib');
+  assert.equal(scale.value, 'auto');
+  assert.deepEqual(scale.children.map(node => node.textContent), ['Auto', 'b/s', 'Kib/s', 'Mib/s', 'Gib/s', 'Tib/s']);
+  assert.equal(previews()[0], '76.29 Mib/s');
+  assert.equal(rateColumn(root), '76.29');
+  assert.equal(select(root, 'Link speed format').value, 'db');
+  assert.equal(select(root, 'Link speed scale').value, 'auto');
+  assert.equal(previews()[1], '1 Gb/s');
 });
 
 test('Live toggle pauses and resumes the dashboard, independently of port refresh', async () => {
@@ -302,11 +347,12 @@ test('Live toggle pauses and resumes the dashboard, independently of port refres
   await toggle.listeners.click();
   assert.ok(view.calls.length > calls);
   assert.deepEqual([...view.timers.values()], [5]);
-  change(select(root, 'Traffic unit'), 'GB/s');
+  chooseRate(root, 'Traffic', 'dB', '3');
   await new Promise(setImmediate);
   const next = createView('dashboard-native', files, {storage});
   const again = await next.render();
-  assert.equal(select(again, 'Traffic unit').value, 'GB/s');
+  assert.equal(select(again, 'Traffic format').value, 'dB');
+  assert.equal(select(again, 'Traffic scale').value, '3');
   assert.deepEqual([...next.timers.values()],[5]);
 });
 
@@ -372,7 +418,7 @@ test('small traffic values remain measurable and blocked browser storage does no
   const files = {[paths.config]: profile, [paths.service]: running, [paths.status]: reading};
   const view = createView('dashboard-native', files, {storage: {getItem: blocked, setItem: blocked}});
   const root = await view.render();
-  change(select(root, 'Traffic unit'), 'GB/s');
+  chooseRate(root, 'Traffic', 'dB', '3');
   await view.tick();
   assert.deepEqual([...view.timers.values()].sort(), [2,5]);
   assert.equal(rateColumn(root), '0.000000001');
@@ -463,8 +509,9 @@ test('automatic scales, directions and diagnostic counters survive unit and live
   const view = createView('dashboard-native', files, combinedTraffic);
   const root = await view.render();
   const ports = () => root.walk().find(node=>node.tagName==='tbody').children.map(tr=>tr.children.map(td=>td.textContent));
-  assert.equal(select(root,'Traffic unit').value,'auto-bits');
-  assert.deepEqual(ports()[0].slice(3), ['8 Gb/s','500 Kb/s','3','6','4 / 7','5 / 8','9']);
+  assert.equal(select(root,'Traffic format').value,'db');
+  assert.equal(select(root,'Traffic scale').value,'auto');
+  assert.deepEqual(ports()[0].slice(3), ['8 Gb/s','500 kb/s','3','6','4 / 7','5 / 8','9']);
   assert.deepEqual(ports()[1].slice(3,5), ['80 Mb/s','80 b/s']);
   files[paths.traffic].ts += 5;
   files[paths.traffic].ports.eth1 = {rx_bytes:625000,tx_bytes:5000000};
@@ -1084,13 +1131,12 @@ test('a 120 million byte/s transfer stays identical across decimal, binary, and 
   const s=report();
   Object.assign(s.sample.ports.eth0,{rx_mbps:960,mbps:1000});
   const root=await createView('dashboard-native',{[paths.config]:profile,[paths.service]:running,[paths.status]:s}).render();
-  const unit=select(root,'Traffic unit');
-  for(const [value,text] of [['MB/s','120'],['MiB/s','114.44'],['Mb/s','960']]){
-    change(unit,value);
+  for(const [format,text] of [['dB','120'],['iB','114.44'],['db','960']]){
+    chooseRate(root,'Traffic',format,'2');
     assert.equal(rateColumn(root),text);
     assert.equal(rateColumn(root,2),'1 Gb/s');
   }
-  change(select(root,'Link unit'),'MiB/s');
+  chooseRate(root,'Link speed','iB','2');
   assert.equal(rateColumn(root,2),'119.21 MiB/s');
   assert.equal(rateColumn(root),'960');
 });

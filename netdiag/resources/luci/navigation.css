@@ -6,12 +6,32 @@
 }
 #nd .unit-trigger::-webkit-details-marker {display:none}
 #nd .unit-trigger:hover,#nd .unit-menu[open] summary {border-color:var(--blue)}
+#nd .unit-trigger:focus-visible {outline:2px solid var(--blue);outline-offset:3px}
 #nd .unit-choices {
- display:grid;gap:12px;position:absolute;right:0;top:calc(100% + 6px);z-index:12;
- padding:14px;background:var(--paper);border:1px solid var(--edge);border-radius:5px;box-shadow:0 6px 18px #0003
+ position:absolute;right:0;top:calc(100% + 6px);z-index:12;
+ width:min(354px,calc(100vw - 24px));width:min(354px,100cqi);
+ color:var(--ink);background:var(--paper);border:1px solid var(--edge);border-radius:6px;box-shadow:0 5px 18px #0003
 }
-#nd .unit-choices label {display:flex;gap:16px;align-items:center;justify-content:space-between;white-space:nowrap;font-size:13px}
-#nd .unit-choices select {width:140px;max-width:100%}
+#nd .unit-heading {margin:0;padding:12px 16px;color:var(--strong);font:600 16px/1.45 var(--nd-font)}
+#nd .unit-row {padding:14px 16px 16px;border-top:1px solid var(--line)}
+#nd .unit-line {display:flex;justify-content:space-between;gap:5px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px}
+#nd .unit-line strong {color:var(--strong);font-weight:600}
+#nd .unit-preview {color:color-mix(in srgb,var(--blue) 76%,var(--strong))}
+#nd .unit-pair {display:grid;grid-template-columns:minmax(0,1.48fr) minmax(0,1fr);gap:9px}
+#nd .unit-choices .selector select {
+ width:100%;min-height:36px;padding-inline:8px 26px;border-radius:4px;
+ color:var(--strong);font:inherit;transition:none
+}
+#nd .unit-choices select:hover {border-color:var(--blue)}
+@media (pointer:coarse) {
+ #nd .unit-trigger,#nd .unit-choices .selector select {min-height:44px}
+ #nd .unit-choices .selector select {font-size:16px}
+}
+@container dashboard (max-width:345px) {
+ #nd .unit-heading,#nd .unit-row {padding-inline:12px}
+ #nd .unit-choices .selector select {padding-inline:5px 20px}
+ #nd .unit-choices .selector .iconx {right:4px;width:13px}
+}
 #nd .performance {scroll-margin-top:68px}
 #nd .performance-title {gap:14px;min-width:0;max-width:100%}
 #nd .performance-title .selector {max-width:100%;min-width:0}
@@ -36,9 +56,6 @@
  #nd .performance-title {justify-content:space-between;gap:5px;width:100%}
  #nd .chart-range-controls {justify-content:space-between;width:100%;gap:6px}
  #nd .chart-tools {flex-shrink:1}
- #nd .unit-choices {display:grid;grid-template-columns:1fr;right:0;width:184px}
- #nd .unit-choices label {display:grid;gap:5px}
- #nd .unit-choices select {width:153px}
 }
 @container dashboard (max-width:420px) {
  #nd .metric-bar .tabsx {justify-content:space-between;width:100%;gap:3px 5px}
@@ -48,7 +65,6 @@
  #nd .chart-range-controls .duration-select {margin-left:auto}
  #nd .performance-title select {width:145px}
 }
-#nd .unit-choices select {transition:none}
 #nd .stats-open:hover .stats-label {color:var(--blue)}
 #nd .tabsx button:not([aria-pressed=true]):hover {border-color:transparent}
 #nd .performance .plot:focus-visible {outline-offset:2px}

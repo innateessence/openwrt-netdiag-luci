@@ -33,21 +33,40 @@ async ({tab, uplink, speedtest, editing}) => {
     check(cardGap >= 12 && cardGap <= 24, 'General and Display cards need consistent spacing');
     const display = one('#nd-settings .nd-display-grid');
     const choices = [...display.querySelectorAll('select')];
-    check(choices.length === 10, 'All Display choices must be visible');
+    check(choices.length === 8, 'All ordinary Display choices must be visible');
     const controls = choices.map(box);
     for (const [index, choice] of choices.entries()) {
       const label = box(choice.labels[0]), control = controls[index];
       check(control.width >= 132 && control.left - label.right >= 7 && control.right <= cards[1].right,
             'A Display control is clipped or crowded');
     }
-    if (controls[5].left > controls[0].left) {
-      check(controls.slice(0, 5).every((control, index) => Math.abs(control.top - controls[index + 5].top) <= 1),
+    const half = controls.length / 2;
+    if (controls[half].left > controls[0].left) {
+      check(controls.slice(0, half).every((control, index) => Math.abs(control.top - controls[index + half].top) <= 1),
             'Display choices must align across columns');
     } else {
       check(controls.every((control, index) => index === 0 ||
             Math.abs(control.left - controls[0].left) <= 1 && control.top > controls[index - 1].bottom),
             'Display choices must align in a single column');
     }
+    const rateFields = [...one('#nd-settings .nd-rate-grid').querySelectorAll('.nd-rate-field')];
+    const rateNames = ['Traffic', 'Link speed'];
+    check(rateFields.length === rateNames.length, 'Traffic and Link speed controls must both be visible');
+    for (const [index, group] of rateFields.entries()) {
+      const name = rateNames[index];
+      const selected = [...group.querySelectorAll('select')];
+      check(selected.length === 2 && selected.map(select => select.getAttribute('aria-label')).join(', ') ===
+            `${name} format, ${name} scale`, `${name} needs labeled Format and Scale controls`);
+      const [format, scale] = selected.map(box);
+      const bounds = box(group);
+      check(format.width >= 128 && scale.width >= 74 && Math.abs(format.top - scale.top) <= 1 &&
+            format.left >= bounds.left && scale.left - format.right >= 6 && scale.right <= bounds.right,
+            `${name} controls are clipped or crowded`);
+      const preview = group.querySelector('output');
+      check(preview?.textContent.startsWith('Example ') && box(preview).bottom < format.top, `${name} example must be visible`);
+    }
+    const [traffic, link] = rateFields.map(box);
+    check(link.left >= traffic.right - 1 || link.top >= traffic.bottom - 1, 'Rate controls overlap');
     const refresh = one('#nd-setting-interfaceRefreshSeconds');
     check(refresh.labels.length === 1 && refresh.labels[0].textContent === 'Interface refresh',
           'Interface refresh needs its own label');

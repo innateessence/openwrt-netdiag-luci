@@ -7,7 +7,7 @@ Open **Status → Diagnostic Dashboard** in LuCI. The **Dashboard** tab shows li
 - **Monitored interfaces** — The table has its own refresh menu with Off, 1, 2, 3, 5, 10, 15, 30 and 60 seconds. It defaults to 2 seconds. Selecting a port opens its history in Performance. The live chart runs independently of the table, even with the table set to Off.
 - **Sort interfaces** — Click a heading or use **Sort by** on mobile. Click again to reverse the order. Live updates maintain the selected order across units. Unavailable values sort last. **Errors** and **Drops** can rank combined counts, RX only or TX only. **Reset order** restores the configured order. The browser remembers sorting when local storage is available.
 - **Download and upload** — Green ↓ is traffic arriving from the WAN or going out to a LAN device. Blue ↑ is traffic sent to the WAN or coming in from a LAN device. Every monitored interface except the configured WAN uses the LAN convention. Choose **LAN**, **WAN** or **Both** to see local, internet or combined rates for each port. Error, missed packet, drop and carrier counters stay visible.
-- **Units** — Set **Traffic unit** for rates and speed tests and **Link unit** for negotiated speeds. Each supports automatic bits or bytes, decimal Kb/s, KB/s, Mb/s, MB/s, Gb/s and GB/s, plus binary KiB/s, MiB/s and GiB/s. Each traffic chart uses one scale for both directions.
+- **Units** — Choose a format and scale separately for **Traffic** and **Link speed**. Each offers decimal or binary bits or bytes. **Auto** picks a prefix from the current rate or the highest visible chart value. Pick a fixed scale to keep the same unit across readings. To see traffic in KiB/s, MiB/s and GiB/s while a 10 Gb/s link stays in Gb/s, use **Binary bytes → Auto** for traffic and **Decimal bits → Auto** for links.
 - **IPv4 and IPv6** — Switch the live results and the Latency, Jitter, Loss and DNS charts together. DNS switches between A and AAAA records. The optional LAN access point supports either or both address families.
 - **Investigate a problem** — Select a metric tile or a linked incident time to open its history. Compare two metrics with a synchronized cursor. Choose a range from one minute to 30 days. The cursor stays on the selected timestamp as new readings arrive.
 - **Incident alerts** — Send openings and recoveries to [ntfy.sh](#incident-alerts) with an ordered RAM queue that retries through outages.
@@ -33,7 +33,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.12.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.13.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -41,11 +41,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.12.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.13.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.12.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.13.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -70,7 +70,7 @@ The collector starts saving the split with v0.11.0. Old WAN performance and full
 
 Select an interface name to open **Performance → Ports**. Click a rate, link speed or diagnostic counter for its specific chart. **All interfaces** shows network totals for the chosen traffic scope. Error, drop and fault bars sum measured deltas across the WAN and distinct LAN interfaces. Link shows one lane per port. Select one port to see a speed graph instead. A link can be down, up with an unknown speed, or unmeasured. The filter also applies to port comparisons. Connectivity and Router charts keep their own data.
 
-Rates use byte counter changes divided by elapsed time on a monotonic clock. One MB/s is 1,000,000 bytes per second. One MiB/s is 1,048,576 bytes per second. To compare with another tool, match the units, traffic scope, device and timestamps. A port includes traffic from every device behind it and can include protocol overhead. An application limit applies to a different measurement.
+Rates use byte counter changes divided by elapsed time on a monotonic clock. One MB/s is 1,000,000 bytes per second. One MiB/s is 1,048,576 bytes per second. To compare with another tool, match the units, traffic scope, device and timestamps. A port includes traffic from every device behind it and can include protocol overhead. An application limit applies to a different measurement. The **Units** preview shows the highest current rate in either direction across monitored ports in the selected scope and the fastest active link. **Settings → Display** uses labeled examples. The two selectors for each measurement also support fixed scales from the base unit through tera or tebi. Switching formats preserves the scale. Speed tests use the traffic format.
 
 The scale runs from zero to the highest visible rate, with ticks at 25%, 50% and 75%. Every tick includes its unit. Hiding a direction rescales to the remaining series. Missing readings leave gaps.
 

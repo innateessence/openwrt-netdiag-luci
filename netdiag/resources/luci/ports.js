@@ -277,7 +277,7 @@ function sortControls(tableNode,cells,state){
  return {mobile,footer,options,applyOrder};
 }
 
-function portList(refreshControl,openHistory,selectedPort,sortState){
+function portList(refreshControl,openHistory,selectedPort,sortState,preview){
  const cells=new Map(),cadence=sp('caption'),warning=sp('scope-warning');
  let lastLive,ports={},lastSample=null,minute=null;
  const rows=cfg.monitored_interfaces.map(name=>{
@@ -329,7 +329,7 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
  function updateRates(live){
   lastLive=live;
   const split=native&&trafficScope!=='Both';
-  let fallback=false;
+  let fallback=false,peak=null,fastest=null;
   for(const [name,cell] of cells){
    const usage=live?.rates.get(name);
    function reading(key){
@@ -342,10 +342,15 @@ function portList(refreshControl,openHistory,selectedPort,sortState){
    // A frame delivered to a LAN client is transmitted by the router.
    cell.values[3]=reading(cell.wan?'rx_mbps':'tx_mbps');
    cell.values[4]=reading(cell.wan?'tx_mbps':'rx_mbps');
+   const link=cell.values[2];
+   if(link>0&&Number.isFinite(link))fastest=Math.max(fastest??0,link);
+   for(const rate of [cell.values[3],cell.values[4]])
+    if(Number.isFinite(rate))peak=Math.max(peak??0,rate);
    const wanCapacity=cell.wan&&(!native||trafficScope!=='LAN');
    showRate(cell.download,cell.values[3],'down',wanCapacity&&cfg.wan_download_mbps);
    showRate(cell.upload,cell.values[4],'up',wanCapacity&&cfg.wan_upload_mbps);
   }
+  preview(peak,fastest);
   sorting.applyOrder();
   cadence.textContent=live?.paused?'Rates paused':fallback?'Using the previous sample for missing rates.':
    !live&&native?'Waiting for live rates':'';

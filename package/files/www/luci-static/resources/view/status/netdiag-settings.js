@@ -14,8 +14,6 @@ const interfaceName = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$/;
 const validName = name => typeof name === 'string' && name === name.trim() && interfaceName.test(name);
 const integerIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const sizeDigits = {KB: 3, MB: 6, GB: 9, TB: 12};
-const speedFactors = {'Kb/s': 1000, 'KB/s': 125, 'Mb/s': 1, 'MB/s': 1 / 8, 'Gb/s': 1 / 1000, 'GB/s': 1 / 8000,
-  'KiB/s': 125000 / 1024, 'MiB/s': 125000 / 1024 ** 2, 'GiB/s': 125000 / 1024 ** 3};
 const newFields = {access_point_ipv6: null, wan_download_mbps: 0, wan_upload_mbps: 0};
 const intervals = {ping_interval: [1, 2, 5, 12], dns_interval: [5, 10, 30, 60], rolling_minutes: displayWindowChoices};
 const metrics = {latency: _('Latency'), jitter: _('Jitter'), loss: _('Packet loss'), dns: _('DNS')};
@@ -114,13 +112,6 @@ function parseSize(input, unit) {
     if (fraction.length <= digits && Number.isSafeInteger(bytes) && bytes > 0) return bytes;
   }
   throw new Error(_('Enter a positive size in whole bytes or leave the size blank.'));
-}
-
-function linkSpeedUnit(mbps, selected) {
-  // Negotiated link speeds are positive whole megabits per second.
-  if (selected === 'auto-bytes') return mbps >= 8000 ? 'GB/s' : mbps >= 8 ? 'MB/s' : 'KB/s';
-  if (selected === 'auto-bits') return mbps >= 1000 ? 'Gb/s' : 'Mb/s';
-  return selected;
 }
 
 async function readProfile() {
@@ -566,9 +557,9 @@ return view.extend({
     }
 
     const fields = {};
+    const selectOptions = choices => choices.map(([value, text]) => E('option', {value}, [text]));
     function select(id, label, choices, value) {
-      const control = E('select', {id, 'aria-label': label, 'class': 'cbi-input-select'},
-        choices.map(([value, text]) => E('option', {value}, [text])));
+      const control = E('select', {id, 'aria-label': label, 'class': 'cbi-input-select'}, selectOptions(choices));
       control.value = String(value);
       control.disabled = !canWrite;
       return control;
@@ -626,6 +617,53 @@ return view.extend({
       if (display === null) control.disabled = true;
       displayFields[key] = control;
       return row(id, label, desc, control);
+    }
+
+    function rateField(key, label, formatLabel, scaleLabel, sample, onChange) {
+      const id = 'nd-setting-' + key;
+      const format = select(id + '-format', formatLabel, displayRateFormats.map(([value, name]) => [value, _(name)]), '');
+      const scale = select(id + '-scale', scaleLabel, [], '');
+      const preview = E('output', {id: id + '-preview', 'aria-live': 'polite'});
+      if (display === null) format.disabled = scale.disabled = true;
+
+      function setScale(value) {
+        const choices = displayRateScales(format.value).map(([key, name]) => [key, key === 'auto' ? _(name) : name]);
+        scale.replaceChildren(...selectOptions(choices));
+        scale.value = value;
+      }
+
+      function showExample() {
+        setText(preview, _('Example') + ' · ' + ratePreview(sample, control.value));
+      }
+
+      const control = {
+        get value() { return joinRateChoice(format.value, scale.value); },
+        set value(value) {
+          const choice = splitRateChoice(value);
+          format.value = choice.format;
+          setScale(choice.scale);
+          showExample();
+        },
+      };
+      control.value = displayPreferenceValue(key, savedDisplay, profile);
+      displayFields[key] = control;
+      function changed() {
+        showExample();
+        onChange?.();
+      }
+      format.addEventListener('change', () => {
+        setScale(scale.value);
+        changed();
+      });
+      scale.addEventListener('change', changed);
+
+      return E('div', {'class': 'nd-rate-field', role: 'group', 'aria-labelledby': id + '-label'}, [
+        E('div', {'class': 'nd-rate-heading'}, [E('strong', {id: id + '-label'}, label), preview]),
+        E('div', {'class': 'nd-rate-selects'}, [
+          E('label', {for: id + '-format'}, [_('Format'), format]),
+          E('label', {for: id + '-scale'}, [_('Scale'), scale]),
+        ]),
+      ]);
     }
 
     function displayDraft() {
@@ -693,7 +731,6 @@ return view.extend({
     });
     const windows = displayWindowChoices.map(minutes => [String(minutes), displayWindowLabel(minutes)]);
     const inheritedWindows = [['', _('Default') + ' (' + displayWindowLabel(profile.rolling_minutes) + ')'], ...windows];
-    const units = displayUnitChoices.map(([value, label]) => [value, _(label)]);
     const ports = new Map();
     const bridgeInfo = E('span', {role: 'status'});
     const portList = E('div', {'class': 'nd-ports'});
@@ -716,14 +753,16 @@ return view.extend({
             displayField('dnsMinutes', _('Local DNS window'), inheritedWindows),
             displayField('performanceMinutes', _('Performance window'), windows),
             row('nd-setting-timeFormat', _('Time format'), _('This browser only.'), timeFormat),
-            displayField('trafficUnit', _('Traffic units'), units),
-            displayField('linkUnit', _('Link speed units'), units),
             displayField('interfaceRefreshSeconds', _('Interface refresh'),
               displayRefreshChoices.map(seconds => [String(seconds), seconds ? seconds + ' ' + _('s') : _('Off')])),
             displayField('usageRange', _('Usage range'), [
               ...displayUsageCalendar.map(([value, label]) => [value, value === 'billing' ? _('Billing cycle') : _(label)]), ...windows,
             ]),
             displayField('usageBillingDay', _('Billing cycle start day'), displayChoices.usageBillingDay.map(day => [String(day), String(day)])),
+          ]),
+          E('div', {'class': 'nd-rate-grid'}, [
+            rateField('trafficUnit', _('Traffic'), _('Traffic format'), _('Traffic scale'), 946.906071),
+            rateField('linkUnit', _('Link speed'), _('Link speed format'), _('Link speed scale'), 10000, showPorts),
           ]),
           browserNote),
       ]),
@@ -802,9 +841,7 @@ return view.extend({
       if (port.carrier === false) return _('Down');
       if (port.carrier !== true) return _('Unknown');
       if (!Number.isFinite(port.mbps)) return _('Up');
-      const unit = linkSpeedUnit(port.mbps, displayFields.linkUnit.value);
-      const speed = port.mbps * speedFactors[unit];
-      return Number(speed.toPrecision(8)).toLocaleString(undefined, {maximumSignificantDigits: 8}) + ' ' + unit;
+      return ratePreview(port.mbps, displayFields.linkUnit.value);
     }
 
     function showPorts() {
@@ -885,7 +922,6 @@ return view.extend({
         showPorts();
         refreshLinks.disabled = false;
       });
-      displayFields.linkUnit.addEventListener('change', showPorts);
       for (const control of [wan, lan, bridge]) {
         control.addEventListener('input', showPorts);
         control.addEventListener('change', () => {
@@ -984,6 +1020,8 @@ return view.extend({
     function syncDirty() {
       const pending = !!dirty();
       unsaved.hidden = !pending;
+      if (pending && (status.textContent === _('Configuration saved.') ||
+          status.textContent === _('Display preferences saved.'))) setText(status, '');
       if (pending === watching) return;
       watching = pending;
       if (watching) window.addEventListener?.('beforeunload', leave);

@@ -55,14 +55,16 @@ class PreferencesTests(unittest.TestCase):
     def test_invalid_fields_never_create_a_file(self):
         for key, value in (("summaryMinutes", True), ("dnsMinutes", 25), ("performanceMinutes", None),
                            ("usageRange", 43200), ("usageBillingDay", 32), ("trafficUnit", "Auto"),
+                           ("trafficUnit", "binary-MB/s"), ("linkUnit", "kib/s"),
                            ("interfaceRefreshSeconds", 4), ("history_dir", "/etc")):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 preferences.update(request({key: value}))
         self.assertFalse(preferences.path().exists())
 
-    def test_binary_units_are_valid_for_traffic_and_links(self):
+    def test_all_rate_formats_and_scales_can_be_saved_for_traffic_and_links(self):
         before = None
-        for unit in ("KiB/s", "MiB/s", "GiB/s"):
+        self.assertEqual(len(set(preferences.UNITS)), 24)
+        for unit in preferences.UNITS:
             changes = {"trafficUnit": unit, "linkUnit": unit}
             self.assertEqual(preferences.update(request(changes, trafficUnit=before, linkUnit=before)), changes)
             before = unit

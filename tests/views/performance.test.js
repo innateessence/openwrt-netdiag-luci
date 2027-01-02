@@ -165,7 +165,8 @@ test('statistics are collapsed until requested and distinguish actual readings f
 test('traffic ticks follow the exact visible peak in the selected unit, also while paused',async()=>{
   const {frame,root,view} = await dashboard();
   await change(control(root,'Chart range'),10);
-  await change(control(root,'Traffic unit'),'MB/s');
+  await change(control(root,'Traffic format'),'dB');
+  await change(control(root,'Traffic scale'),'2');
   const point = row(++frame.at);
   point[14] = 736.64;
   point[52] = [800,80,842,816.64];

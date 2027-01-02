@@ -37,34 +37,11 @@ const ipv6Charts={
   Loss:['%',26,'Cloudflare','Google'],
   DNS:['ms',28,'openwrt.org','google.com','cloudflare.com']
 };
-// Counter rates, link speeds and historical measurements are stored in Mb/s.
-const rateFactors={'Kb/s':1000,'KB/s':125,'Mb/s':1,'MB/s':1/8,'Gb/s':1/1000,'GB/s':1/8000,
- 'KiB/s':125000/1024,'MiB/s':125000/1024**2,'GiB/s':125000/1024**3};
 const refreshChoices=['0','1','2','3','5','10','15','30','60'];
 let trafficUnit='auto-bits', linkUnit='auto-bits';
 
 function unitFor(mbps,link=false) {
- const choice=link?linkUnit:trafficUnit;
- if(Object.hasOwn(rateFactors,choice))return choice;
- const bytes=choice==='auto-bytes'||choice==='Auto'&&cfg?.traffic_auto_base==='bytes';
- const amount=mbps/(bytes?8:1);
- const prefix=amount>=1000?'G':amount>=1?'M':amount>=0.001?'K':'';
- return prefix+(bytes?'B/s':'b/s');
-}
-function chartUnit(history,start=16,hidden,link=false) {
- // A common scale keeps simultaneous download and upload lines comparable.
- let peak=0;
- if(link&&history?.portLinkData){
-  for(const [from,to,speed] of history.portLinkData[0]||[]){
-   if(from<history.start+history.slots*history.step&&to>history.start)peak=Math.max(peak,speed);
-  }
-  return unitFor(peak,true);
- }
- for(const r of history?.rows||[])for(let i=0;i<2;i++){
-  const value=r[start+i];
-  if(!hidden?.has(i)&&Number.isFinite(value))peak=Math.max(peak,value);
- }
- return unitFor(peak,link);
+ return displayRateUnit(mbps,link?linkUnit:trafficUnit);
 }
 
 function preference(key,options,fallback) {
@@ -97,24 +74,22 @@ function durationSelect(label,cls,selected,change,sizes=rollingSizes) {
 }
 function rate(mbps,unit=unitFor(mbps)) {
  if(!Number.isFinite(mbps))return null;
- return mbps*(rateFactors[unit]??(unit==='B/s'?125000:1000000));
+ return mbps*rateFactors[unit];
 }
 function rateText(value,unit='') {
- if(!Number.isFinite(value))return '—';
- // Keep small transfers visible even in GB/s.
- const digits=value>0?Math.min(13,Math.max(2,3-Math.floor(Math.log10(value)))):0;
- return val(value,digits,unit?' '+unit:'');
+ return displayRateText(value,unit);
 }
-function rateTick(v,unit,index) {
+function rateTick(mbps,unit,index) {
  if(index===0)return unit.includes('B')?'0 B/s':'0 b/s';
- return v>0?rateText(v,unit):'';
+ return mbps>0?rateText(rate(mbps,unit),unit):'';
 }
 function linkLabel(mbps) {
  const unit=unitFor(mbps,true);
  return rateText(rate(mbps,unit),unit);
 }
 function speedLabel(mbps) {
- return rateText(rate(mbps),unitFor(mbps));
+ const unit=unitFor(mbps);
+ return rateText(rate(mbps,unit),unit);
 }
 function incidentText(message) {
  // Both old and new reports include a human-readable Ethernet rate.
@@ -188,8 +163,8 @@ function linkCondition(port,expected) {
  return {problem:false,text:'Full duplex'};
 }
 function portTile(p,name,key,expected,port) {
- const speed=p?.up?rate(p.mbps,unitFor(p.mbps,true)):null, condition=linkCondition(p,expected);
- return tile(name,key,p&&!p.up?'Down':speed==null?'Unknown':rateText(speed),speed==null?'':unitFor(p.mbps,true),
+ const unit=unitFor(p?.mbps,true), speed=p?.up?rate(p.mbps,unit):null, condition=linkCondition(p,expected);
+ return tile(name,key,p&&!p.up?'Down':speed==null?'Unknown':rateText(speed),speed==null?'':unit,
   sp(condition.problem?'bad':'good',port+' · '+condition.text),key==='wifi');
 }
 function table(labels,rows,kind='') {
@@ -368,7 +343,8 @@ function speedPanel(t,busy) {
  const box=div('panel inset',row(title('Speed test'),cap(busy?'Running':when)));
  if(!t?.ok){box.append(div('empty',t?'Last speed test failed':'Waiting for the first speed test'));return box;}
  function half(name,key,v,cls) {
-  return div('',sp('rowx '+cls,ico(key),sp('labelx',name)),metric(rateText(rate(v)),Number.isFinite(v)?unitFor(v):''));
+  const unit=unitFor(v);
+  return div('',sp('rowx '+cls,ico(key),sp('labelx',name)),metric(rateText(rate(v,unit)),Number.isFinite(v)?unit:''));
  }
  const delta=n=>n==null?'—':(n>0?'+':'')+ms(n);
  box.append(div('pair',half('Download','down',t.download_mbps,'download'),half('Upload','up',t.upload_mbps,'upload')),
@@ -525,27 +501,33 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const palette=seriesColors(metricName);
  const link=metricName==='Link',lanes=link&&selectedInterface==='@all';
  const bars=counterChart(metricName);
- const traffic=defaultUnit==='Mb/s', unit=traffic?chartUnit(h,start,hidden,link):defaultUnit;
+ const rateChart=defaultUnit==='Mb/s';
  const family=ipv6Charts[metricName]?(ipv6?' IPv6':' IPv4'):'';
  // New AP6 columns are appended to keep existing IPv6 offsets unchanged.
  const indices=labels.map((_,i)=>chartColumn(metricName,start,ipv6,i));
- const value=(r,i)=>traffic?rate(r[start+i],unit):chartValue(r,metricName,ipv6,i,indices[i]);
+ const value=(r,i)=>chartValue(r,metricName,ipv6,i,indices[i]);
+ const resolution=r=>r?.metricResolutions?.[metricName]||r?.resolution;
  clearChartInput(node);
  const all=labels.map((_,i)=>i).filter(i=>!hidden.has(i));
  const rows=h.rows, count=h.slots;
  const at=t=>Math.round((t-h.start)/h.step);
  const timed=new Map(rows.map(r=>[at(r[0]),r]));
+ const hasVisibleRate=r=>r&&all.some(i=>Number.isFinite(value(r,i)));
+ const finePortTraffic=metricName==='Traffic'&&h.step===1&&isPortMetric(metricName,selectedInterface);
+ const coarseTraffic=metricName==='Traffic'&&h.step===1&&rows.some(r=>resolution(r)>1&&hasVisibleRate(r));
  let maximum=0,measured=false;
  if(link){
   for(const i of all)for(const [from,to,speed] of h.portLinkData?.[i]||[]){
    if(from>=h.start+h.step*count||to<=h.start)continue;
    measured=true;
-   maximum=Math.max(maximum,rate(speed,unit));
+   maximum=Math.max(maximum,speed);
   }
  }else for(const r of rows)for(const i of all){
   const v=value(r,i);
   if(Number.isFinite(v)){measured=true;maximum=Math.max(maximum,v);}
  }
+ // Choose one unit from the real visible peak. Geometry uses the measured values.
+ const unit=rateChart?unitFor(maximum,link):defaultUnit;
  const annotations=interaction?.annotations||[];
  const focusedMarker=document.activeElement?.dataset?.chartMarker;
  node.replaceChildren();
@@ -562,8 +544,8 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const ticks=lanes?[]:Array.from({length:5},(_,i)=>{
    const v=i/4*scale;
    const tick={y:y(v)+4,'text-anchor':'end'};
-   if(traffic)tick.class='axis-rate';
-   return svg('text',tick,traffic?rateTick(maximum*i/4,unit,i):label(v));
+   if(rateChart)tick.class='axis-rate';
+   return svg('text',tick,rateChart?rateTick(i/4*maximum,unit,i):label(v));
  });
  g.append(...ticks);
  node.append(g);
@@ -595,7 +577,7 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  const axes={x,at:t=>(t-h.start)/h.step,top,bottom,left,right,width:W};
  if(interaction)drawAnnotations(node,g,annotations,axes,interaction,focusedMarker);
  const laneChart=lanes?drawPortLinkLanes(g,h,axes,labels,all,palette):null;
- if(link&&!lanes)drawLinkSpeed(g,h,axes,y,unit,palette[0]);
+ if(link&&!lanes)drawLinkSpeed(g,h,axes,y,palette[0]);
  if(bars)drawCounterBars(g,h,axes,metricName,indices,all,y,palette);
  if(!link&&!bars)for(const i of all) {
    let path='',last=null,lastWidth=1,only=null;
@@ -603,9 +585,10 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    for(const r of rows) {
     const k=at(r[0]),v=value(r,i);
     if(!Number.isFinite(v))continue;
-    const resolution=r.metricResolutions?.[metricName]||r.resolution;
-    const width=resolution?resolution/h.step:h.step===1?metricCadence(metricName):1;
-    const connected=last!=null&&k-last<=Math.max(width,lastWidth);
+    const interval=resolution(r);
+    const width=interval?interval/h.step:h.step===1?metricCadence(metricName):1;
+    // Fine interface records are timestamped at the end of their interval.
+    const connected=last!=null&&k-last<=(finePortTraffic?width:Math.max(width,lastWidth));
     if(!connected&&only)g.append(point(...only));
     only=connected?null:[k,v];
     path+=(connected?'L':'M')+x(k).toFixed(1)+' '+y(v).toFixed(1);
@@ -626,9 +609,9 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
    pos=Math.max(0,Math.min(count-1,i)); const xx=x(pos),r=timed.get(pos);
    mark.replaceChildren(svg('line',{x1:xx,x2:xx,y1:top,y2:bottom,stroke:'var(--muted)','stroke-dasharray':'3 3'}));
    const when=r?.[0]??h.start+pos*h.step;
-   const resolution=r?.metricResolutions?.[metricName]||r?.resolution;
+   const interval=resolution(r);
    tip.replaceChildren(cap((h.step<60?stamp(when):stamp(when,true))+
-     (resolution?' · '+durationText(resolution)+' saved':'')+
+     (interval?' · '+durationText(interval)+' saved':'')+
      (interaction?.state.pinned?' · Pinned':'')));
    const samples=link?Number(all.some(j=>Number.isFinite(portLinkValue(h,pos,j)))):r?sampleCount(r,metricName,ipv6):0;
    if(!samples)tip.append('No sample');
@@ -636,14 +619,14 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
      if(link){
        const speed=portLinkValue(h,pos,i);
        const color=laneChart?laneChart.color(speed,i):palette[i];
-       const cy=laneChart?laneChart.positions.get(i):y(rate(speed,unit));
+       const cy=laneChart?laneChart.positions.get(i):y(speed);
        if(speed!=null&&(laneChart||speed>=0))mark.append(svg('circle',{cx:xx,cy,r:4,fill:color}));
        tip.append(row(sp('rowx',dot(color),labels[i]),el('strong','',portLinkText(speed))));
        continue;
      }
      const v=value(r,i);
      if(Number.isFinite(v))mark.append(svg('circle',{cx:xx,cy:y(v),r:4,stroke:'var(--paper)','stroke-width':1.5,fill:palette[i]}));
-     const text=bars?val(v,0):traffic?speedLabel(r[start+i]):metricName==='DNS'?dnsTime(v):loss&&Number.isFinite(v)?percentageNumber(v)+' %':val(v,2,' '+unit);
+     const text=bars?val(v,0):rateChart?speedLabel(v):metricName==='DNS'?dnsTime(v):loss&&Number.isFinite(v)?percentageNumber(v)+' %':val(v,2,' '+unit);
      tip.append(row(sp('rowx',dot(palette[i]),labels[i]),el('strong','',text)));
    }
    if(samples&&!link)tip.append(cap(sampleLabel(samples,sampleColumns[metricName]!=null&&!Array.isArray(r[41]))));
@@ -659,18 +642,21 @@ function draw(node,h,metricName,hidden,ipv6,synchronize,spec=chartSpec(metricNam
  // cadence. Leave gaps from genuine outages available for inspection.
  function nearest(index,direction=0){
   index=Math.max(0,Math.min(count-1,index));
-  if(bars&&direction){
+  if((bars||coarseTraffic)&&direction){
    for(let k=index;k>=0&&k<count;k+=direction){
     const row=timed.get(k);
-    if(row&&sampleCount(row,metricName,ipv6))return k;
+    if(coarseTraffic?hasVisibleRate(row):row&&sampleCount(row,metricName,ipv6))return k;
    }
    return index;
   }
   if(!h.live||h.step!==1)return index;
-  const distance=metricCadence(metricName);
+  // A narrow plot can fit several seconds in one pixel. Keep saved traffic
+  // points reachable while leaving the gaps between them inspectable.
+  const distance=coarseTraffic?1+Math.ceil(3*(count-1)/Math.max(1,right-left)):metricCadence(metricName);
   for(let d=0;d<distance;d++){
    for(const k of direction?[index+direction*d]:[index-d,index+d]){
     const r=timed.get(k);
+    if(coarseTraffic&&d>0&&!(resolution(r)>1))continue;
     if(r&&sampleCount(r,metricName,ipv6))return k;
    }
   }
@@ -1305,6 +1291,19 @@ return view.extend({
   function updateUnits(){
     const shown=chartView.history(history);
     const step=shown?.step||chartSteps[subranges[period]?.[0]||period];
+    if(mode==='Traffic'&&shown){
+      // A one-second timeline can contain older, minute-long observations.
+      // Use the actual spans of visible traffic, excluding comparison-only rows.
+      const spans=new Set();
+      for(const row of shown.rows){
+        if(!sampleCount(row,mode,ipv6))continue;
+        spans.add(row.metricResolutions?.Traffic||row.resolution||step);
+        if(spans.size>1)break;
+      }
+      const [span]=spans;
+      units.textContent=spans.size>1?'Mixed intervals':span?durationText(span)+(span>1?' mean':''):'';
+      return;
+    }
     const unit=chartSpec(mode,ipv6)[0];
     const family=mode==='DNS'?(ipv6?'AAAA':'A'):(ipv6?'IPv6':'IPv4');
     const scope=ipv6Charts[mode]?family+' · ':'';
@@ -1480,6 +1479,7 @@ return view.extend({
   };
   function sync() {
     const r=current;
+    if(!r||!cfg?.enabled)unitControls.preview(null,null);
     const label=(text,kind='warn')=>state.replaceChildren(tag(text,kind));
     const notice=text=>alertbox.append(div('notice',text));
     alertbox.replaceChildren();
@@ -1612,7 +1612,7 @@ return view.extend({
       portTile(wan,'WAN link','net',cfg.wan_expected_mbps,cfg.wan_interface),
       cfg.lan_uplink?portTile(ap,'LAN uplink','wifi',cfg.lan_expected_mbps,cfg.lan_uplink):null);
     if(!portPanel){
-      portPanel=portList(portControl,openPort,selectedInterface,sortState);
+      portPanel=portList(portControl,openPort,selectedInterface,sortState,unitControls.preview);
       interfaceDetails.replaceChildren(portPanel.node);
     }
     portPanel.update(s.ports,r.port_hosts,currentRates,r.ts,s);

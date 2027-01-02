@@ -15,6 +15,7 @@ const members = [
 const button = (root, label) => root.walk().find(node => node.tagName === 'button' && node.textContent === label);
 const field = (root, key) => root.walk().find(node => node.attributes.id === 'nd-setting-' + key);
 const byId = (root, id) => root.walk().find(node => node.attributes.id === id);
+const linkRows = root => root.walk().find(node => node.tagName === 'table').visibleText;
 const writes = view => view.calls.filter(call => call[0] === 'exec' && ['repair', 'apply'].includes(call[2][0]));
 const displayPath = '/etc/netdiag/display.json';
 const displayWrites = view => view.calls.filter(call => call[0] === 'exec' && call[2][0] === 'preferences');
@@ -214,6 +215,23 @@ test('a read-only session disables every editing control and makes no exec reque
   }
 });
 
+test('unreadable display preferences disable both unit controls and leave the profile editable', async () => {
+  const view = createView('settings', {[paths.config]: defaults, [displayPath]: fsError('PermissionError')}, {
+    write: true,
+    exec: args => args[0] === 'suggest' ? suggestions() : {code: 0},
+  });
+  const root = await view.render();
+  assert.match(root.visibleText, /Display preferences could not be read/);
+  for (const key of ['trafficUnit', 'linkUnit']) {
+    assert.equal(field(root, key + '-format').disabled, true);
+    assert.equal(field(root, key + '-scale').disabled, true);
+  }
+  field(root, 'ping_interval').value = '2';
+  await button(root, 'Save & Apply').listeners.click();
+  assert.equal(JSON.parse(writes(view)[0][2][1]).ping_interval, 2);
+  assert.equal(displayWrites(view).length, 0);
+});
+
 function editView(config, links = members, storage, display) {
   const files = {[paths.config]: config, [displayPath]: display};
   return createView('settings', files, {
@@ -333,13 +351,33 @@ test('invalid retention and name fields never silently disable a limit or save',
 test('traffic and link units are separate router choices saved without applying the collector profile', async () => {
   const view = editView(defaults, members, null, {trafficUnit: 'GB/s', linkUnit: 'Mb/s'});
   const root = await view.render();
-  assert.equal(field(root, 'trafficUnit').value, 'GB/s');
-  assert.match(root.visibleText, /2,?500 Mb\/s/);
-  field(root, 'trafficUnit').value = 'Kb/s';
-  assert.match(root.visibleText, /2,?500 Mb\/s/);
-  field(root, 'linkUnit').value = 'MB/s';
-  field(root, 'linkUnit').listeners.change();
-  assert.match(root.visibleText, /312\.5 MB\/s/);
+  const trafficFormat = field(root, 'trafficUnit-format');
+  const trafficScale = field(root, 'trafficUnit-scale');
+  const linkFormat = field(root, 'linkUnit-format');
+  const linkScale = field(root, 'linkUnit-scale');
+  assert.equal(trafficFormat.attributes['aria-label'], 'Traffic format');
+  assert.equal(trafficScale.attributes['aria-label'], 'Traffic scale');
+  assert.equal(linkFormat.attributes['aria-label'], 'Link speed format');
+  assert.equal(linkScale.attributes['aria-label'], 'Link speed scale');
+  assert.equal(trafficFormat.value, 'dB');
+  assert.equal(trafficScale.value, '3');
+  assert.equal(linkFormat.value, 'db');
+  assert.equal(linkScale.value, '2');
+  assert.match(linkRows(root), /2,?500 Mb\/s/);
+  const preview = field(root, 'trafficUnit-preview');
+  assert.match(preview.textContent, /^Example .* GB\/s$/);
+  trafficFormat.value = 'db';
+  trafficFormat.listeners.change();
+  assert.equal(trafficScale.value, '3');
+  assert.deepEqual(trafficScale.children.map(option => option.textContent), ['Auto', 'b/s', 'kb/s', 'Mb/s', 'Gb/s', 'Tb/s']);
+  trafficScale.value = '1';
+  trafficScale.listeners.change();
+  assert.match(preview.textContent, /^Example .* kb\/s$/);
+  assert.match(linkRows(root), /2,?500 Mb\/s/);
+  linkFormat.value = 'dB';
+  linkFormat.listeners.change();
+  assert.equal(linkScale.value, '2');
+  assert.match(linkRows(root), /312\.5 MB\/s/);
   assert.equal(displayWrites(view).length, 0);
   await button(root, 'Save & Apply').listeners.click();
   assert.equal(writes(view).length, 0);
@@ -353,30 +391,37 @@ test('legacy auto base migrates for traffic while links default to bits and prev
   const links = [...members, {name: 'eth4', carrier: true, mbps: 10000}, {name: 'eth5', carrier: true, mbps: 1}];
   const view = editView({...defaults, traffic_auto_base: 'bytes'}, links);
   const root = await view.render();
-  const unit = field(root, 'linkUnit');
-  assert.equal(field(root, 'trafficUnit').value, 'auto-bytes');
+  const format = field(root, 'linkUnit-format');
+  const scale = field(root, 'linkUnit-scale');
+  assert.equal(field(root, 'trafficUnit-format').value, 'dB');
+  assert.equal(field(root, 'trafficUnit-scale').value, 'auto');
   assert.equal(field(root, 'traffic_auto_base'), undefined);
-  assert.equal(unit.value, 'auto-bits');
-  assert.deepEqual(unit.children.map(option => option.attributes.value),
-    ['auto-bits', 'auto-bytes', 'Kb/s', 'KB/s', 'Mb/s', 'MB/s', 'Gb/s', 'GB/s', 'KiB/s', 'MiB/s', 'GiB/s']);
-  assert.match(root.visibleText, /2\.5 Gb\/s/);
-  assert.match(root.visibleText, /10 Gb\/s/);
-  unit.value = 'auto-bytes';
-  unit.listeners.change();
-  assert.match(root.visibleText, /312\.5 MB\/s/);
-  assert.match(root.visibleText, /1\.25 GB\/s/);
-  assert.match(root.visibleText, /125 KB\/s/);
-  unit.value = 'Mb/s';
-  unit.listeners.change();
-  assert.match(root.visibleText, /2,?500 Mb\/s/);
-  unit.value = 'MiB/s';
-  unit.listeners.change();
-  assert.match(root.visibleText, /298\.02322 MiB\/s/);
-  unit.value = 'auto-bytes';
-  unit.listeners.change();
+  assert.equal(format.value, 'db');
+  assert.equal(scale.value, 'auto');
+  assert.deepEqual(format.children.map(option => option.textContent), ['Decimal bits', 'Decimal bytes', 'Binary bits', 'Binary bytes']);
+  assert.match(linkRows(root), /2\.5 Gb\/s/);
+  assert.match(linkRows(root), /10 Gb\/s/);
+  format.value = 'dB';
+  format.listeners.change();
+  assert.equal(scale.value, 'auto');
+  assert.match(linkRows(root), /312\.5 MB\/s/);
+  assert.match(linkRows(root), /1\.25 GB\/s/);
+  assert.match(linkRows(root), /125 KB\/s/);
+  format.value = 'iB';
+  format.listeners.change();
+  scale.value = '2';
+  scale.listeners.change();
+  assert.deepEqual(scale.children.map(option => option.textContent), ['Auto', 'B/s', 'KiB/s', 'MiB/s', 'GiB/s', 'TiB/s']);
+  assert.match(linkRows(root), /298\.02 MiB\/s/);
+  format.value = 'dB';
+  format.listeners.change();
+  scale.value = 'auto';
+  scale.listeners.change();
   await button(root, 'Save & Apply').listeners.click();
   assert.equal(writes(view).length, 0);
-  assert.equal(field(await view.render(), 'linkUnit').value, 'auto-bytes');
+  const saved = await view.render();
+  assert.equal(field(saved, 'linkUnit-format').value, 'dB');
+  assert.equal(field(saved, 'linkUnit-scale').value, 'auto');
 });
 
 test('probe intervals, legacy defaults and saved history limits round-trip independently', async () => {
@@ -433,7 +478,7 @@ test('section ranges use all supported windows and can return to the inherited p
 });
 
 test('a display conflict refreshes saved values and preserves the draft until the next explicit save', async () => {
-  const files = {[paths.config]: defaults, [displayPath]: {summaryMinutes: 15, dnsMinutes: 30}};
+  const files = {[paths.config]: defaults, [displayPath]: {summaryMinutes: 15, dnsMinutes: 30, linkUnit: 'Gb/s'}};
   const view = createView('settings', files, {
     write: true,
     exec(args) {
@@ -447,14 +492,16 @@ test('a display conflict refreshes saved values and preserves the draft until th
   });
   const root = await view.render();
   field(root, 'summaryMinutes').value = '1440';
-  files[displayPath] = {summaryMinutes: 720, dnsMinutes: 360};
+  files[displayPath] = {summaryMinutes: 720, dnsMinutes: 360, linkUnit: 'MiB/s'};
   await button(root, 'Save & Apply').listeners.click();
   assert.match(root.visibleText, /changed in another session/);
   assert.equal(field(root, 'summaryMinutes').value, '1440');
   assert.equal(field(root, 'dnsMinutes').value, '360');
-  assert.deepEqual(files[displayPath], {summaryMinutes: 720, dnsMinutes: 360});
+  assert.equal(field(root, 'linkUnit-format').value, 'iB');
+  assert.equal(field(root, 'linkUnit-scale').value, '2');
+  assert.deepEqual(files[displayPath], {summaryMinutes: 720, dnsMinutes: 360, linkUnit: 'MiB/s'});
   await button(root, 'Save & Apply').listeners.click();
-  assert.deepEqual(files[displayPath], {summaryMinutes: 1440, dnsMinutes: 360});
+  assert.deepEqual(files[displayPath], {summaryMinutes: 1440, dnsMinutes: 360, linkUnit: 'MiB/s'});
 });
 
 test('invalid per-measurement limits and unsupported live choices never reach apply', async () => {
@@ -462,7 +509,7 @@ test('invalid per-measurement limits and unsupported live choices never reach ap
   const root = await view.render();
   for (const [key, bad] of [
     ['metric_days-latency', '0'], ['metric_days-dns', '1.5'], ['metric_days-jitter', '365001'],
-    ['metric_days-loss', '-1'], ['metric_days-loss', '1e2'], ['trafficUnit', 'unknown'],
+    ['metric_days-loss', '-1'], ['metric_days-loss', '1e2'], ['trafficUnit-format', 'unknown'], ['linkUnit-scale', '5'],
     ['ping_interval', '3'], ['dns_interval', '1'], ['summaryMinutes', '90'], ['usageBillingDay', '32'],
   ]) {
     const control = field(root, key);
@@ -859,4 +906,31 @@ test('test notification waits for a saved topic and uses the queue command', asy
   assert.match(root.visibleText, /Test notification queued/);
   assert.match(root.visibleText, /1 \/ 1024 queued/);
   assert.equal(writes(view).length, 0);
+});
+
+test('automatic binary link previews and independent traffic units persist without restarting', async () => {
+  const view = editView(defaults, [...members, {name:'eth5', carrier:true, mbps:1}]);
+  const root = await view.render();
+  const link = field(root, 'linkUnit-format');
+  link.value = 'iB';
+  link.listeners.change();
+  assert.match(linkRows(root), /298\.02 MiB\/s/);
+  assert.match(linkRows(root), /122\.07 KiB\/s/);
+  link.value = 'ib';
+  link.listeners.change();
+  assert.match(linkRows(root), /2\.328 Gib\/s/);
+  assert.match(linkRows(root), /976\.56 Kib\/s/);
+  const traffic = field(root, 'trafficUnit-format');
+  traffic.value = 'iB';
+  traffic.listeners.change();
+  await button(root, 'Save & Apply').listeners.click();
+  assert.equal(writes(view).length, 0);
+  assert.deepEqual(JSON.parse(displayWrites(view)[0][2][1]).changes, {
+    trafficUnit: 'auto-binary-bytes', linkUnit: 'auto-binary-bits',
+  });
+  const saved = await view.render();
+  assert.equal(field(saved, 'trafficUnit-format').value, 'iB');
+  assert.equal(field(saved, 'linkUnit-format').value, 'ib');
+  assert.equal(field(saved, 'trafficUnit-scale').value, 'auto');
+  assert.equal(field(saved, 'linkUnit-scale').value, 'auto');
 });

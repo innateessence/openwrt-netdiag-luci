@@ -67,6 +67,10 @@ async function setup(series = () => [], preferences={}) {
       select.value=value;
       return select.listeners.change();
     },
+    setRate:(label,format,scale)=>{
+      if(field(label+' format').value!==format)ui.set(label+' format',format);
+      return ui.set(label+' scale',scale);
+    },
   };
   return ui;
 }
@@ -89,10 +93,10 @@ test('traffic scope updates per-port directions and chart while table cadence st
   assert.deepEqual(u.rates(),['24','12','10','4']);
   u.plot().onkeydown({key:'End',preventDefault(){}});
   assert.match(u.plot().visibleText,/Download\s+10 Mb\/s\s+Upload\s+4 Mb\/s/);
-  u.set('Traffic unit','MB/s');
+  u.setRate('Traffic','dB','2');
   assert.equal(u.ticks().at(-1),'3.75 MB/s');
   assert.equal(u.ticks()[0],'0 B/s');
-  u.set('Traffic unit','auto-bits');
+  u.setRate('Traffic','db','auto');
   u.advance(1);
   u.snapshot.ports.eth1.rates=[30,80,21,53];
   await u.timer(1);
@@ -208,13 +212,19 @@ test('Link uses one lane per interface and a separate display unit',async()=>{
   assert.equal(rectangles().length,2);
   assert.match(u.plot().visibleText,/1 Gb\/s/);
   assert.match(u.plot().visibleText,/2.5 Gb\/s/);
-  u.set('Link unit','Mb/s');
+  u.setRate('Link speed','db','2');
   assert.match(u.plot().visibleText,/2,500 Mb\/s/);
   u.plot().onkeydown({key:'End',preventDefault(){}});
   assert.match(u.plot().visibleText,/eth0.*eth1/);
   await u.set('Performance interface','eth1');
   assert.equal(rectangles().length,0);
   assert.equal(u.requests().at(-1)[2],'eth1');
+  assert.equal(u.ticks().at(-1),'2,500 Mb/s');
+  u.setRate('Link speed','db','4');
+  assert.equal(u.ticks().at(-1),'0.0025 Tb/s');
+  assert.equal(u.ticks().length,5);
+  u.plot().onkeydown({key:'End',preventDefault(){}});
+  assert.match(u.plot().visibleText,/Negotiated speed\s+0\.0025 Tb\/s/);
 });
 
 test('older link lanes and counter comparison share the cursor and keep chart export available',async()=>{
@@ -247,4 +257,98 @@ test('link exports clip measured intervals and redact interface identifiers from
   assert.deepEqual(data.readings,[[200,61,1000,null],[210,30,null,-1],[245,16,null,0]]);
   assert.doesNotMatch(JSON.stringify(data),/private-port|second-port/);
   assert.equal(api.usageCsv([['=SUM(1,2)','@WAN',-1,'eth0']]),"\"'=SUM(1,2)\",\"'@WAN\",\"-1\",\"eth0\"\r\n");
+});
+
+test('binary Auto uses the visible peak for the axis and each reading for the tooltip', async()=>{
+  const u=await setup(()=>[[ts-15,1,8.388608,8589.934592]],
+    {trafficUnit:'auto-binary-bytes',linkUnit:'auto-binary-bits'});
+  await u.choose('eth1');
+  assert.deepEqual(u.ticks(),['0 B/s','0.25 GiB/s','0.5 GiB/s','0.75 GiB/s','1 GiB/s']);
+  u.plot().onkeydown({key:'End',preventDefault(){}});
+  assert.match(u.plot().visibleText,/Download\s+4\.768 MiB\/s\s+Upload\s+1\.431 MiB\/s/);
+  u.legend('Download');
+  assert.equal(u.ticks().at(-1),'1.431 MiB/s');
+  u.setRate('Traffic','ib','auto');
+  assert.equal(u.ticks()[0],'0 b/s');
+  assert.equal(u.ticks().at(-1),'11.44 Mib/s');
+  u.legend('Download');
+  assert.equal(u.ticks().at(-1),'8 Gib/s');
+});
+
+test('fixed tera-byte units preserve nonzero traffic in ticks, tooltips and statistics',async()=>{
+  const u=await setup(()=>[[ts-1,1,0.000008,0.000004]],{trafficUnit:'TB/s'});
+  u.snapshot.ports.eth1.rates=[0.000008,0.000004,0.000008,0.000004];
+  u.advance(1);
+  await u.timer(2);
+  await u.choose('eth1');
+  assert.deepEqual(u.ticks(),['0 B/s','2.5e-13 TB/s','5e-13 TB/s','7.5e-13 TB/s','1e-12 TB/s']);
+  assert.deepEqual(u.rates().slice(-2),['5e-13','1e-12']);
+  const plot=u.plot(), {at,x}=plot.chartAxes;
+  plot.onpointermove({clientX:x(at(ts-1))});
+  const tip=plot.walk().find(node=>node.className==='tip');
+  assert.match(tip.visibleText,/Download\s+5e-13 TB\/s\s+Upload\s+1e-12 TB\/s/);
+  const statistics=u.root.walk().find(node=>node.className==='stats-open');
+  statistics.listeners.click();
+  const detail=u.root.walk().find(node=>node.className==='stats-detail');
+  assert.match(detail.visibleText,/Download\s+5e-13 TB\/s/);
+  assert.match(detail.visibleText,/Upload\s+1e-12 TB\/s/);
+});
+
+test('a tera-byte traffic peak stays visible in Auto and in forced bits',async()=>{
+  const u=await setup(()=>[[ts-1,1,8000000,4000000]],{trafficUnit:'auto-bytes'});
+  u.snapshot.ports.eth1.rates=[8000000,4000000,8000000,4000000];
+  await u.choose('eth1');
+  assert.deepEqual(u.ticks(),['0 B/s','0.25 TB/s','0.5 TB/s','0.75 TB/s','1 TB/s']);
+  u.plot().onkeydown({key:'End',preventDefault(){}});
+  assert.match(u.plot().visibleText,/Download\s+500 GB\/s\s+Upload\s+1 TB\/s/);
+  u.setRate('Traffic','db','0');
+  assert.deepEqual(u.ticks(),['0 b/s','2e12 b/s','4e12 b/s','6e12 b/s','8e12 b/s']);
+});
+
+test('saved interface readings are inspectable without connecting direction-specific gaps',async()=>{
+  const u=await setup(()=>[
+    [ts-151,60,22,41],[ts-90,61,null,42],[ts-30,60,24,null],
+  ]);
+  await u.choose('eth1');
+  const plot=u.plot();
+  const path=color=>plot.walk().find(node=>node.tagName==='path'&&node.attributes.stroke===color).attributes.d;
+  assert.deepEqual(path('var(--green)').match(/[ML]/g),['M','L','M']);
+  assert.deepEqual(path('var(--blue)').match(/[ML]/g),['M','M','M']);
+  const key=key=>plot.onkeydown({key,preventDefault(){}});
+  const tip=plot.walk().find(node=>node.className==='tip');
+  key('Home');
+  assert.match(tip.visibleText,/Download\s+41 Mb\/s\s+Upload\s+22 Mb\/s/);
+  key('ArrowRight');
+  assert.match(tip.visibleText,/Download\s+42 Mb\/s\s+Upload\s+—/);
+  const {at,x}=plot.chartAxes;
+  plot.onpointermove({clientX:x(at(ts-29))});
+  assert.match(tip.visibleText,/Download\s+—\s+Upload\s+24 Mb\/s/);
+  plot.onpointermove({clientX:x(at(ts-15))});
+  assert.match(tip.visibleText,/No sample/);
+});
+
+test('scrolling a ten-minute port plot labels saved minute readings separately from live seconds',async()=>{
+  const u=await setup(args=>{
+    const seconds=Number(args[4]);
+    return Array.from({length:9},(_,i)=>[ts-1140+i*60,60,100+i,4]).concat([[ts-290,1,71,3]]).filter(r=>r[0]>ts-seconds);
+  });
+  await u.choose('eth1');
+  const caption=()=>u.root.walk().find(n=>n.children[0]?.className==='legend').children[1].textContent;
+  assert.equal(caption(),'1s');
+  await u.button('Pan earlier').listeners.click();
+  assert.equal(caption(),'Mixed intervals');
+  await u.button('Pan earlier').listeners.click();
+  await u.button('Pan earlier').listeners.click();
+  assert.equal(caption(),'1m mean');
+  assert.match(u.root.visibleText,/9 samples/);
+  assert.equal(u.ticks().at(-1),'108 Mb/s');
+  await u.button('Return to live range').listeners.click();
+  assert.equal(caption(),'1s');
+});
+
+test('a quiet port shows only the baseline value instead of five identical zeros',async()=>{
+  const u=await setup(()=>[[ts-1,1,0,0]],{trafficUnit:'TiB/s'});
+  u.snapshot.ports.eth1.rates=[0,0,0,0];
+  await u.choose('eth1');
+  assert.deepEqual(u.ticks().filter(Boolean),['0 B/s']);
 });

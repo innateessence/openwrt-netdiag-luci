@@ -10,7 +10,14 @@ LIMIT = 4096
 LOCK = "display.lock"
 INHERITED_WINDOWS = ("summaryMinutes", "reachabilityMinutes", "dnsMinutes")
 WINDOWS = router.INTERVAL_CHOICES["rolling_minutes"]
-UNITS = ("auto-bits", "auto-bytes", "Kb/s", "KB/s", "Mb/s", "MB/s", "Gb/s", "GB/s", "KiB/s", "MiB/s", "GiB/s")
+UNITS = (
+    "auto-bits", "auto-bytes", "auto-binary-bytes", "auto-binary-bits",
+    "b/s", "Kb/s", "Mb/s", "Gb/s", "Tb/s",
+    "B/s", "KB/s", "MB/s", "GB/s", "TB/s",
+    # The bare units need distinct identifiers to retain the binary format.
+    "binary-b/s", "Kib/s", "Mib/s", "Gib/s", "Tib/s",
+    "binary-B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s",
+)
 USAGE_RANGES = ("today", "yesterday", "week", "month", "last-month", "billing", *map(str, WINDOWS))
 CHOICES = {
     **{key: (None, *WINDOWS) for key in INHERITED_WINDOWS},
