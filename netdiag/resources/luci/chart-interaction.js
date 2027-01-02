@@ -175,7 +175,7 @@ function chartAnnotations(report,h,metric,ipv6){
   const id=(key,since)=>key+'@'+since;
   for(const e of report.events){
    if(!e||!valid(e.ts)||typeof e.key!=='string'||typeof e.message!=='string')continue;
-   if(e.action!=='open'&&e.action!=='recovered')continue;
+   if(!['open','escalated','recovered'].includes(e.action))continue;
    const since=valid(e.since)&&e.since<=e.ts?e.since:e.action==='open'?e.ts:null;
    const key=id(e.key,since??e.ts);
    const item=incidents.get(key)||{...e,since};
@@ -193,6 +193,8 @@ function chartAnnotations(report,h,metric,ipv6){
    if(item.wan_interface&&item.wan_interface!==cfg.wan_interface||
       item.ap_id&&item.ap_id!==(item.key==='ap6'?cfg.access_point_ipv6:cfg.access_point_ipv4)||
       item.lan_bridge&&item.lan_bridge!==cfg.lan_bridge)continue;
+   if(ipv6Charts[metric]&&item.family&&['ipv4','ipv6'].includes(item.family)&&
+      (item.family==='ipv6')!==ipv6)continue;
    if(ipv6Charts[metric]&&((item.key==='ap6'||item.key==='wan_v6')&&!ipv6||
       ipv6&&(item.key==='ap'||item.key==='wan_v4'||item.key==='wan_route')))continue;
    const from=item.since??item.until;

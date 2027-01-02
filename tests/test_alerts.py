@@ -13,7 +13,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from netdiag import alerts, controller, native, worker
+from netdiag import alert_rules, alerts, controller, native, worker
 
 URL = "https://ntfy.sh/unit-test-only"
 CHANGE = "a" * 32
@@ -197,6 +197,72 @@ class Alerts(unittest.TestCase):
                 controller.apply(self.profile, ntfy_change=CHANGE)
         self.assertEqual(alerts.destination(), URL)
         self.assertEqual(native.read_config(), self.profile)
+
+    def test_rules_validate_and_rollback_without_replacing_the_profile_or_queue(self):
+        settings = {"ntfy_severity": "critical", "ntfy_family": "ipv6", "rules": {
+            "latency6": {"enabled": True, "warning": 70, "critical": 120, "recovery": 40},
+            "short_wan": {"enabled": True, "trigger_seconds": 8},
+        }}
+        alerts.enqueue(report(event()))
+        previous = alerts.read_queue()
+        with patch.object(controller, "running_pids", return_value=set()), patch.object(controller, "stop"), \
+                patch.object(native, "check_device"), patch.object(controller, "start") as start:
+            controller.apply(self.profile, rules=settings)
+            self.assertEqual(alert_rules.read(), settings)
+            self.assertEqual(alert_rules.path().stat().st_mode & 0o777, 0o600)
+            self.assertEqual(native.read_config(), self.profile)
+            start.side_effect = [TimeoutError, None]
+            with self.assertRaises(TimeoutError):
+                controller.apply(self.profile, rules={})
+        self.assertEqual(alert_rules.read(), settings)
+        self.assertEqual(alerts.read_queue(), previous)
+        for rules in ({"loss": {"warning": 101}}, {"latency": {"warning": 90, "critical": 80}},
+                      {"memory": {"warning": 40, "recovery": 20}}, {"memory": {"critical": 12}},
+                      {"short_wan": {"trigger_seconds": 1}}, {"short_wan": {"recovery_seconds": None}},
+                      {"cpu": {"enabled": 1}}, {"jitter6": {"warning": float('nan')}}, {"nonexistent": {}}):
+            with self.subTest(rules=rules), self.assertRaises(ValueError):
+                alert_rules.validate({"rules": rules})
+
+    def test_ntfy_filters_prioritizes_and_preserves_already_queued_alerts(self):
+        alerts.enqueue(report(event()))
+        legacy = alerts.read_queue()["items"][0]
+        native.atomic(alert_rules.path(), json.dumps({"ntfy_severity": "critical", "ntfy_family": "ipv6"}))
+        alerts.enqueue(report(
+            dict(event(2), severity="warning", family="ipv6"),
+            dict(event(3), severity="critical", family="ipv4"),
+            dict(event(4, "escalated"), severity="critical", family="ipv6", evidence="Both IPv6 targets over 120 ms"),
+            dict(event(5, "recovered"), severity="critical", family="ipv6", evidence="Both IPv6 targets recovered"),
+            dict(event(6), severity="critical", key="cpu"),
+        ))
+        old, escalated, recovered, hardware = alerts.read_queue()["items"]
+        self.assertEqual(old, legacy)
+        self.assertEqual(escalated["severity"], "critical")
+        self.assertIn("Incident escalated · Critical", escalated["body"])
+        self.assertIn("Both IPv6 targets over 120 ms", escalated["body"])
+        self.assertIn("Recovered", recovered["body"])
+        self.assertEqual(hardware["severity"], "critical")
+        with patch.object(alerts, "post", return_value=(True, 0, 200)) as post:
+            alerts.deliver(URL)
+            self.clock.monotonic.return_value += 1
+            alerts.deliver(URL)
+            post.assert_called_with(URL, **escalated)
+
+    def test_test_notification_uses_existing_sender_and_has_no_incident_side_effects(self):
+        alerts.enqueue(report(event()))
+        native.atomic(alert_rules.path(), json.dumps({"ntfy_severity": "critical"}))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            controller.dispatch(["test-alert"])
+        self.assertIn("Test notification queued", out.getvalue())
+        self.assertEqual(alerts.status()["pending"], 2)
+        self.assertIn("Test notification", alerts.read_queue()["items"][1])
+        self.assertFalse((native.RUNTIME / "events.json").exists())
+        with self.assertRaisesRegex(ValueError, "15 seconds"):
+            alerts.test_notification()
+        self.clock.monotonic.return_value += 15
+        native.atomic(native.CONFIG, json.dumps(native.DEFAULTS))
+        with self.assertRaisesRegex(ValueError, "enable monitoring"):
+            alerts.test_notification()
+        self.assertEqual(alerts.status()["pending"], 2)
 
     def test_reboot_disabled_monitor_can_configure_notifications_and_repair_bad_url(self):
         native.RUNTIME.rmdir()

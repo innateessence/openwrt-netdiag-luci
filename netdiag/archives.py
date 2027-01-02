@@ -6,7 +6,7 @@ import json
 import os
 import stat
 
-from . import native
+from . import native, insights
 
 SLOTS = {180: 3360, 900: 2880}
 DAY = 86400
@@ -15,7 +15,7 @@ MAX_TIME = (date.max.toordinal() - EPOCH + 1) * DAY - 1
 MAX_CACHE = 4 * 1024 * 1024
 MAX_LINE = 1024 * 1024
 RAM_RESERVE = 2 * 1024 * 1024 + 65536
-VERSION = 2
+VERSION = 3
 DOMAINS = ("openwrt", "google", "cloudflare")
 LOSS = (6, 7, 8, 22, 23, 29)
 PROBES = (("cf", 0, 0, 3, 6), ("google", 0, 1, 4, 7), ("ap", 0, 2, 5, 8),
@@ -209,6 +209,7 @@ def _lines(reader, end):
 
 def _build(path, start, through, info, steps, profile, cancelled, active):
     buckets = {step: {} for step in steps}
+    observation = bytearray(insights.DAY_MINUTES) if 900 in steps else None
     revisit = None
     try:
         reader, opened = _open(path)
@@ -235,6 +236,8 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
                         or not isinstance(probes, dict) or not isinstance(probes.get("cf"), dict)
                         or not isinstance(probes.get("google"), dict)):
                     continue
+                if observation is not None:
+                    insights.record(observation, row, profile["wan_interface"])
                 batch = _Batch(row, profile, probes, system)
                 for step, points in buckets.items():
                     key = timestamp // step * step
@@ -263,6 +266,8 @@ def _build(path, start, through, info, steps, profile, cancelled, active):
                           separators=(",", ":"))
         built[step] = {"stamp": _stamp(info), "revisit": revisit,
                        "rows": rows, "digest": hashlib.sha256(rows.encode()).hexdigest()}
+        if step == 900:
+            built[step]["observation"] = "".join(format(code, "x") for code in observation)
     return built
 
 
@@ -397,6 +402,16 @@ def refresh(history, profile, through, *, cancelled=None):
         if cancelled is not None and cancelled():
             return
         native.atomic(_chart_file(step), payload)
+    # Reuse the existing incremental journal scan. Read only the compact
+    # minute states when updating coverage and reconciling missing dates.
+    series_days = [(date.fromisoformat(name).toordinal() - EPOCH, value.get("observation"))
+                   for name, value in days[900].items()]
+    if cancelled is None or not cancelled():
+        result = dict(profile=profile, at=through,
+                      availability=insights.availability(series_days, through),
+                      load=insights.load_latency(profile, through))
+        native.atomic(native.RUNTIME / "charts" / "insights.json",
+                      json.dumps(result, separators=(",", ":"), allow_nan=False))
     return active
 
 

@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import native as router
-from . import alerts, archives
+from . import alert_rules, alerts, archives
 from .live import Feed
 from .probe_stream import ProbeStream
 from . import retention
@@ -86,7 +86,7 @@ def journal(state):
                 or not last < event["seq"] <= seq
                 or not counter(event.get("ts")) or not counter(event.get("since"))
                 or not isinstance(event.get("key"), str) or not isinstance(event.get("message"), str)
-                or event.get("action") not in ("open", "recovered")):
+                or event.get("action") not in ("open", "escalated", "recovered")):
             return {}
         last = event["seq"]
     return {"events": events, "seq": seq}
@@ -438,6 +438,11 @@ def main():
             scripts = Path(directory)
             for name, content in router.templates(profile).items():
                 router.atomic(scripts / name, content)
+            router.atomic(scripts / "alert-rules.json", json.dumps({
+                "rules": alert_rules.effective()["rules"],
+                "wan_download_mbps": profile["wan_download_mbps"],
+                "wan_upload_mbps": profile["wan_upload_mbps"],
+            }))
             identity = {"pid": os.getpid(), "profile": router.fingerprint(profile)}
             router.atomic(router.RUNTIME / "ready.json", json.dumps(identity))
             extended = ArchiveWorker(profile)

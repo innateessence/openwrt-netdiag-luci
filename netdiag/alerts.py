@@ -14,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from . import native as router
+from . import alert_rules, native as router
 
 CAPACITY = 1024
 MAX_BACKOFF = 60
@@ -103,11 +103,19 @@ def read_queue():
     state = json.loads(raw)
     if (not isinstance(state, dict) or not isinstance(state.get("topic"), str)
             or not isinstance(state.get("items"), list) or len(state["items"]) > CAPACITY
-            or not all(isinstance(body, str) and 0 < len(body) <= 512 for body in state["items"])
+            or not all(item_valid(item) for item in state["items"])
             or any(type(state.get(k)) is not int or state[k] < 0 for k in ("overflow", "failures"))
             or type(state.get("due")) not in (float, int) or not math.isfinite(state["due"])):
         raise ValueError("Invalid alert queue in RAM.")
     return state
+
+
+def item_valid(item):
+    if isinstance(item, dict):
+        if set(item) != {"body", "severity"} or item["severity"] not in alert_rules.SEVERITY:
+            return False
+        item = item["body"]
+    return isinstance(item, str) and 0 < len(item) <= 512
 
 
 def save_queue(state):
@@ -143,15 +151,34 @@ def message(host, event):
     if event["action"] == "recovered":
         elapsed = max(0, event["ts"] - event["since"])
         transition = f"Recovered after {elapsed // 60}m {elapsed % 60}s"
+    elif event["action"] == "escalated":
+        transition = "Incident escalated"
     else:
         transition = "Incident"
     detail = " ".join(event["message"].split())[:300]
-    return f"{host[:63]} · {transition} · {when}\n{detail}"
+    if event.get("severity") in alert_rules.SEVERITY:
+        transition += " · " + event["severity"].capitalize()
+    body = f"{host[:63]} · {transition} · {when}\n{detail}"
+    evidence = event.get("evidence")
+    if isinstance(evidence, str) and evidence:
+        body += "\n" + " ".join(evidence.split())
+    return body[:512]
+
+
+def selected(event, prefs):
+    family = event.get("family")
+    if family in ("ipv4", "ipv6") and prefs["ntfy_family"] not in ("both", family):
+        return False
+    return prefs["ntfy_severity"] == "warning" or event.get("severity") == "critical"
 
 
 def enqueue(report, batch_id=None):
     """Only the new transitions from this sample belong in the outbox."""
     events = report["sample"].get("events")
+    if not events:
+        return
+    preferences = alert_rules.effective()
+    events = [event for event in events if selected(event, preferences)]
     if not events:
         return
     try:
@@ -177,7 +204,33 @@ def enqueue(report, batch_id=None):
                 # in a single new entry when the next slot becomes available.
                 queue["overflow"] += 1
             else:
-                queue["items"].append(message(report.get("host", "OpenWrt"), event))
+                body = message(report.get("host", "OpenWrt"), event)
+                severity = event.get("severity")
+                queue["items"].append({"body": body, "severity": severity}
+                                      if severity in alert_rules.SEVERITY else body)
+        save_queue(queue)
+    WAKE.set()
+
+
+def test_notification():
+    """Queue a test through the same sender and destination checks as an incident."""
+    with router.locked("config.lock", timeout=2), router.locked("alerts.lock", timeout=1):
+        url = destination()
+        if not url or not router.read_config()["enabled"]:
+            raise ValueError("Save an ntfy topic and enable monitoring before sending a test.")
+        queue = read_queue()
+        topic = router.fingerprint(url)
+        if queue["items"] and queue["topic"] != topic:
+            raise ValueError("Queued alerts belong to another topic.")
+        if len(queue["items"]) >= CAPACITY:
+            raise ValueError("The notification queue is full. Try again after it drains.")
+        now = time.monotonic()
+        last = queue.get("last_test")
+        if type(last) in (int, float) and 0 <= now - last < 15:
+            raise ValueError("Wait 15 seconds before queuing another test notification.")
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+        queue["items"].append(f"OpenWrt Diagnostic Dashboard · Test notification · {timestamp}")
+        queue.update(topic=topic, last_test=now)
         save_queue(queue)
     WAKE.set()
 
@@ -210,16 +263,19 @@ def retry_after(header):
         return 0
 
 
-def post(url, body):
+def post(url, body, severity=None):
     """Make one direct, verified HTTPS POST. Never follow a redirect."""
     topic = TOPIC.fullmatch(validate_url(url)).group(1)
     context = ssl.create_default_context(cafile=CA_BUNDLE)
     connection = http.client.HTTPSConnection("ntfy.sh", timeout=8, context=context)
     try:
-        connection.request("POST", "/" + topic, body.encode("utf-8"), {
+        headers = {
             "Content-Type": "text/plain; charset=utf-8",
             "Title": "OpenWrt Diagnostic Dashboard",
-        })
+        }
+        if severity in alert_rules.SEVERITY:
+            headers["Priority"] = "5" if severity == "critical" else "3"
+        connection.request("POST", "/" + topic, body.encode("utf-8"), headers)
         with connection.getresponse() as response:
             if not 200 <= response.status < 300:
                 return False, retry_after(response.getheader("Retry-After")), response.status
@@ -242,7 +298,7 @@ def deliver(url):
         return remaining
     head = queue["items"][0]
     try:
-        sent, retry, code = post(url, head)
+        sent, retry, code = post(url, **head) if isinstance(head, dict) else post(url, head)
     except (OSError, http.client.HTTPException, ValueError, OverflowError):
         sent, retry, code = False, 0, 0
 

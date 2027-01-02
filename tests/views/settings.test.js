@@ -705,3 +705,80 @@ test('a malformed saved topic can be replaced or explicitly removed', async () =
   await button(root, 'Save & Apply').listeners.click();
   assert.equal(JSON.parse(writes(view)[1][2][1]).ntfy_change, 'disable');
 });
+
+test('alert rule settings save independently of the router profile', async () => {
+  const specific = {enabled: true, trigger_seconds: null, recovery_seconds: null,
+    warning: null, critical: null, recovery: null};
+  const rules = {spec: {latency: {threshold: 50, maximum: 60000, unit: 'ms', samples: 3, recovery_samples: 2}},
+    defaults: {latency: specific}, config: {ntfy_severity: 'warning', ntfy_family: 'both', rules: {}}};
+  const view = createView('settings', {[paths.config]: defaults}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') {
+        const result = suggestions();
+        return {code: 0, stdout: JSON.stringify({...JSON.parse(result.stdout), alert_rules: rules})};
+      }
+      return {code: 0};
+    },
+  });
+  const root = await view.render();
+  assert.ok(root.walk().some(node => node.tagName === 'summary' && node.textContent === 'Alert Rules'));
+  const save = button(root, 'Save & Apply');
+  const severity = field(root, 'alert-severity');
+  const family = field(root, 'alert-family');
+  const warning = field(root, 'alert-latency-warning');
+  const critical = field(root, 'alert-latency-critical');
+  const recovery = field(root, 'alert-latency-recovery');
+  await save.listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[0][2][1]), defaults);
+  severity.value = 'critical';
+  family.value = 'ipv6';
+  warning.value = '70';
+  critical.value = '69';
+  await save.listeners.click();
+  assert.equal(writes(view).length, 1);
+  assert.match(root.visibleText, /Critical must be at or above Warning/);
+  critical.value = '120';
+  recovery.value = '35';
+  field(root, 'alert-latency-trigger_seconds').value = '120';
+  await save.listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[1][2][1]), {...defaults, alert_rules: {
+    ntfy_severity: 'critical', ntfy_family: 'ipv6', rules: {latency: {
+      warning: 70, critical: 120, recovery: 35, trigger_seconds: 120,
+    }},
+  }});
+  await save.listeners.click();
+  assert.deepEqual(JSON.parse(writes(view)[2][2][1]), defaults);
+  field(root, 'alert-latency-enabled').checked = false;
+  field(root, 'alert-latency-enabled').listeners.change();
+  assert.equal(warning.disabled, true);
+  await save.listeners.click();
+  assert.equal(JSON.parse(writes(view)[3][2][1]).alert_rules.rules.latency.enabled, false);
+});
+
+test('test notification waits for a saved topic and uses the queue command', async () => {
+  let info = {...noAlerts, configured: true};
+  const view = createView('settings', {[paths.config]: profile}, {
+    write: true,
+    exec(args) {
+      if (args[0] === 'suggest') return suggestions(members, profile, info);
+      if (args[0] === 'alerts') return {code: 0, stdout: JSON.stringify(info)};
+      assert.deepEqual(args, ['test-alert']);
+      info = {...info, pending: 1, state: 'sending'};
+      return {code: 0};
+    },
+  });
+  const root = await view.render();
+  const send = button(root, 'Send test notification');
+  const topic = field(root, 'ntfy_url');
+  topic.value = 'https://ntfy.sh/only-a-fixture-topic';
+  topic.listeners.input();
+  assert.equal(send.disabled, true);
+  topic.value = '';
+  topic.listeners.input();
+  assert.equal(send.disabled, false);
+  await send.listeners.click();
+  assert.match(root.visibleText, /Test notification queued/);
+  assert.match(root.visibleText, /1 \/ 1024 queued/);
+  assert.equal(writes(view).length, 0);
+});

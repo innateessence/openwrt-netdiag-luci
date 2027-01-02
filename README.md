@@ -33,7 +33,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.8.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.9.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -41,11 +41,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.8.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.9.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.8.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.9.0.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -114,11 +114,23 @@ After an upgrade, a settings change or a restart, the collector restores up to o
 
 **Last 10 pings** shows the five most recent outcomes from each WAN target for the selected family. At the defaults five full minutes can include 600 WAN pings and 90 DNS queries for one family. Jitter is the mean absolute difference between consecutive reply times within each target's batch.
 
+## WAN reliability
+
+Expand **WAN reliability** for the selected IP family. The 24-hour, 7-day and 30-day rows use completed one-minute observations from retained history. A reply to a WAN probe, or a successful IPv4 HTTPS fallback, indicates reachability. A minute with attempts to both WAN targets and no response counts as unreachable. A confirmed missing IPv4 default route also counts as unreachable unless a probe succeeded. ICMP filtering can affect this estimate. The access point is excluded. Missing or expired observations and startup checks contribute no uptime or downtime. A gap breaks an outage run. A brief interruption can trigger an incident while the minute still contains a successful reply.
+
+**Latency under load** compares the median of simultaneous Cloudflare and Google round-trip readings in the last hour. Set both internet plan speeds to enable this passive estimate. Idle means both directions at or below 20% of plan speed. A loaded reading requires at least 80% in one direction and at most 20% in the other. Each group needs 10 measured pairs. A rise of 20 ms or more suggests possible queueing. Other traffic and remote network conditions can influence this result.
+
 ## Incident alerts
 
 1. Subscribe in ntfy to a hard-to-guess topic that accepts publishing without authentication. Anyone who knows an unprotected topic may be able to read or publish messages. See [ntfy topic names](https://docs.ntfy.sh/publish/#picking-a-topic).
 2. Open **Status → Diagnostic Dashboard → Settings → Incident alerts**. Enter the full URL in the form `https://ntfy.sh/<topic>`, enable monitoring and choose **Save & Apply**. Use 1–64 letters, digits, underscores or hyphens for the topic. Keep the URL secret. Only the hosted HTTPS endpoint is supported.
 3. Settings shows the pending count and retry status. Leave the URL blank to keep it. Disabling alerts removes the saved URL and pauses the queue. Re-enter the same topic to resume or explicitly confirm moving pending notifications to a different topic.
+
+Expand **Alert rules** to enable or disable individual checks and set trigger and recovery delays. Blank delays use the original check counts. Ordinary rules evaluate completed samples about once per minute. Numeric rules support a warning, optional critical threshold and separate recovery point. The incident timeline groups an escalation with its original opening and recovery. Expand a message for supporting observations and troubleshooting guidance.
+
+Additional IPv6 quality checks and detection of brief dual-target ping interruptions are opt-in. An interruption needs a known connection before the missing replies and confirmed recovery. These checks run against the scheduled measurements and report at batch completion. AAAA records with no answer do not count as DNS failures.
+
+Choose the minimum notification severity and IP family for new ntfy messages. These filters leave existing queued messages and the dashboard timeline intact. The test button queues a message using the saved destination. Rules live in `/etc/netdiag/alert-rules.json`, separate from the topic and main profile.
 
 Alerts are off by default. Each newly opened or recovered incident sends the router hostname, UTC event time and diagnosis. Recovery messages include duration. The router stores the URL separately in `/etc/netdiag/ntfy.url` with root-only access. It is included in sysupgrade backups. Protect those backups.
 
@@ -246,6 +258,8 @@ The entry point is a small Python CLI. Python validates profile data and transmi
 | `netdiag/accounting.py` | Passive per-port IPv4 and IPv6 counters |
 | `netdiag/traffic.py` | Per-second rates and bounded RAM history |
 | `netdiag/worker.py` | Supervised collection, counter snapshots, retries, cancellation and checkpoints |
+| `netdiag/insights.py` | Availability and passive latency comparison |
+| `netdiag/alert_rules.py` | Rule defaults and validation |
 | `netdiag/alerts.py` | Private ntfy destination, RAM queue and HTTPS delivery |
 | `netdiag/live.py` | Shared live readings, RAM buffers and chart requests |
 | `netdiag/probe_stream.py` | Individual results from scheduled ping and DNS probes |

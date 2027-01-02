@@ -72,7 +72,8 @@ class DataTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def collect(self, *, disk=False, stats=None, mem=(128, 112), history=None, profile=None, wan_up=False, **env):
+    def collect(self, *, disk=False, stats=None, mem=(128, 112), history=None, profile=None, wan_up=False,
+                alert_context=None, wan_rate=None, **env):
         sources = (native.templates(profile) if profile else
                    collector_sources(self.config, disk_alert=disk, history_days=30 if disk else 2))
         source = sources["compute.uc"]
@@ -85,7 +86,14 @@ class DataTests(unittest.TestCase):
         meminfo = f"MemTotal: {mem[0] * 1024} kB\nMemAvailable: {mem[1] * 1024} kB"
         source = replace_once(source, "let meminfo=text('/proc/meminfo');",
                               f"let meminfo={json.dumps(meminfo)};")
-        self.execute("compute.uc", source, [self.probes, history or self.history], **env)
+        if wan_rate is not None:
+            source = replace_once(source, "let wan=ports['eth0'];", f"let wan={{...ports['eth0'],tx_mbps:{wan_rate}}};")
+        arguments = [self.probes, history or self.history]
+        if alert_context is not None:
+            rules = self.root / "alert-rules.json"
+            rules.write_text(json.dumps(alert_context))
+            arguments.extend(["0", self.probes, rules])
+        self.execute("compute.uc", source, arguments, **env)
         report = json.loads((self.data / "status.json").read_text())
         self.assertEqual(report["ts"], self.now)
         self.now += 60
@@ -596,6 +604,110 @@ class DataTests(unittest.TestCase):
         for _ in range(2):
             report = self.collect(profile=native.DEFAULTS, wan_up=True)
         self.assertFalse(problems.intersection(report["active"]))
+
+    def live_wan_batch(self, start, misses=(), *, first="cf", second="google", second_misses=None, step=1, carrier=4):
+        epoch = self.now - 60
+        (self.probes / "batch").write_text(f"{epoch}|{start}|{step}|10|eth0|br-lan||\n")
+        (self.probes / "batch.end").write_text(f"{start + 6000} {carrier}\n")
+        (self.probes / "r4.end").write_text("default dev eth0\n")
+        for target, lost in [(first, misses), (second, misses if second_misses is None else second_misses)]:
+            (self.probes / (target + ".start")).write_text(str(start + 1))
+            count = 60 // step
+            replies = [f"64 bytes from target: seq={i} ttl=57 time=10 ms\n" for i in range(count) if i not in lost]
+            (self.probes / target).write_text("".join(replies) + f"{count} packets transmitted, {len(replies)} received\n")
+
+    def test_short_wan_incident_uses_real_paired_misses_across_the_batch_boundary(self):
+        settings = {"rules": {"short_wan": {"enabled": True}}}
+        self.live_wan_batch(100000, range(55, 60))
+        first = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=settings)
+        self.assertFalse(first["events"])
+        self.live_wan_batch(106000, range(3))
+        report = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=settings)
+        opened, recovered = report["events"]
+        self.assertEqual((opened["key"], opened["action"], opened["family"], opened["severity"], opened["since"]),
+                         ("short_wan_v4", "open", "ipv4", "warning", NOW - 5))
+        self.assertIn("8 paired probe slots missed", opened["evidence"])
+        self.assertEqual((recovered["action"], recovered["ts"]), ("recovered", NOW + 3))
+        self.assertEqual(report["sample"]["events"], [opened, recovered])
+        self.live_wan_batch(112000)
+        clean = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=settings)
+        self.assertEqual(clean["events"], [opened, recovered])
+        self.assertNotIn("events", clean["sample"])
+
+    def test_short_wan_rejects_single_target_single_slot_unstable_link_and_unproven_edges(self):
+        settings = {"rules": {"short_wan": {"enabled": True}}}
+        cases = [
+            (range(10, 25), [], 1, None), (range(1, 2), None, 12, None),
+            (range(10, 25), None, 1, "r4.end"), (range(10, 25), None, 1, "google.start"),
+            (range(10, 25), None, 1, "batch.end"), (range(0, 15), None, 1, None),
+        ]
+        for index, (misses, other, step, missing) in enumerate(cases):
+            with self.subTest(misses=misses, other=other, step=step, missing=missing):
+                # Separate batches by more than one cycle of monotonic time.
+                self.live_wan_batch(100000 + index * 12000, misses, second_misses=other, step=step)
+                if missing:
+                    (self.probes / missing).unlink()
+                report = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=settings)
+                self.assertFalse(any(event["key"].startswith("short_") for event in report["events"]))
+        self.live_wan_batch(178000, range(55, 60))
+        self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=settings)
+        self.live_wan_batch(184000, range(3), carrier=6)
+        report = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=settings)
+        self.assertFalse(any(event["key"].startswith("short_") for event in report["events"]))
+
+    def test_alert_thresholds_delay_escalation_hysteresis_and_disable(self):
+        profile = dict(native.DEFAULTS, access_point_ipv4="192.0.2.1")
+        rules = {"loss": {"warning": 30, "critical": 60, "recovery": 10,
+                          "trigger_seconds": 60, "recovery_seconds": 60}}
+        context = {"rules": rules, "wan_upload_mbps": 10}
+        (self.probes / "ap").write_text("5 packets transmitted, 5 received\n")
+
+        def observe(replies):
+            for target in ("cf", "google"):
+                (self.probes / target).write_text(f"10 packets transmitted, {replies} received\n")
+            return self.collect(profile=profile, wan_up=True, alert_context=context, wan_rate=9)
+
+        self.assertNotIn("loss", observe(6)["active"])
+        opened = observe(6)["active"]["loss"]
+        self.assertEqual(opened["severity"], "warning")
+        self.assertIn("AP stayed reachable", opened["evidence"])
+        self.assertIn("WAN averaged upload 90%", opened["evidence"])
+        self.assertEqual(observe(3)["active"]["loss"]["severity"], "warning")
+        escalated = observe(3)
+        self.assertEqual(escalated["events"][-1]["action"], "escalated")
+        self.assertEqual(escalated["active"]["loss"]["severity"], "critical")
+        for _ in range(2):
+            self.assertIn("loss", observe(8)["active"])
+        self.assertIn("loss", observe(9)["active"])
+        recovered = observe(9)
+        self.assertNotIn("loss", recovered["active"])
+        self.assertEqual(recovered["events"][-1]["action"], "recovered")
+        self.assertEqual(recovered["events"][-1]["severity"], "critical")
+        self.assertNotIn("Check for congestion", recovered["events"][-1]["evidence"])
+        rules["loss"]["enabled"] = False
+        for _ in range(3):
+            self.assertNotIn("loss", observe(3)["active"])
+
+    def test_opt_in_ipv6_quality_and_aaaa_rules_require_working_v6_and_exclude_nodata(self):
+        context = {"rules": {"latency6": {"enabled": True, "trigger_seconds": 0},
+                             "dns6": {"enabled": True, "trigger_seconds": 0, "recovery_seconds": 0}}}
+        for target in ("cf6", "google6"):
+            (self.probes / target).write_text("64 bytes from target: seq=0 ttl=57 time=70 ms\n5 packets transmitted, 1 received\n")
+        for target in ("openwrt6", "google_dns6", "cloudflare6"):
+            (self.probes / target).write_text("1 0 2")
+        before = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=context)
+        self.assertFalse(before["active"])
+        (self.probes / "r6").write_text("default dev eth0\n")
+        (self.probes / "openwrt6.txt").write_text("openwrt.org: No answer\n")
+        with_route = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=context)
+        self.assertEqual(with_route["active"]["latency6"]["family"], "ipv6")
+        self.assertNotIn("dns6", with_route["active"])
+        (self.probes / "openwrt6.txt").unlink()
+        opened = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=context)
+        self.assertEqual(opened["active"]["dns6"]["severity"], "critical")
+        (self.probes / "openwrt6.txt").write_text("openwrt.org: No answer\n")
+        recovered = self.collect(profile=native.DEFAULTS, wan_up=True, alert_context=context)
+        self.assertNotIn("dns6", recovered["active"])
 
     def test_ap6_probe_is_bound_to_the_bridge_without_a_wan_route(self):
         profile = dict(native.DEFAULTS, access_point_ipv6="fe80::23", lan_bridge="br-local")

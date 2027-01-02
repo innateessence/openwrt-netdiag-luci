@@ -15,6 +15,9 @@
         "/tmp/netdiag-app/status.json": [
           "read"
         ],
+        "/tmp/netdiag-app/charts/insights.json": [
+          "read"
+        ],
         "/tmp/netdiag-app/charts/day.json": [
           "read"
         ],
@@ -59,6 +62,9 @@
           "write"
         ],
         "/usr/sbin/netdiagctl alerts": [
+          "exec"
+        ],
+        "/usr/sbin/netdiagctl test-alert": [
           "exec"
         ],
         "/usr/sbin/netdiagctl apply *": [

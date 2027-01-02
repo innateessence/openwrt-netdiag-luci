@@ -197,6 +197,7 @@ function hostLabel(hosts,port) {
 // INSERT PERFORMANCE FEED
 // INSERT CHART INTERACTION
 // INSERT STATISTICS
+// INSERT RELIABILITY
 
 function byteCount(value) {
  if(Number.isSafeInteger(value)&&value>=0)return BigInt(value);
@@ -359,7 +360,7 @@ function incidentTarget(item,now) {
   const metric={link:'Link',errors:fault?'Faults':'Errors',drops:'Drops',flaps:'Faults'}[port[2]];
   return {port:port[1],metric,since};
  }
- const metrics={ap:'Loss',ap6:'Loss',wan_v4:'Loss',wan_v6:'Loss',wan_route:'Loss',
+ const metrics={short_wan_v4:'Loss',short_wan_v6:'Loss',loss6:'Loss',latency6:'Latency',jitter6:'Jitter',dns6:'DNS',slow_dns6:'DNS',ap:'Loss',ap6:'Loss',wan_v4:'Loss',wan_v6:'Loss',wan_route:'Loss',
   loss:'Loss',latency:'Latency',jitter:'Jitter',dns:'DNS',slow_dns:'DNS',
   cpu:'Temperature',nvme:'Temperature',cpu_load:'Utilization',conntrack:'Utilization'};
  if(!Object.hasOwn(metrics,key)||!within(10800,240))return null;
@@ -369,7 +370,7 @@ function incidentTarget(item,now) {
  }
  if(item.wan_interface!=null&&item.wan_interface!==cfg.wan_interface)return null;
  const range=hourly?'hour':within(300,288)?'day':within(3600,168)?'week':'month';
- return {metric:metrics[key],range,since,v6:key==='ap6'||key==='wan_v6'};
+ return {metric:metrics[key],range,since,v6:item.family==='ipv6'||key.endsWith('6')};
 }
 function events(r,inspect) {
  // Keep the original message and onset when the matching open has rolled out
@@ -380,6 +381,9 @@ function events(r,inspect) {
   const id=event.key+'@'+since;
   const item=grouped.get(id)||{key:event.key,since,message:event.message,
    ap_id:event.ap_id,lan_bridge:event.lan_bridge,wan_interface:event.wan_interface};
+  if(!item.evidence||event.action==='escalated'){
+   item.evidence=event.evidence;item.severity=event.severity;item.family=event.family;
+  }
   if(event.action==='recovered')item.until=event.ts;
   grouped.set(id,item);
  }
@@ -395,7 +399,7 @@ function events(r,inspect) {
   const state=item.until!=null?tag('Recovered','ok'):item.active?tag('Active','warn'):tag('Opened','');
   const jump=target?button('event-time',when,()=>inspect(target)):sp('caption',when);
   jump.title='Started '+stamp(item.since,true)+(item.until!=null?' · Ended '+stamp(item.until,true):'');
-  return div('event',state,sp('msg',incidentText(item.message)+elapsed),jump);
+  return div('event',state,incidentMessage(item,elapsed),jump);
  });
  return panel('Incident timeline',log.length?log.length+' incident'+(log.length===1?'':'s')+' · Local time':'',
   ...(log.length?rows:[div('event faded','No incidents recorded.')]));
@@ -883,7 +887,8 @@ return view.extend({
   refresh.setAttribute('aria-label','Live dashboard updates');
   const state=sp(''), meta=div('meta'), alertbox=div(''),tiles=div('tiles');
   const interfaceDetails=div(''),routerDetails=div(''),reachabilityDetails=div(''),incidentDetails=div('');
-  const detail=div('',interfaceDetails,ports.panel,routerDetails,reachabilityDetails,incidentDetails);
+  const reliability=reliabilityPanel();
+  const detail=div('',interfaceDetails,ports.panel,routerDetails,reachabilityDetails,reliability.node,incidentDetails);
   const actions=div('actionsx',el('label','rowx',sp('caption','Traffic'),selectUnit),refresh);
   const top=div('headrow',div('headline rowx',div('head','Diagnostic Dashboard'),div('rowx',state,meta)),actions);
   state.setAttribute('role','status');
@@ -1407,7 +1412,8 @@ return view.extend({
     routerDetails.replaceChildren(div(healthLayout,links,systemPanel(s.system),
       cfg.speedtest_enabled?speedPanel(r.latest_speedtest,s.speedtest_running):null));
     reachabilityDetails.replaceChildren(reachability(s,stats,ipv6));
-    incidentDetails.replaceChildren(events(r,inspectIncident));
+    reliability.update(r,ipv6);
+    showTimeline(incidentDetails,r,inspectIncident);
   }
   async function refreshTraffic(manual=false) {
     if(readingTraffic||!cfg?.enabled||!native)return;
@@ -1462,6 +1468,7 @@ return view.extend({
         hidden.clear();
         compareHidden.clear();
         resetViewport();chartDetail.clear();
+        reliability.reset();
         performance.reset();renderID++;
         current=lastPoint=savedChart=history=chartPayload=previousCounters=live=portPanel=null;
         checkedAt=checkedSample=pendingAt=null;
@@ -1489,6 +1496,9 @@ return view.extend({
       if(epoch!==liveEpoch||paused)return;
       if(minutes>60&&cfg?.enabled&&(force||!archive||archive.at!==current?.ts))await readWindows();
       sync();
+      // Optional historical analysis never gates the live charts.
+      const snapshot=current;
+      if(!missed)reliability.load(snapshot,()=>ipv6,()=>!paused&&epoch===liveEpoch&&current===snapshot);
       if(cfg?.enabled&&(force||chartDue())){
         const retry=!force&&checkedAt!=null&&checkedSample===current?.ts;
         // Once the live series covers the range it no longer depends on

@@ -59,6 +59,12 @@ if [ "$ping_deadline" -eq 60 ] && [ -n "${7:-}" ]; then
         probe_dir="$live/current"
     fi
 fi
+carrier_start=
+if [ "$probe_dir" != "$t" ]; then
+    if read -r carrier < '/sys/class/net/@ND_WAN@/carrier' && [ "$carrier" = 1 ]; then
+        read -r carrier_start < '/sys/class/net/@ND_WAN@/carrier_changes' || carrier_start=
+    fi
+fi
 probe() {
     if [ "$probe_dir" != "$t" ]; then
         read_clock
@@ -118,6 +124,14 @@ if ! grep -q 'bytes from' "$probe_dir/cf" "$probe_dir/google" && command -v ucli
     fi
 fi
 if [ "$ping_deadline" -eq 60 ]; then wait_until 60; fi
+if [ -n "$carrier_start" ] &&
+   read -r carrier < '/sys/class/net/@ND_WAN@/carrier' && [ "$carrier" = 1 ] &&
+   read -r carrier_end < '/sys/class/net/@ND_WAN@/carrier_changes' && [ "$carrier_start" = "$carrier_end" ]; then
+    ip -4 route show >"$t/r4.end" || rm -f "$t/r4.end"
+    ip -6 route show >"$t/r6.end" 2>/dev/null || rm -f "$t/r6.end"
+    read_clock
+    printf '%s %s\n' "$now_cs" "$carrier_end" >"$t/batch.end"
+fi
 test @ND_SPEEDTEST_SH@ = yes && test -f /tmp/speedtest.lock && : > "$t/busy"
 if [ @ND_SPEEDTEST_SH@ = yes ] && [ -r /root/website/speedtest-results.csv ]; then
     tail -n 4 /root/website/speedtest-results.csv > "$t/csv"
@@ -125,4 +139,4 @@ fi
 if [ @ND_SPEEDTEST_SH@ = yes ] && [ -r /tmp/speedtest-cgi.log ]; then
     tail -n 45 /tmp/speedtest-cgi.log > "$t/tests" || :
 fi
-ucode "$compute" "$t" "${3:-history}" "${4:-0}" "$probe_dir"
+ucode "$compute" "$t" "${3:-history}" "${4:-0}" "$probe_dir" "${compute%/*}/alert-rules.json"

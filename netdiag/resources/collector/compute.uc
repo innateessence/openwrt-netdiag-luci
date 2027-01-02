@@ -36,7 +36,7 @@ function validJournal(s) {
     for (let e in s.events) {
         if (type(e)!='object' || !counter(e.seq) || e.seq<=last || e.seq>s.seq ||
             !counter(e.ts) || !counter(e.since) || type(e.key)!='string' || type(e.message)!='string' ||
-            (e.action!='open' && e.action!='recovered'))
+            (e.action!='open' && e.action!='escalated' && e.action!='recovered'))
             return false;
         last=e.seq;
     }
@@ -93,38 +93,112 @@ if (!validState(prev)) {
 let boot = text('/proc/sys/kernel/random/boot_id');
 let fresh = boot && prev.boot == boot && now - prev.ts >= 30 && now - prev.ts <= 150;
 let events = prev.events ?? [], seq = prev.seq ?? 0, active = prev.active ?? {};
-let streaks = {}, changes = [], alerts = [];
-function event(key, action) {
+let streaks = {}, timing = {}, signatures = {}, changes = [], alerts = [];
+let alertContext=native && ARGV[4] ? readObject(ARGV[4],fs.lstat(ARGV[4])) : null;
+let rules=alertContext?.rules;
+let defaultSignature=sprintf('%J',{});
+function event(key, action, stamp, evidence) {
     let incident = active[key];
-    let e = { seq: ++seq, ts: now, key, action, message: incident.message, since: incident.since };
-    for (let field in ['ap_id','lan_bridge','wan_interface'])
+    let e = { seq: ++seq, ts: stamp ?? now, key, action, message: incident.message, since: incident.since };
+    for (let field in ['ap_id','lan_bridge','wan_interface','severity','family','evidence'])
         if (incident[field]!=null) e[field]=incident[field];
+    if (evidence!=null) e.evidence=evidence;
     push(events, e);
     push(alerts, e);
     if (length(events) > 40) shift(events);
 }
-function watch(key, bad, msg, limit, good) {
-    let n = fresh ? (prev.streaks?.[key] ?? 0) : 0;
-    if (bad == null) { streaks[key] = 0; return; }
+function threshold(values, cutoff, comparison) {
+    let unknown=false;
+    for (let v in values) {
+        if (v==null) unknown=true;
+        else if (!comparison(v,cutoff)) return false;
+    }
+    return unknown ? null : true;
+}
+function elapsed(seconds, count, samples, start) {
+    return seconds==null ? count>=samples : count>0 && now-start>=seconds;
+}
+function watch(key, bad, msg, limit, good, info) {
+    let ruleKey=info?.rule ?? key;
+    let cfg=rules?.[ruleKey] ?? {};
+    if (cfg.enabled===false) { delete active[key]; return; }
+    let signature=sprintf('%J',cfg), prior=prev.timing?.[key];
+    let continuous=fresh && (!native || (prev.signatures?.[ruleKey] ?? defaultSignature)==signature);
+    if (cfg.trigger_seconds!=null || cfg.recovery_seconds!=null) continuous=continuous && now-prev.ts<=90;
+    if (signature!=defaultSignature) signatures[ruleKey]=signature;
+    let n=continuous ? (prev.streaks?.[key] ?? 0) : 0;
+    let severity=cfg.severity ?? info?.severity ?? 'warning';
+    let evidence=info?.evidence, recovered=null;
+    let critical=bad===true && severity=='critical';
+    if (info?.values) {
+        let warning=cfg.warning ?? info.warning;
+        let low=!!info.low;
+        let values=info.values;
+        if (bad===true && cfg.critical!=null)
+            critical=threshold(values,cfg.critical,low ? (v,t)=>v<=t : (v,t)=>v>=t)===true;
+        if (bad===false && cfg.recovery!=null) {
+            // For two-target metrics at least one target must reach the recovery boundary.
+            let aboveRecovery=threshold(values,cfg.recovery,low ? (v,t)=>v<t : (v,t)=>v>t);
+            recovered=aboveRecovery===false;
+        }
+        if (evidence!=null && warning!=null) {
+            evidence+=' · '+(low ? 'Low' : 'High')+' warning '+warning+' '+info.unit;
+            if (cfg.critical!=null) evidence+=', critical '+cfg.critical+' '+info.unit;
+            if (cfg.recovery!=null) evidence+=', recovery '+cfg.recovery+' '+info.unit;
+        }
+    }
+    if (native && active[key]) {
+        if (active[key].family==null && info?.family!=null) active[key].family=info.family;
+        if (active[key].severity==null) active[key].severity='warning';
+        if (active[key].evidence==null && bad===true && evidence!=null) active[key].evidence=evidence;
+    }
+    if (bad==null || recovered===false) { streaks[key]=0; return; }
     n = bad ? min(1000, max(n,0)+1) : max(-1000,min(n,0)-1);
     streaks[key] = n;
-    if (n >= limit && !active[key]) {
+    let start=continuous && ((bad && n>1) || (!bad && n< -1)) && counter(prior?.start) ? prior.start : now;
+    let critN=critical ? min(1000,(continuous && counter(prior?.critN) ? prior.critN : 0)+1) : 0;
+    let critAt=critN>1 && counter(prior?.critAt) ? prior.critAt : now;
+    let severe=elapsed(cfg.trigger_seconds,critN,limit,critAt);
+    if (native && (cfg.trigger_seconds!=null || cfg.recovery_seconds!=null || critical)) timing[key]={start,critN,critAt};
+    if (bad && elapsed(cfg.trigger_seconds,n,limit,start) && !active[key]) {
         active[key] = { since: now, message: msg };
+        if (native) {
+            active[key].severity=severe ? 'critical' : 'warning';
+            if (info?.family!=null) active[key].family=info.family;
+            if (evidence!=null) active[key].evidence=evidence;
+        }
         // An incident can outlive its profile. Preserve its original target
         // for the timeline without adding private addresses to alert text.
         if (native && (key=='ap' || key=='ap6')) {
             active[key].ap_id=key=='ap' ? '@ND_AP_IP@' : '@ND_AP_IPV6@';
             active[key].lan_bridge='@ND_BRIDGE@';
-        } else if (native && index(['wan_v4','wan_v6','wan_route','latency','jitter','loss'],key)>=0)
+        } else if (native && (info?.wan || index(['wan_v4','wan_v6','wan_route','latency','jitter','loss'],key)>=0))
             active[key].wan_interface='@ND_WAN@';
         event(key, 'open');
-    } else if (n <= -(good ?? 2) && active[key]) {
-        event(key, 'recovered');
+    } else if (native && active[key] && active[key].severity=='warning' && severe) {
+        active[key].severity='critical';
+        if (evidence!=null) active[key].evidence=evidence;
+        event(key,'escalated');
+    } else if (!bad && elapsed(cfg.recovery_seconds,-n,good ?? 2,start) && active[key]) {
+        event(key, 'recovered', null, native ? evidence : null);
         delete active[key];
     }
 }
+function metric(key, values, warning, unit, msg, limit, good, info) {
+    let custom=rules?.[info?.rule ?? key]?.warning;
+    let valid=info?.valid ?? true, low=!!info?.low, strict=!!info?.strict;
+    let comparison=low ? (custom==null ? (v,t)=>v<t : (v,t)=>v<=t)
+                       : (strict && custom==null ? (v,t)=>v>t : (v,t)=>v>=t);
+    let cutoff=custom ?? warning;
+    let bad=valid && cutoff!=null ? threshold(values,cutoff,comparison) : null;
+    let observed=join(' / ',map(values,v=>v==null ? 'unavailable' : ''+v));
+    let evidence=info.label + ' '+observed+' '+unit+(bad===true ? (info.context ?? '') : '');
+    if (custom!=null) msg=info.label+' crossed the '+custom+' '+unit+' warning threshold';
+    watch(key,bad,msg,limit,good,{ ...info,values,warning,unit,evidence });
+}
 let recentReplies={};
 let rttSamples={};
+let completeReplies={};
 function ping(name) {
     let data = text(raw+name), sum=0.0, diffs=0.0, last=null, samples=0;
     let summary=match(data,/([0-9]+) packets transmitted, ([0-9]+) (packets )?received/);
@@ -160,6 +234,11 @@ function ping(name) {
         for (let i=max(0,sent-10); i<sent; i++)
             push(recent,received==sent || !!sequences[''+i]);
         recentReplies[name]=recent;
+        if (rules?.short_wan?.enabled && summary && length(keys(sequences))==received) {
+            let all=[];
+            for (let i=0;i<sent;i++) push(all,!!sequences[''+i]);
+            completeReplies[name]=all;
+        }
     }
     return {sent, received, loss_pct: sent ? round(100.0*(sent-received)/sent) : null,
             avg_ms: samples ? round(sum/samples) : null,
@@ -210,6 +289,75 @@ if (route6) { probes.cf6=ping('cf6'); probes.google6=ping('google6'); }
 let checks={openwrt:dns('openwrt'), google:dns('google_dns'), cloudflare:dns('cloudflare')};
 let checks6={openwrt:dns('openwrt6',true), google:dns('google_dns6',true), cloudflare:dns('cloudflare6',true)};
 let busy=fs.access(tmp+'busy');
+let brief=[], briefState={};
+function shortWAN(first, second, family, routeName) {
+    let cfg=rules?.short_wan;
+    let ipv4=family=='ipv4';
+    if (!cfg?.enabled || busy || active[ipv4 ? 'wan_v4' : 'wan_v6'] || !route(routeName) || !route(routeName+'.end')) return;
+    // Only a real scheduled batch supplies the monotonic anchors. Ignore
+    // startup, unknown sequence outcomes and clocks that moved mid-batch.
+    let batch=split(text(raw+'batch'),'|');
+    let ending=split(text(tmp+'batch.end'),' ');
+    let epoch=num(batch[0]), begin=num(batch[1]), step=num(batch[2]), end=num(ending[0]), carrier=num(ending[1]);
+    let a=value(raw+first+'.start'), b=value(raw+second+'.start');
+    let left=completeReplies[first], right=completeReplies[second];
+    let observed=end==null || begin==null ? null : (end-begin)/100.0;
+    if (length(batch)!=8 || length(ending)!=2 || batch[4]!='@ND_WAN@' || !counter(carrier) ||
+        epoch==null || begin==null || observed==null ||
+        observed<59 || observed>75 || max(now-epoch-observed,epoch-now+observed)>2 ||
+        now-epoch<59 || now-epoch>75 || index([1,2,5,12],step)<0 ||
+        a==null || b==null || min(a,b)<begin || max(a,b)>begin+100 || max(a-b,b-a)>50 ||
+        !left || !right || length(left)!=60/step || length(right)!=60/step) return;
+    let trigger=cfg.trigger_seconds ?? 5, recovery=cfg.recovery_seconds ?? 2;
+    let signature=sprintf('%J',cfg), before=prev.brief?.[family];
+    let delay=begin-(before?.begin ?? 0);
+    let contiguous=fresh && before?.signature==signature && before?.step==step && before?.carrier==carrier &&
+        delay>=5950 && delay<=6100 && max(epoch-before.epoch-delay/100.0,before.epoch-epoch+delay/100.0)<=1;
+    let healthy=contiguous && before.healthy===true;
+    let miss=healthy && counter(before.miss) ? before.miss : null;
+    let good=miss!=null && counter(before.good) ? before.good : null;
+    let paired=miss!=null && counter(before.paired) ? before.paired : 0;
+    let confirmed=miss!=null && before.confirmed===true;
+    for (let i=0;i<length(left);i++) {
+        let at=epoch+i*step;
+        if (left[i] || right[i]) {
+            if (miss==null) { healthy=true; continue; }
+            if (!confirmed) { miss=null; paired=0; continue; }
+            good=good ?? at;
+            if (at-good<recovery) continue;
+            push(brief,{key:ipv4 ? 'short_wan_v4' : 'short_wan_v6',family,
+                        since:miss,recovered:good,severity:cfg.severity ?? 'warning',
+                        evidence:paired+' paired probe slots missed with '+step+' s ping interval · '
+                            +'Carrier stable and default route present at batch boundaries · Replies sustained for at least '+recovery+' s'});
+            miss=null; good=null; paired=0; confirmed=false;
+        } else if (healthy) {
+            // Keep an already qualified outage open across an interrupted
+            // recovery. Short bursts need a good observation on each side.
+            miss=miss ?? at;
+            paired++;
+            good=null;
+            confirmed=confirmed || at-miss>=trigger;
+        }
+        if (miss!=null && (good ?? at)-miss>90) {
+            healthy=false; miss=null; good=null; paired=0; confirmed=false;
+        }
+    }
+    briefState[family]={signature,step,epoch,begin,carrier,healthy,miss,good,paired,confirmed};
+}
+shortWAN('cf','google','ipv4','r4');
+shortWAN('cf6','google6','ipv6','r6');
+let briefEvents=[];
+for (let incident in brief) {
+    push(briefEvents,{at:incident.since,action:'open',incident});
+    push(briefEvents,{at:incident.recovered,action:'recovered',incident});
+}
+for (let transition in sort(briefEvents,(a,b)=>a.at-b.at)) {
+    let i=transition.incident;
+    active[i.key]={since:i.since,family:i.family,severity:i.severity,evidence:i.evidence,
+                   wan_interface:'@ND_WAN@',message:'Brief '+(i.family=='ipv4' ? 'IPv4' : 'IPv6')+' WAN reachability loss to Cloudflare and Google'};
+    event(i.key,transition.action,transition.at);
+    delete active[i.key];
+}
 let ports={}, totals={};
 let errors=['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped','rx_missed_errors'];
 for (let label in @ND_PORTS@) {
@@ -233,9 +381,12 @@ for (let label in @ND_PORTS@) {
     let d=link.delta;
     let bad=max(d.rx_errors ?? 0,d.rx_crc_errors ?? 0,d.rx_missed_errors ?? 0)+(d.tx_errors ?? 0);
     let drops=(d.rx_dropped ?? 0)+(d.tx_dropped ?? 0);
-    watch(label+'_errors',fresh ? bad>=3 : null,label+' errors increasing (RX '+d.rx_errors+', CRC Errors '+d.rx_crc_errors+', TX '+d.tx_errors+', missed '+d.rx_missed_errors+')',2,3);
-    watch(label+'_drops',fresh ? drops>=100 : null,label+' dropping packets ('+drops+' in last interval)',3,3);
-    watch(label+'_flaps',fresh ? d.carrier_changes>=4 : null,label+' repeated carrier changes ('+d.carrier_changes+')',1,3);
+    metric(label+'_errors',[bad],3,'packets',label+' errors increasing (RX '+d.rx_errors+', CRC Errors '+d.rx_crc_errors+', TX '+d.tx_errors+', missed '+d.rx_missed_errors+')',2,3,
+           {rule:'errors',label:label+' errors in last interval',valid:fresh});
+    metric(label+'_drops',[drops],100,'packets',label+' dropping packets ('+drops+' in last interval)',3,3,
+           {rule:'drops',label:label+' dropped in last interval',valid:fresh});
+    metric(label+'_flaps',[d.carrier_changes ?? 0],4,'changes',label+' repeated carrier changes ('+d.carrier_changes+')',1,3,
+           {rule:'flaps',label:label+' carrier changes in last interval',valid:fresh});
     ports[label]=link;
     totals[label]=total;
 }
@@ -243,8 +394,10 @@ for (let key in ['@ND_WAN@','@ND_LAN@']) {
     if (!key) continue;
     let p=ports[key], rate=key=='@ND_WAN@' ? @ND_WAN_RATE@ : @ND_LAN_RATE@;
     let role=key=='@ND_WAN@' ? 'WAN' : 'LAN uplink';
+    let link=p.up ? (p.mbps ?? 'unknown')+' Mbps / '+p.duplex : 'down';
     watch(key+'_link', !p.up || ((rate>0 && p.mbps!=rate) || p.duplex!='full'),
-          role+' '+key+' expected '+(rate>0 ? rate+' Mbps' : 'a link')+' full duplex, observed '+(p.up ? (p.mbps ?? 'unknown')+' '+p.duplex : 'down'),2);
+          role+' '+key+' expected '+(rate>0 ? rate+' Mbps' : 'a link')+' full duplex, observed '+link,2,null,
+          {rule:'link',severity:p.up ? 'warning' : 'critical',evidence:role+' '+key+' carrier '+link});
 }
 let a=probes.cf, b=probes.google, any4=a.received+b.received>0;
 let any6=(probes.cf6?.received ?? 0)+(probes.google6?.received ?? 0)>0;
@@ -254,36 +407,84 @@ let https=value(tmp+'https');
 let noPing=https==1 ? 'Both IPv4 ping targets failed but HTTPS worked. Check ICMP filtering.' :
            (https==0 ? 'Both WAN IPv4 ping targets and a fallback HTTPS request failed.' :
                        'Neither WAN IPv4 ping target replied.');
-watch('wan_route', ports['@ND_WAN@'].up ? !route4 : null, 'No IPv4 default route on @ND_WAN@',2);
+watch('wan_route', ports['@ND_WAN@'].up ? !route4 : null, 'No IPv4 default route on @ND_WAN@',2,null,
+      {family:'ipv4',severity:'critical',evidence:'WAN carrier up · IPv4 default route '+(route4 ? 'present' : 'missing')});
 // One reply disproves a two-target outage. Silence is only evidence when
 // both commands actually sent packets, or a known IPv6 route disappeared.
 let failed4=any4 ? false : (a.sent && b.sent ? true : null);
 let failed6=!route6 ? true : (any6 ? false : (probes.cf6.sent && probes.google6.sent ? true : null));
-watch('wan_v4', testable ? failed4 : null,noPing,2);
-watch('wan_v6', v6seen && testable && any4 ? failed6 : null, 'IPv6 previously worked. Check route and both IPv6 probe targets.',5);
+function replies(probe) { return probe ? probe.received+'/'+probe.sent : 'unavailable'; }
 let lanAvailable=!'@ND_LAN@' || ports['@ND_LAN@']?.up;
-watch('ap', @ND_AP_ENABLED@ && lanAvailable && probes.ap.sent ? !probes.ap.received : null,
-      'Access point IPv4 address unreachable over @ND_BRIDGE@',3);
-watch('ap6', lanAvailable && probes.ap6?.sent ? !probes.ap6.received : null,
-      'Access point IPv6 address unreachable over @ND_BRIDGE@',3);
-function bothBad(field, threshold, inclusive) {
-    if (!testable || !any4 || busy) return null;
-    let unknown=false;
-    for (let v in [a[field],b[field]]) {
-        if (v==null) unknown=true;
-        else if (inclusive ? v<threshold : v<=threshold) return false;
-    }
-    return unknown ? null : true;
+function lanEvidence(probe) {
+    if (!probe?.sent) return '';
+    if (lanAvailable && probe.received==probe.sent)
+        return ' · Local AP stayed reachable ('+replies(probe)+'), so check the WAN path';
+    if (!probe.received) return ' · AP also had no replies. Check LAN uplink and AP';
+    return ' · Local AP '+replies(probe)+' replies';
 }
-watch('loss',bothBad('loss_pct',20,true),'Both IPv4 targets losing at least 20% of probes',3);
-watch('latency',bothBad('avg_ms',50,false),'Both IPv4 targets averaging over 50 ms',3);
-watch('jitter',bothBad('jitter_ms',20,false),'Both IPv4 targets have over 20 ms jitter',3);
+watch('wan_v4', testable ? failed4 : null,noPing,2,null,
+      {family:'ipv4',severity:https==1 ? 'warning' : 'critical',
+       evidence:'WAN carrier and IPv4 route present · Cloudflare '+replies(a)+', Google '+replies(b)+' replies'
+                +(https==null ? '' : ' · HTTPS fallback '+(https ? 'succeeded' : 'failed'))+(failed4 ? lanEvidence(probes.ap) : '')});
+watch('wan_v6', v6seen && testable && any4 ? failed6 : null, 'IPv6 previously worked. Check route and both IPv6 probe targets.',5,null,
+      {family:'ipv6',severity:'critical',evidence:'IPv4 ping replied · IPv6 default route '+(route6 ? 'present' : 'missing')
+        +(route6 ? ' · Cloudflare '+replies(probes.cf6)+', Google '+replies(probes.google6)+' replies' : '')
+        +(failed6 ? lanEvidence(probes.ap6) : '')});
+watch('ap', @ND_AP_ENABLED@ && lanAvailable && probes.ap.sent ? !probes.ap.received : null,
+      'Access point IPv4 address unreachable over @ND_BRIDGE@',3,null,
+      {family:'ipv4',evidence:'LAN bridge @ND_BRIDGE@ · AP '+replies(probes.ap)+' IPv4 replies'});
+watch('ap6', lanAvailable && probes.ap6?.sent ? !probes.ap6.received : null,
+      'Access point IPv6 address unreachable over @ND_BRIDGE@',3,null,
+      {family:'ipv6',evidence:'LAN bridge @ND_BRIDGE@ · AP '+replies(probes.ap6)+' IPv6 replies'});
+let wan=ports['@ND_WAN@'];
+function wanLoad() {
+    let loaded=[];
+    for (let side in ['download','upload']) {
+        let capacity=alertContext?.['wan_'+side+'_mbps'];
+        let rate=wan[side=='download' ? 'rx_mbps' : 'tx_mbps'];
+        if (capacity>0 && rate!=null && rate>=0.85*capacity)
+            push(loaded,side+' '+int(100*rate/capacity)+'%');
+    }
+    return length(loaded) ? ' · WAN averaged '+join(', ',loaded)+' of plan speed. Check for congestion' : '';
+}
+function qualityMetrics(ipv6, a, b, ap, available) {
+    let suffix=ipv6 ? '6' : '', version=ipv6 ? 'IPv6' : 'IPv4';
+    let quality={family:ipv6 ? 'ipv6' : 'ipv4',wan:true,valid:available && !busy,
+                 context:lanEvidence(ap)+wanLoad()};
+    let targets=' (Cloudflare / Google)';
+    if (!ipv6 || rules?.loss6?.enabled)
+        metric('loss'+suffix,[a?.loss_pct,b?.loss_pct],20,'%','Both '+version+' targets losing at least 20% of probes',3,null,
+               {...quality,label:version+' loss'+targets});
+    if (!ipv6 || rules?.latency6?.enabled)
+        metric('latency'+suffix,[a?.avg_ms,b?.avg_ms],50,'ms','Both '+version+' targets averaging over 50 ms',3,null,
+               {...quality,strict:true,label:version+' latency'+targets});
+    if (!ipv6 || rules?.jitter6?.enabled)
+        metric('jitter'+suffix,[a?.jitter_ms,b?.jitter_ms],20,'ms','Both '+version+' targets have over 20 ms jitter',3,null,
+               {...quality,strict:true,label:version+' jitter'+targets});
+}
+qualityMetrics(false,a,b,probes.ap,testable && any4);
+let testable6=wan.up && route6 && any6;
+qualityMetrics(true,probes.cf6,probes.google6,probes.ap6,testable6);
 let goodDNS=filter(values(checks), result=>result.ok);
-let slowDNS=filter(goodDNS, result=>result.elapsed_ms>=500);
 let attemptedDNS=filter(values(checks), result=>result.sent>0);
-watch('dns',any4 && length(attemptedDNS)==3 ? !length(goodDNS) : null, 'All three local DNS checks failed while IPv4 ping works',3);
-watch('slow_dns',any4 && length(goodDNS)==3 ? length(slowDNS)==3 : null,
-      'All three local DNS checks taking at least 500 ms',3);
+watch('dns',any4 && length(attemptedDNS)==3 ? !length(goodDNS) : null, 'All three local DNS checks failed while IPv4 ping works',3,null,
+      {family:'ipv4',severity:'critical',evidence:'IPv4 ping replied · '+length(goodDNS)+' of 3 A lookup targets answered'});
+metric('slow_dns',map(values(checks),v=>v.elapsed_ms),500,'ms','All three local DNS checks taking at least 500 ms',3,null,
+       {family:'ipv4',label:'A lookup (OpenWrt / Google / Cloudflare)',valid:any4 && length(goodDNS)==3});
+if (rules?.dns6?.enabled || rules?.slow_dns6?.enabled) {
+    let good6=filter(values(checks6),result=>result.ok);
+    let resolved6=filter(values(checks6),result=>result.ok || result.nodata>0);
+    let tried6=filter(values(checks6),result=>result.sent>0 || result.nodata>0);
+    if (rules?.dns6?.enabled)
+        watch('dns6',testable6 && length(tried6)==3 ? !length(resolved6) : null,
+              'All three local AAAA checks failed while IPv6 ping works',3,null,
+              {family:'ipv6',severity:'critical',evidence:'IPv6 ping replied · '+length(resolved6)+' of 3 AAAA lookup targets answered'});
+    if (rules?.slow_dns6?.enabled)
+        metric('slow_dns6',map(values(checks6),v=>v.elapsed_ms),500,'ms','All three local AAAA checks taking at least 500 ms',3,null,
+               {family:'ipv6',label:'AAAA lookup (OpenWrt / Google / Cloudflare)',valid:testable6 && length(good6)==3});
+}
+for (let key in ['loss6','latency6','jitter6','dns6','slow_dns6'])
+    if (!rules?.[key]?.enabled) delete active[key];
 let cpu=null, nvme=null;
 function celsius(f) {
     let n=value(f);
@@ -327,13 +528,13 @@ if (ticks[0]=='cpu' && length(ticks)>=9) {
 }
 let sys={cpu_busy_pct:cpu_pct,cpu_c:cpu,nvme_c:nvme,ram_available_mib:available,ram_total_mib:totalMemory,
          ram_warning_mib:memoryFloor,disk_free_mib:free,conntrack:ct,conntrack_max:cap,conntrack_pct:ct_pct};
-watch('cpu_load',cpu_pct==null ? null : cpu_pct>=90,'CPU busy at least 90% across all cores',5);
-watch('cpu',cpu==null ? null : cpu>=90,'CPU package at or above 90 C',5);
-watch('nvme',nvme==null ? null : nvme>=75,'NVMe at or above 75 C',5);
-watch('conntrack',ct_pct==null ? null : ct_pct>=80,'Connection tracking at or above 80%',3);
-watch('memory',available==null || memoryFloor==null ? null : available<memoryFloor,
-      'Under '+memoryFloor+' MiB RAM available',5);
-watch('disk',persistent && free!=null ? free<@ND_MIN_DISK_MIB@ : null,'Low free space on history storage',3);
+metric('cpu_load',[cpu_pct],90,'%','CPU busy at least 90% across all cores',5,null,{label:'CPU across all cores'});
+metric('cpu',[cpu],90,'°C','CPU package at or above 90 C',5,null,{label:'CPU package'});
+metric('nvme',[nvme],75,'°C','NVMe at or above 75 C',5,null,{label:'NVMe temperature'});
+metric('conntrack',[ct_pct],80,'%','Connection tracking at or above 80%',3,null,{label:'Connection tracking utilization'});
+metric('memory',[available],memoryFloor,'MiB','Under '+memoryFloor+' MiB RAM available',5,null,{label:'RAM available',low:true});
+metric('disk',[free],@ND_MIN_DISK_MIB@,'MiB','Low free space on history storage',3,null,
+       {label:'Free space on history storage',low:true,valid:persistent});
 // Correlate a CSV row only with a raw result matching both time and speeds.
 // Never store server names, addresses, device identifiers, result URLs or raw JSON.
 function stamp(s) {
@@ -383,8 +584,11 @@ if (speedNew && speed.ok) {
     }
 }
 if (speed!=null) speed.ts=latest;
-watch('speedtest',@ND_SPEEDTEST@ ? now-(lastSuccess ?? speedObservedSince)>=27*3600 : null,
-      'No new successful daily speed test recorded in 27 hours',2);
+let sinceTest=now-(lastSuccess ?? speedObservedSince);
+watch('speedtest',@ND_SPEEDTEST@ ? sinceTest>=27*3600 : null,
+      'No new successful daily speed test recorded in 27 hours',2,null,
+      {evidence:lastSuccess==null ? 'No successful speed test found since monitoring began'
+        : 'Last successful test '+int(sinceTest/3600)+' hours ago'});
 let sample={wan_interface:"@ND_WAN@",ts:now, route4, route6, https_fallback:https, speedtest_running:!!busy,
             ports, changes, probes, dns:checks, dns6:checks6, system:sys};
 if (native) {
@@ -500,6 +704,11 @@ let report={schema:1,host:'@ND_HOST@',ts:now,seq,active,events,latest_speedtest:
             history:{mode:persistent ? 'disk' : 'ram',status:historyStatus},state_recovered_at:recoveredAt};
 let state={ts:now,boot,running,totals,ports,seq,events,active,streaks,v6seen,speed,lastSuccess,
            speedObservedSince,day,recoveredAt};
+if (native) {
+    state.timing=timing;
+    state.signatures=signatures;
+    state.brief=briefState;
+}
 // A restart after committing the state must not strand a notification.
 if (native && length(alerts))
     write('alerts.pending.json',{host:'@ND_HOST@',events:alerts});

@@ -107,6 +107,8 @@ function createView(name, files, options = {}) {
     fs: {
       async read(file) {
         calls.push(['read', file]);
+        const override=options.interceptRead?.(file);
+        if(override!==undefined)return override;
         const data = files[file];
         if (data instanceof Error) throw data;
         if (data === undefined) throw fsError('NotFoundError');

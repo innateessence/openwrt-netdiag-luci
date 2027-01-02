@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from package.build import stage
 from netdiag.live import LIMITS, grouped
 from netdiag.windows import LiveWindows
+from netdiag import alert_rules
 PROFILE=dict(enabled=True,wan_interface='eth0',lan_bridge='br-lan',lan_uplink='eth1',
              monitored_interfaces=['eth0','eth1','eth2','eth3'],wan_expected_mbps=10000,
              lan_expected_mbps=2500,access_point_ipv4='192.0.2.10',storage='disk',
@@ -143,13 +144,20 @@ def main():
         feed, series = performance_fixtures(traffic)
         fixtures = dict(
             traffic=traffic, histories=histories, live=feed, series=series,
+            insights=dict(profile=PROFILE, at=now, load={f: {
+                'idle': dict(ms=6.1,n=2160), 'down':dict(ms=7.6,n=185), 'up':dict(ms=9.2,n=74)}
+                for f in ('4', '6')},availability={f:{
+                    str(d):dict(known=1440*d,lost=d-1,outages=min(3,d-1),longest=min(15,d-1))
+                    for d in (1,7,30)} for f in ('4','6')}),
             windows=dict(profile=PROFILE, at=now, windows={
                 str(minutes): dict(status['windows']['5'], start=now-(minutes-1)*60)
                 for minutes in (360, 720, 1440, 4320, 10080, 43200)
             }),
             status=status,
             service=dict(state='running', ts=now, message='', profile=PROFILE),
-            suggestions=dict(profile={**PROFILE, 'enabled': False}, interfaces=interfaces,
+            suggestions=dict(alert_rules=dict(spec=alert_rules.SPEC, config=alert_rules.validate({}),
+                                             defaults={k:alert_rules.defaults(k) for k in alert_rules.SPEC}),
+                             profile={**PROFILE, 'enabled': False}, interfaces=interfaces,
                              alerts=dict(configured=False, pending=0, capacity=1024, overflow=0,
                                          state='paused', retry_seconds=0)),
             **charts,
@@ -197,10 +205,19 @@ def main():
                     page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
                     if width == 1280 and uplink and speedtest:
                         page.screenshot(path=str(dest / (tab + '-dark.png')), full_page=True)
+                if tab == 'settings' and uplink and speedtest:
+                    page.locator('.nd-alert-rules > summary').click()
+                    page.locator('.nd-alert-rule > summary').first.click()
+                    for width in (320, 390, 768, 1280):
+                        page.set_viewport_size({'width': width, 'height': 1000})
+                        page.evaluate(check_layout, dict(tab=tab, uplink=uplink, speedtest=speedtest))
+                    page.locator('.nd-alert-rules > summary').click()
                 if tab == 'dashboard' and uplink and speedtest:
                     # Exercise the expanded states on phone, tablet and desktop.
                     page.locator('.stats-open').click()
-                    expect(page.locator('.stats-table')).to_be_visible()
+                    expect(page.locator('.stats-box .stats-table')).to_be_visible()
+                    page.locator('.reliability summary').click()
+                    expect(page.locator('.load-insight')).to_be_visible()
                     page.get_by_role('button', name='Zoom in', exact=True).click()
                     restore = page.get_by_role('button', name='Return to live range', exact=True)
                     expect(restore).to_be_visible()

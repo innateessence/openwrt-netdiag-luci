@@ -199,15 +199,20 @@ function alertControls(initial) {
   const confirmRedirect = E('label', {'class': 'nd-disable', for: 'nd-setting-ntfy_redirect'},
     [E('span', {}, _('Send queued alerts to this new topic')), redirect]);
   const status = E('div', {'class': 'nd-queue', role: 'status'});
+  const test = E('button', {'class': 'btn cbi-button', type: 'button'}, _('Send test notification'));
+  const testStatus = E('span', {role: 'status'});
   let lastRequest = 0;
   let known;
   let approvedTopic = '';
+  let testing = false;
   function updateRedirect() {
     confirmRedirect.hidden = !known?.pending || disable.checked || !topic.value.trim();
     if (confirmRedirect.hidden || approvedTopic !== topic.value.trim()) {
       approvedTopic = '';
       redirect.checked = false;
     }
+    test.disabled = testing || !known?.configured || !['idle', 'sending', 'retrying'].includes(known.state) ||
+      disable.checked || !!topic.value.trim();
   }
   redirect.addEventListener('change', () => {
     approvedTopic = redirect.checked ? topic.value.trim() : '';
@@ -266,6 +271,23 @@ function alertControls(initial) {
     topic.disabled = disable.checked;
     updateRedirect();
   });
+  test.addEventListener('click', async () => {
+    if (test.disabled) return;
+    testing = true;
+    updateRedirect();
+    setText(testStatus, '');
+    try {
+      const result = await fs.exec(controller, ['test-alert']);
+      if (result.code !== 0) throw new Error((result.stderr || _('Could not queue the test notification.')).trim());
+      setText(testStatus, _('Test notification queued.'));
+    } catch (error) {
+      setText(testStatus, error.message || _('Could not queue the test notification.'));
+    } finally {
+      testing = false;
+      updateRedirect();
+      await refresh();
+    }
+  });
   render(initial);
   poll.add(async () => {
     if (!document.hidden && (!known || known.configured || known.pending || known.state === 'error')) await refresh();
@@ -273,6 +295,7 @@ function alertControls(initial) {
 
   return {
     topic, clear, confirmRedirect, status,
+    testRow: E('div', {'class': 'nd-toolbar'}, [test, testStatus]),
     async change() {
       if (disable.checked) return {ntfy_change: 'disable'};
       const url = topic.value.trim();
@@ -292,6 +315,157 @@ function alertControls(initial) {
         updateRedirect();
       }
       if (change || known?.configured || known?.pending) await refresh();
+    },
+  };
+}
+
+function ruleControls(data) {
+  if (!data?.config || !data.spec || !data.defaults) return null;
+  const labels = {
+    wan_route: _('Missing IPv4 route'), wan_v4: _('WAN reachability (IPv4)'), wan_v6: _('WAN reachability (IPv6)'),
+    short_wan: _('Brief WAN reachability loss'), ap: _('Access point (IPv4)'), ap6: _('Access point (IPv6)'),
+    dns: _('DNS failures (A records)'), slow_dns: _('Slow DNS (A records)'), loss: _('IPv4 packet loss'),
+    latency: _('IPv4 latency'), jitter: _('IPv4 jitter'), loss6: _('IPv6 packet loss'), latency6: _('IPv6 latency'),
+    jitter6: _('IPv6 jitter'), dns6: _('DNS failures (AAAA records)'), slow_dns6: _('Slow DNS (AAAA records)'),
+    link: _('Link state and speed'), errors: _('Port errors'),
+    drops: _('Port drops'), flaps: _('Carrier changes'), cpu_load: _('CPU utilization'), cpu: _('CPU temperature'),
+    nvme: _('NVMe temperature'), conntrack: _('Connection tracking'), memory: _('Free RAM'),
+    disk: _('Free history storage'), speedtest: _('Missing daily speed test'),
+  };
+  const severityChoices = [['warning', _('Warning')], ['critical', _('Critical')]];
+  let previous = data.config;
+  let repair = data.invalid === true;
+  const repairNotice = E('p', {'class': 'nd-error'}, _('Saved alert rules could not be read. Save to replace them.'));
+  repairNotice.hidden = !repair;
+  const fields = {};
+
+  function labeled(id, label, control) {
+    return E('label', {for: id}, [E('span', {}, label), control]);
+  }
+
+  function choice(id, label, choices, value) {
+    const control = E('select', {id, 'class': 'cbi-input-select'}, choices.map(([key, text]) => E('option', {value: key}, text)));
+    control.value = value ?? '';
+    return [control, labeled(id, label, control)];
+  }
+
+  function number(id, label, value, min, max, placeholder, integer) {
+    const control = E('input', {id, type: 'number', placeholder, 'class': 'cbi-input-text'});
+    control.min = min;
+    control.max = max;
+    control.step = integer ? 1 : 'any';
+    control.value = String(value ?? '');
+    return [control, labeled(id, label, control)];
+  }
+
+  const [severity, severityField] = choice('nd-setting-alert-severity', _('Minimum ntfy severity'), [
+    ['warning', _('Warning and Critical')], ['critical', _('Critical only')],
+  ], data.config.ntfy_severity);
+  const [family, familyField] = choice('nd-setting-alert-family', _('ntfy IP versions'), [
+    ['both', _('IPv4 and IPv6')], ['ipv4', 'IPv4'], ['ipv6', 'IPv6'],
+  ], data.config.ntfy_family);
+
+  const rules = Object.entries(labels).flatMap(([key, label]) => {
+    const spec = data.spec[key], defaults = data.defaults[key];
+    if (!spec || !defaults) return [];
+    const config = {...defaults, ...data.config.rules?.[key]};
+    const id = 'nd-setting-alert-' + key;
+    const enabled = E('input', {id: id + '-enabled', type: 'checkbox'});
+    enabled.checked = config.enabled;
+    const fieldsNode = [];
+    const controls = {enabled};
+    function append(name, pair) {
+      controls[name] = pair[0];
+      fieldsNode.push(pair[1]);
+    }
+    if (spec.unit) {
+      const threshold = spec.threshold ?? _('Automatic');
+      append('warning', number(id + '-warning', _('Warning') + ' (' + spec.unit + ')',
+        config.warning, 0, spec.maximum, threshold, false));
+      append('critical', number(id + '-critical', _('Critical') + ' (' + spec.unit + ')',
+        config.critical, 0, spec.maximum, _('Off'), false));
+      append('recovery', number(id + '-recovery', _('Recovery') + ' (' + spec.unit + ')',
+        config.recovery, 0, spec.maximum, _('Warning threshold'), false));
+    } else {
+      append('severity', choice(id + '-severity', _('Severity'), [['', _('Automatic')], ...severityChoices], config.severity));
+    }
+    const min = spec.short ? 2 : 0, max = spec.short ? 60 : 86400;
+    append('trigger_seconds', number(id + '-trigger_seconds', _('Trigger delay (s)'), config.trigger_seconds,
+      min, max, spec.short ? defaults.trigger_seconds : spec.samples + ' ' + _('samples'), true));
+    append('recovery_seconds', number(id + '-recovery_seconds', _('Recovery delay (s)'), config.recovery_seconds,
+      min, max, spec.short ? defaults.recovery_seconds : spec.recovery_samples + ' ' + _('samples'), true));
+    const state = E('span', {'class': 'nd-rule-state'});
+    function show() {
+      setText(state, enabled.checked ? _('On') : _('Off'));
+      for (const [name, control] of Object.entries(controls)) {
+        if (name !== 'enabled') control.disabled = !enabled.checked;
+      }
+    }
+    enabled.addEventListener('change', show);
+    show();
+    fields[key] = controls;
+    return [E('details', {'class': 'nd-alert-rule'}, [
+      E('summary', {}, [label, state]),
+      E('div', {'class': 'nd-rule-grid'}, [labeled(id + '-enabled', _('Enable rule'), enabled), ...fieldsNode]),
+      ...(spec.short ? [E('p', {}, _('Uses consecutive missed pings to both WAN targets. A scheduled batch records the event after it sees replies return.'))] : []),
+    ])];
+  });
+
+  function value(name, control) {
+    if (name === 'enabled') return control.checked;
+    if (name === 'severity') return control.value || null;
+    if (control.validity?.badInput) throw new Error(_('Enter a valid number.'));
+    if (!control.value.trim()) return null;
+    const amount = Number(control.value);
+    if (!Number.isFinite(amount) || amount < Number(control.min) || amount > Number(control.max) ||
+        (name.endsWith('_seconds') && !Number.isInteger(amount)))
+      throw new Error(_('Enter a value in the allowed range.'));
+    return amount;
+  }
+
+  return {
+    node: E('details', {'class': 'nd-alert-rules'}, [
+      E('summary', {}, _('Alert Rules')),
+      E('div', {'class': 'nd-rule-grid'}, [severityField, familyField]),
+      E('p', {}, _('IP selection applies to protocol-specific notifications. Other rules can send on either setting.')),
+      E('p', {}, _('Most rules use completed samples, about one per minute. Leave a delay blank to use the sample count shown.')),
+      repairNotice,
+      ...rules,
+    ]),
+    changes() {
+      const rules = {};
+      for (const [key, controls] of Object.entries(fields)) {
+        const spec = data.spec[key], defaults = data.defaults[key];
+        try {
+          const result = controls.enabled.checked ?
+            Object.fromEntries(Object.entries(controls).map(([name, control]) => [name, value(name, control)])) :
+            {...defaults, ...previous.rules?.[key], enabled: false};
+          if (spec.short && (result.trigger_seconds === null || result.recovery_seconds === null))
+            throw new Error(_('Set a trigger and recovery delay.'));
+          if (spec.unit) {
+            const warning = result.warning ?? spec.threshold;
+            if (warning === null && (result.critical !== null || result.recovery !== null))
+              throw new Error(_('Set a warning threshold first.'));
+            if ((result.critical !== null && (spec.low ? result.critical > warning : result.critical < warning)) ||
+                (result.recovery !== null && (spec.low ? result.recovery < warning : result.recovery > warning)))
+              throw new Error(spec.low ? _('Critical must be at or below Warning. Recovery must be at or above Warning.') :
+                _('Critical must be at or above Warning. Recovery must be at or below Warning.'));
+          }
+          const changes = Object.fromEntries(Object.entries(defaults).filter(([name, base]) => result[name] !== base)
+            .map(([name]) => [name, result[name]]));
+          if (Object.keys(changes).length) rules[key] = changes;
+        } catch (error) {
+          throw new Error(labels[key] + ' — ' + error.message);
+        }
+      }
+      const next = {ntfy_severity: severity.value, ntfy_family: family.value, rules};
+      return !repair && JSON.stringify(next) === JSON.stringify(previous) ? null : next;
+    },
+    saved(next) {
+      if (!next) return;
+      previous = next;
+      repair = false;
+      repairNotice.hidden = true;
     },
   };
 }
@@ -485,6 +659,7 @@ return view.extend({
     const storageNote = E('div', {'class': 'nd-note', 'role': 'status'});
     const browserNote = E('div', {'class': 'nd-note', 'role': 'status'}, _('Interface refresh and traffic units apply to this browser immediately. Save the router auto scale for all browsers.'));
     const alerts = canWrite ? alertControls(suggestions?.alerts) : null;
+    const alertRules = canWrite ? ruleControls(suggestions?.alert_rules) : null;
     const trafficUnit = select('nd-setting-traffic_unit', _('Traffic unit'),
       [['Auto', _('Auto')], ...Object.keys(speedFactors).map(u => [u, u])], readTrafficUnit());
     const ports = new Map();
@@ -511,7 +686,8 @@ return view.extend({
       ...(alerts ? [section(_('Incident alerts'),
         row('nd-setting-ntfy_url', _('ntfy topic URL'),
           _('Choose a hard-to-guess topic that allows publishing without a login. Leave blank to keep the current setting.'), alerts.topic),
-        alerts.confirmRedirect, alerts.clear, alerts.status,
+        alerts.confirmRedirect, alerts.clear, alerts.status, alerts.testRow,
+        ...(alertRules ? [alertRules.node] : []),
         E('div', {'class': 'nd-note'}, _('Alerts retry in order while monitoring runs. Disabling pauses delivery. Rebooting clears the RAM queue.')))] : []),
       section(_('Network'),
         field('wan_interface', _('WAN interface'), _('Physical device from Network → Interfaces.'), 'text'),
@@ -759,8 +935,9 @@ return view.extend({
       setText(status, _('Validating and applying…'));
       try {
         const next = readForm();
+        const rules = alertRules?.changes();
         const change = await alerts.change();
-        const request = change ? {...next, ...change} : next;
+        const request = {...next, ...change, ...(rules ? {alert_rules: rules} : {})};
         const result = await fs.exec(controller, [repairing ? 'repair' : 'apply', JSON.stringify(request)]);
         if (result.code !== 0) throw new Error((result.stderr || result.stdout || _('Validation failed')).trim());
         repairing = false;
@@ -773,6 +950,7 @@ return view.extend({
         const warning = result.stderr?.trim();
         setText(status, _('Configuration saved.') + (warning ? ' ' + warning : ''));
         ui.addNotification(null, E('p', {}, [status.textContent]), warning ? 'warning' : 'info');
+        alertRules?.saved(rules);
         await Promise.all([refreshService(), alerts.saved(change)]);
       } catch (error) {
         setText(status, String(error.message || error));
