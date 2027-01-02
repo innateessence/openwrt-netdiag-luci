@@ -36,6 +36,8 @@ class UsageTests(unittest.TestCase):
     def write(self, when, since=None, ports=None, *, wan=None, **extra):
         path = self.history / (datetime.fromtimestamp(when, timezone.utc).date().isoformat() + ".jsonl")
         row = {"wan_interface": "wan0", "ts": when, **extra}
+        if row["wan_interface"] is None:
+            del row["wan_interface"]
         if since is not None:
             row["traffic_usage"] = {"v": 1, "from": since, "ports": ports or {}}
             if wan is not None:
@@ -55,7 +57,7 @@ class UsageTests(unittest.TestCase):
             args.append(port)
         with redirect_stdout(result):
             controller.dispatch(args)
-        self.assertLess(len(result.getvalue()), 16_000)
+        self.assertLess(len(result.getvalue()), 32_000)
         return json.loads(result.getvalue())
 
     def test_all_interfaces_exact_and_separate_with_partial_boundaries(self):
@@ -74,12 +76,31 @@ class UsageTests(unittest.TestCase):
             ["wan0", ["9007199254741014", 180, False], ["10", 120, False]],
             ["lan0", ["812", 120, False], ["248", 180, False]],
         ])
+        self.assertEqual(result["flows"], [
+            result["ports"][0], ["lan0", ["248", 180, False], ["812", 120, False]],
+        ])
         self.assertNotIn("days", result)
+        self.assertNotIn("daily_flows", result)
         breakdown = self.rpc(start, end, "wan0")
         self.assertEqual([x[0] for x in breakdown["days"]], [
             datetime.fromtimestamp(start, timezone.utc).date().isoformat(),
             datetime.fromtimestamp(end, timezone.utc).date().isoformat(), None])
         self.assertEqual(breakdown["days"][-1][1:], [["12", 60, False], [None, 0, False]])
+        self.assertEqual(breakdown["daily_flows"], breakdown["days"])
+        lan = self.rpc(start, end, "lan0")
+        self.assertEqual(lan["daily_flows"], [[day, tx, rx] for day, rx, tx in lan["days"]])
+
+    def test_flows_reject_overlap_even_when_the_port_direction_changes(self):
+        t = MIDNIGHT
+        self.write(t+30, t-30, {"wan0": ["12", None]})
+        self.write(t+50, t+10, {"wan0": [None, "7"]}, wan_interface="lan0")
+        result = self.rpc(t-30, t+50, "wan0")
+        self.assertEqual(result["ports"], [["wan0", ["12", 60, False], ["7", 40, False]]])
+        self.assertEqual(result["flows"], [["wan0", ["12", 60, True], [None, 0, False]]])
+        self.assertEqual(result["daily_flows"], [
+            [result["days"][0][0], [None, 0, False], [None, 0, False]],
+            [None, ["12", 60, False], [None, 0, False]],
+        ])
 
     def test_legacy_rates_resets_missing_and_overlapping_intervals(self):
         t = MIDNIGHT
@@ -163,6 +184,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(len(result["ports"]), 128)
         self.assertEqual(len(daily["days"]), 30)
         self.assertEqual(daily["ports"][0][1], [str(1234567890*30), 1800, False])
+        self.assertEqual(daily["flows"][0][1], [str(987654321*30), 1800, False])
 
     def test_scope_preserves_exact_splits_historical_roles_and_cache(self):
         t = MIDNIGHT
@@ -183,6 +205,23 @@ class UsageTests(unittest.TestCase):
             ["wan0", ["12", 120, False], ["0", 60, False]],
             ["lan0", ["1", 120, False], ["0", 60, False]],
         ])
+        self.assertEqual(wan["flows"], [
+            ["wan0", [str(large), 60, False], ["28", 120, False]],
+            ["lan0", ["80", 60, False], [str(large+14), 120, False]],
+        ])
+        self.assertEqual(lan["flows"], [
+            ["wan0", ["0", 60, False], ["12", 120, False]],
+            ["lan0", ["0", 60, False], ["1", 120, False]],
+        ])
+        self.assertEqual(query("Both")["flows"], [
+            ["wan0", [str(large+30), 120, False], ["40", 120, False]],
+            ["lan0", ["106", 180, False], [str(large+45), 180, False]],
+        ])
+        scoped_daily = query("WAN", "lan0")
+        self.assertEqual(scoped_daily["daily_flows"], [
+            [scoped_daily["days"][0][0], ["80", 60, False], ["15", 60, False]],
+            [None, [None, 0, False], [str(large-1), 60, False]],
+        ])
         self.assertTrue(lan["split_limited"])
         self.assertTrue(wan["split_limited"])
         self.assertFalse(query("Both")["split_limited"])
@@ -194,6 +233,26 @@ class UsageTests(unittest.TestCase):
             self.assertEqual([query(scope, port) for scope, port in scopes_and_ports], expected)
         with self.assertRaises(ValueError):
             query("other")
+
+    def test_missing_wan_uses_query_profile_with_the_same_cached_and_raw_counters(self):
+        t = MIDNIGHT
+        self.write(t+60, t, {"wan0": ["40", "10"], "lan0": ["60", "20"]}, wan_interface=None,
+                   wan={"wan0": ["25", "3"], "lan0": ["12", "19"]})
+        path = self.write(t+120, t+60, {"lan0": ["70", "30"]}, wan_interface="lan0")
+        expected = {scope: self.rpc(t, t+120, "lan0", scope=scope) for scope in usage.SCOPES}
+        self.assertEqual(expected["Both"]["flows"], [["lan0", ["90", 120, False], ["90", 120, False]]])
+        self.assertEqual(expected["WAN"]["flows"], [["lan0", ["89", 120, False], ["42", 120, False]]])
+        self.assertEqual(expected["LAN"]["flows"], [["lan0", ["1", 120, False], ["48", 120, False]]])
+        usage.archives._build(path, t, t+120, path.stat(), [900], self.profile, None, {})
+        with patch.object(usage, "MAX_SCAN_BYTES", 0):
+            self.assertEqual({scope: self.rpc(t, t+120, "lan0", scope=scope) for scope in usage.SCOPES}, expected)
+            self.profile["wan_interface"] = "lan0"
+            for scope in usage.SCOPES:
+                result = self.rpc(t, t+120, "lan0", scope=scope)
+                self.assertFalse(result["limited"])
+                self.assertEqual(result["ports"], expected[scope]["ports"])
+                self.assertEqual(result["flows"], result["ports"])
+                self.assertEqual(result["daily_flows"], result["days"])
 
     def test_unsafe_links_are_never_followed(self):
         t = MIDNIGHT

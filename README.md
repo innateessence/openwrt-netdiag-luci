@@ -33,7 +33,7 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 4. Return to **System → Software → Upload Package** and select the matching APK. Confirm its checksum and install. Refresh LuCI or sign in again. If you imported a one-time key, remove just that PEM after installation. Remove File Manager too if you no longer need it. It grants broad file access to authorized users.
 5. Go to **Status → Diagnostic Dashboard → Settings**. Confirm the WAN, review the interface checkboxes and history limits, then choose **Enable monitoring → Save & Apply**. Wait for **Collector running** and open **Dashboard**.
 
-**Upgrading to v0.13.0** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
+**Upgrading to v0.13.1** — Install the new APK in place and reload LuCI. No reboot is required. The installer keeps settings and history files. The collector applies retention limits starting with its first reading. Rebooting clears RAM history.
 
 - The collector rebuilds recent summaries from compatible saved data. Versions before v0.4.1 did not record the AP address and bridge with each reading. Those AP readings remain in the files. The dashboard starts a new AP series to avoid mixing results from different devices. A change of WAN interface, AP address or LAN bridge also separates the affected measurements.
 
@@ -41,11 +41,11 @@ Use the [signed GitHub release](https://github.com/innateessence/openwrt-netdiag
 - When upgrading from before v0.3.0, the new limits for individual measurements start blank. Older samples contribute the values they contain. Missing measurements such as historical AAAA timings stay blank. New readings can take more space, so a size cap may cover less time after the upgrade. Previously deleted history cannot be recovered.
 - Upgrades from before v0.3.0 use the new default probe intervals. Upgrading v0.3.x or later keeps your chosen intervals. See [Live measurements](#live-measurements) to adjust them.
 
-To check the v0.13.0 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
+To check the v0.13.1 files on a computer with OpenSSL, run these commands in the download directory (macOS also supports `shasum -a 256 -c SHA256SUMS`).
 
 ```sh
 sha256sum -c SHA256SUMS
-openssl pkey -pubin -in netdiag-0.13.0.pem -outform DER | openssl dgst -sha256
+openssl pkey -pubin -in netdiag-0.13.1.pem -outform DER | openssl dgst -sha256
 ```
 
 The project key is separate from OpenWrt's keys. Importing a key trusts packages signed by its holder. Without a configured project key each release gets its own temporary signing key, so use the matching PEM for each upgrade. If your firmware restricts file uploads or the official File Manager is unavailable, have an administrator provision the verified key first. [LuCI removes its temporary upload](https://github.com/openwrt/luci/blob/4574ce50db23612dffab7edd4ea2c3ac4bdc72c6/applications/luci-app-package-manager/htdocs/luci-static/resources/view/package-manager.js#L1105-L1136) after an install attempt. For a retry, select the original local APK again after correcting the trust or dependency error. Keep signature verification enabled.
@@ -94,10 +94,10 @@ Set the clock in **Settings → Display → Time format**. The layout, traffic s
 
 Expand **Traffic usage and exports** and choose a time range. **Today**, **Yesterday**, **This week** (Monday onward), month and billing periods use your browser's time zone. A billing day beyond the end of a month uses its last day. Rolling ranges end at the latest recent scheduled reading. Use **Refresh usage** to update the report. The live charts and interface table keep their own schedules.
 
-- **Received** and **Sent** come from the interface’s RX and TX byte counters measured over complete intervals. The display uses decimal units. Hover over a scaled amount or export CSV for the exact byte count. Count the WAN port once for internet usage. Adding its traffic to the LAN ports can count the same transfers twice.
-- **Coverage** shows how much of the requested time has valid counters. Gaps, resets, overlapping intervals and partial intervals at the range edges can reduce coverage. A dash means no measured interval. Rates recorded before v0.10.0 cannot reconstruct exact byte totals. Interface roles reflect your current settings.
+- **Download** and **Upload** follow the same direction as Monitored interfaces. On a WAN port, downloads are RX and uploads are TX. On a LAN port, downloads to the connected device are TX and uploads from it are RX. The dashboard uses the WAN assignment recorded with each interval, falling back to the current assignment when absent. The display uses decimal units. Hover over a scaled amount or export CSV for the exact byte count. Count the WAN port once for internet usage. Adding its traffic to the LAN ports can count the same transfers twice.
+- **Coverage** shows how much of the requested time has valid counters for each direction. A 75% upload coverage figure means uploads were measured for three quarters of the time. Missing intervals contribute no bytes to the total. Gaps, resets, overlapping intervals and partial intervals at the range edges can reduce coverage. A dash means no measured interval. Rates recorded before v0.10.0 cannot reconstruct exact byte totals. The displayed port name and role reflect your current settings.
 - Select an interface to see **daily usage** in UTC. An interval spanning two dates appears under **Across midnight**. The app caches daily totals in RAM and checks the underlying journal for changes. Reads of uncached data stop at 192 MiB or 10 seconds. The report flags an incomplete scan. For long ranges, check that your retention limits cover the period.
-- **Usage CSV** and **Daily usage CSV** include interface names, traffic scope, UTC bounds, byte counts and covered seconds. LAN port splits are estimates. **Chart CSV** exports the current Performance metric and viewport with timestamps, resolution and units. Traffic chart values use Mb/s and identify the selected scope.
+- **Usage CSV** and **Daily usage CSV** include interface names, traffic scope and UTC bounds. The original Received and Sent columns remain raw router RX and TX. The last four columns give download and upload byte counts and covered seconds in the same direction as the dashboard. LAN port splits are estimates. **Chart CSV** exports the current Performance metric and viewport with timestamps, resolution and units. Traffic chart values use Mb/s and identify the selected scope.
 - **Shareable diagnostics** downloads a JSON file locally. It includes timestamps, numeric health and network readings, categorized incidents, up to 120 recent points from the selected chart and any loaded usage totals. The report substitutes interface aliases and omits hostnames, addresses, topic URLs and raw incident messages. Review the file before sharing it.
 
 ## Inspect a chart

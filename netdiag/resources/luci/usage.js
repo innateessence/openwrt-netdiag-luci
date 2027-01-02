@@ -38,6 +38,18 @@ function usageDownload(filename,type,text){
 
 const usageScopeLabel=scope=>scope==='Both'?'Both (WAN + LAN)':scope;
 
+// Raw counters are always router RX/TX. The collector also supplies flows
+// oriented by each interval's WAN role, even if the port changed roles.
+// Fall back to the active profile when paired with an older collector.
+function usageFlows(rows,flows,wan,port){
+ return flows??rows.map(([key,rx,tx])=>(port??key)===wan?[key,rx,tx]:[key,tx,rx]);
+}
+
+const usageFlowHeaders=['Download bytes','Upload bytes','Download covered seconds','Upload covered seconds'];
+function usageFlowValues(down,up){
+ return [down[0],up[0],down[1],up[1]];
+}
+
 function* chartLinkIntervals(h){
  const end=Math.min(h.at+1,h.start+h.step*h.slots);
  for(const [series,lane] of (h.portLinkData||[]).entries()){
@@ -96,10 +108,12 @@ function shareableDiagnostics(report,history,metric,v6,profile,usage,scope='Both
   'Interface '+(profile.monitored_interfaces.indexOf(name)+1);
  const links=profile.monitored_interfaces.filter(name=>sample.ports?.[name]).map(name=>{
   const port=sample.ports[name];
+  const rx=finite(scope==='Both'?port.rx_mbps:scopedMinuteRate(sample,name,0));
+  const tx=finite(scope==='Both'?port.tx_mbps:scopedMinuteRate(sample,name,1));
+  const wan=name===(sample.wan_interface||profile.wan_interface);
   return {interface:alias(name),traffic_scope:scope,up:typeof port.up==='boolean'?port.up:null,
    link_mbps:finite(port.mbps),duplex:['full','half'].includes(port.duplex)?port.duplex:null,
-   receive_mbps:finite(scope==='Both'?port.rx_mbps:scopedMinuteRate(sample,name,0)),
-   send_mbps:finite(scope==='Both'?port.tx_mbps:scopedMinuteRate(sample,name,1)),
+   receive_mbps:rx,send_mbps:tx,download_mbps:wan?rx:tx,upload_mbps:wan?tx:rx,
    recent_counters:Object.fromEntries(['rx_errors','tx_errors','rx_crc_errors','rx_dropped','tx_dropped',
     'rx_missed_errors','carrier_changes'].map(key=>[key,finite(port.delta?.[key])]))};
  });
@@ -124,11 +138,15 @@ function shareableDiagnostics(report,history,metric,v6,profile,usage,scope='Both
  const speedTest=Number.isFinite(speed?.ts)?{observed_at:speed.ts,successful:speed.ok===true,
   download_mbps:finite(speed.download_mbps),upload_mbps:finite(speed.upload_mbps),
   idle_ms:finite(speed.idle_ms)}:null;
+ const flows=usage&&usageFlows(usage.ports,usage.flows,profile.wan_interface);
  const usageSummary=usage?{start:usage.start,end:usage.end,scope:usage.scope,
   limited:usage.limited,legacy:usage.legacy,split_limited:usage.split_limited,
-  bytes_by_interface:usage.ports.map(([name,rx,tx])=>({interface:alias(name),
-   received_bytes:rx[0],sent_bytes:tx[0],rx_covered_seconds:rx[1],tx_covered_seconds:tx[1],
-   overlapping_intervals:rx[2]||tx[2]}))}:null;
+  bytes_by_interface:usage.ports.map(([name,rx,tx],i)=>{
+   const [,down,up]=flows[i];
+   return {interface:alias(name),received_bytes:rx[0],sent_bytes:tx[0],rx_covered_seconds:rx[1],tx_covered_seconds:tx[1],
+    download_bytes:down[0],upload_bytes:up[0],download_covered_seconds:down[1],upload_covered_seconds:up[1],
+    overlapping_intervals:rx[2]||tx[2]||down[2]||up[2]};
+  })}:null;
  return {format:'Netdiag public diagnostics',version:1,generated_at:Math.floor(Date.now()/1000),
   time_basis:'Unix seconds. Interface identifiers and event messages omitted.',
   snapshot_at:finite(report?.ts),boot_at:finite(report?.boot_at),
@@ -173,9 +191,13 @@ function usagePanel(prefs){
  const csv=button('','Usage CSV',()=>{
   if(!result)return;
   const rows=[['Interface','Traffic scope','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
-   'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals']];
-  for(const [name,rx,tx] of result.ports)rows.push([name,result.scope,iso(result.start),iso(result.end),rx[0],tx[0],
-   rx[1],tx[1],result.limited,result.split_limited,rx[2]||tx[2]]);
+   'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals',
+   ...usageFlowHeaders]];
+  for(const [i,[name,rx,tx]] of result.ports.entries()){
+   const [,down,up]=result.flows[i];
+   rows.push([name,result.scope,iso(result.start),iso(result.end),rx[0],tx[0],
+    rx[1],tx[1],result.limited,result.split_limited,rx[2]||tx[2]||down[2]||up[2],...usageFlowValues(down,up)]);
+  }
   usageDownload('netdiag-usage.csv','text/csv;charset=utf-8',usageCsv(rows));
  });
  const chart=button('','Chart CSV',()=>{
@@ -260,24 +282,32 @@ function usagePanel(prefs){
      typeof result.legacy!=='boolean'||typeof result.limited!=='boolean'||
      port&&(!Array.isArray(result.days)||result.days.length>34||
       !result.days.every(r=>validRow(r,key=>key==null||typeof key==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(key)))))throw Error();
+  function paired(rows,flows){
+   const values=usageFlows(rows,flows,cfg.wan_interface,port);
+   if(!Array.isArray(values)||values.length!==rows.length||
+      !values.every((row,i)=>validRow(row,key=>key===rows[i][0])))throw Error('Mismatched usage directions');
+   return values;
+  }
+  result.flows=paired(result.ports,result.flows);
+  if(port)result.daily_flows=paired(result.days,result.daily_flows);
   return result;
  }
  function renderUsage(){
-  const {start,end,ports,legacy,limited,scope,split_limited}=result;
+  const {start,end,flows,legacy,limited,scope,split_limited}=result;
   const scopeLabel=usageScopeLabel(scope);
   const span=end-start;
   status.textContent=scopeLabel+' · '+when(start)+' – '+when(end)+' · '+Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const rows=ports.map(([name,rx,tx])=>{
+  const rows=flows.map(([name,down,up])=>{
    const display=cfg.port_names?.[name]||name;
    const link=button('usage-port',display,()=>loadDaily(name,display));
    link.title=scopeLabel+' daily usage for '+name;
    const role=name===cfg.wan_interface?'WAN':name===cfg.lan_uplink?'LAN uplink':'';
-   return [[link,role?cap(role):null],...reading(rx,span),...reading(tx,span)];
+   return [[link,role?cap(role):null],...reading(down,span),...reading(up,span)];
   });
-  const hasOverlap=ports.some(([,rx,tx])=>rx[2]||tx[2]);
-  const any=ports.some(([,rx,tx])=>rx[0]!=null||tx[0]!=null);
-  data.replaceChildren(...[table(['Interface',scopeLabel+' received','RX coverage',scopeLabel+' sent','TX coverage'],rows,'usage-tables'),
-   cap('Coverage uses whole counter intervals inside the selected range. Interface roles reflect the current profile.'),
+  const hasOverlap=flows.some(([,down,up])=>down[2]||up[2]);
+  const any=flows.some(([,down,up])=>down[0]!=null||up[0]!=null);
+  data.replaceChildren(...[table(['Interface','Download','Down coverage','Upload','Up coverage'],rows,'usage-tables'),
+   cap('Coverage counts complete intervals in the selected range. Port names and roles reflect the current profile.'),
    cap('WAN and LAN splits on LAN ports are estimates. Each row covers one interface, and the same traffic may appear on multiple interfaces.'),
    split_limited?cap('WAN/LAN coverage is limited because some intervals lack a recorded split.'):null,
    legacy?cap('Older readings contain rates only. Exact bytes are unavailable for those intervals.'):null,
@@ -334,18 +364,20 @@ function usagePanel(prefs){
   try{
    const next=await read(bounds,name,scope,valid);
    if(!valid())return;
-   const rows=next.days.map(([date,rx,tx])=>[date??'Across midnight',bytes(rx[0]),bytes(tx[0]),
-    rx[1].toLocaleString(),tx[1].toLocaleString()]);
+   const rows=next.daily_flows.map(([date,down,up])=>[date??'Across midnight',bytes(down[0]),bytes(up[0]),
+    down[1].toLocaleString(),up[1].toLocaleString()]);
    const exportDays=button('','Daily usage CSV',()=>{
     if(!valid())return;
     const header=['Interface','Traffic scope','Date (UTC)','Start (UTC)','End (UTC)','Received bytes','Sent bytes',
-     'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals'];
+     'Receive covered seconds','Send covered seconds','Incomplete scan','Incomplete WAN/LAN split','Overlapping intervals',
+     ...usageFlowHeaders];
+    const overlap=next.ports[0].slice(1).some(row=>row[2])||next.flows[0].slice(1).some(row=>row[2]);
     usageDownload('netdiag-daily-usage.csv','text/csv;charset=utf-8',usageCsv([header,
-     ...next.days.map(([date,rx,tx])=>[name,scope,date??'Across midnight',iso(next.start),iso(next.end),
-      rx[0],tx[0],rx[1],tx[1],next.limited,next.split_limited,next.ports[0][1][2]||next.ports[0][2][2]])]));
+     ...next.days.map(([date,rx,tx],i)=>[name,scope,date??'Across midnight',iso(next.start),iso(next.end),
+      rx[0],tx[0],rx[1],tx[1],next.limited,next.split_limited,overlap,...usageFlowValues(...next.daily_flows[i].slice(1))])]));
    });
    dayResult.replaceChildren(...[title(display+' · '+label+' daily usage'),rows.length?
-    table(['Date (UTC)',label+' received',label+' sent','RX seconds','TX seconds'],rows,'usage-tables'):
+    table(['Date (UTC)','Download','Upload','Down seconds','Up seconds'],rows,'usage-tables'):
     cap('No exact byte intervals are available for this interface.'),
     next.split_limited?cap('WAN/LAN coverage is limited because some intervals lack a recorded split.'):null,
     next.limited?cap('The scan was incomplete.'):null,rows.length?exportDays:null].filter(Boolean));

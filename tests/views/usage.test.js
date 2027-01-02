@@ -10,7 +10,7 @@ process.env.TZ = 'America/New_York';
 const source = fs.readFileSync(path.join(__dirname,'../../netdiag/resources/luci/usage.js'),'utf8');
 const {usageRange,shareableDiagnostics} = new Function('charts','chartSpec','chartColumn','chartValue','ipv6Charts','scopedMinuteRate',
   source+'\nreturn {usageRange,shareableDiagnostics};')({Traffic:true},()=>['Mb/s',16,'WAN RX','WAN TX'],
-   (_,start,__,i)=>start+i,(r,_,__,___,i)=>r[i],{},(_,__,i)=>i===0?17:0);
+   (_,start,__,i)=>start+i,(r,_,__,___,i)=>r[i],{},(_,name,i)=>name==='eth0'?(i===0?17:0):(i===0?3:15));
 
 test('calendar ranges use local midnight through DST and cap billing days at month end',()=>{
   const spring=usageRange('yesterday',1,new Date(2026,2,9,12));
@@ -32,13 +32,15 @@ test('shareable diagnostics contain real numeric data and omit identifying input
     active:{wan_v4:{since:1700,message:'https://example.test/password/123'}},
     events:[{key:'eth0_errors',since:1680,ts:1700,action:'recovered',message:'aa:bb:cc:dd:ee:ff'}],
     sample:{ports:{eth0:{rx_mbps:24,tx_mbps:2,mbps:1000,up:true,duplex:'full',delta:{rx_errors:3},
-     hostname:'private-desktop',mac:'aa:bb:cc:dd:ee:ff'}},route4:true,
+     hostname:'private-desktop',mac:'aa:bb:cc:dd:ee:ff'},eth1:{rx_mbps:4,tx_mbps:23,mbps:1000,up:true,duplex:'full'}},route4:true,
      dns:{'private.example':{ok:true,elapsed_ms:12}},
      system:{cpu_c:47,secret:'not allowed'},ap_id:'192.0.2.77'}};
   const row=Array(18).fill(null);
   row[0]=1700;row[16]=23;row[17]=2;
   const historical={start:1200,step:30,slots:20,rows:[row]};
-  const usage={start:1500,end:1800,scope:'WAN',limited:false,legacy:false,split_limited:true,ports:[['eth0',['123',180,false],['40',180,false]]]};
+  const usage={start:1500,end:1800,scope:'WAN',limited:false,legacy:false,split_limited:true,
+    ports:[['eth0',['123',180,false],['40',120,false]],['eth1',['31',60,false],['179',150,false]]],
+    flows:[['eth0',['123',180,false],['40',120,false]],['eth1',['140',120,false],['70',90,false]]]};
   const result=shareableDiagnostics(report,historical,'Traffic',false,privateProfile,usage,'WAN');
   assert.equal(result.snapshot.system.cpu_c,47);
   assert.equal(result.snapshot.links[0].interface,'WAN');
@@ -49,10 +51,23 @@ test('shareable diagnostics contain real numeric data and omit identifying input
   assert.equal(result.snapshot.links[0].traffic_scope,'WAN');
   assert.equal(result.snapshot.links[0].receive_mbps,17);
   assert.equal(result.snapshot.links[0].send_mbps,0);
+  assert.equal(result.snapshot.links[0].download_mbps,17);
+  assert.equal(result.snapshot.links[0].upload_mbps,0);
+  assert.equal(result.snapshot.links[1].receive_mbps,3);
+  assert.equal(result.snapshot.links[1].send_mbps,15);
+  assert.equal(result.snapshot.links[1].download_mbps,15);
+  assert.equal(result.snapshot.links[1].upload_mbps,3);
   assert.equal(result.usage.scope,'WAN');
   assert.equal(result.usage.split_limited,true);
   assert.equal(result.usage.bytes_by_interface[0].received_bytes,'123');
-  assert.doesNotMatch(JSON.stringify(result),/secret-router|192\.0\.2\.77|password|https:\/\/|eth0|private-desktop|aa:bb:cc|private\.example|not allowed/);
+  const client=result.usage.bytes_by_interface[1];
+  assert.deepEqual([client.received_bytes,client.sent_bytes,client.rx_covered_seconds,client.tx_covered_seconds],['31','179',60,150]);
+  assert.deepEqual([client.download_bytes,client.upload_bytes,client.download_covered_seconds,client.upload_covered_seconds],['140','70',120,90]);
+  const legacy=shareableDiagnostics(report,historical,'Traffic',false,privateProfile,{...usage,flows:undefined},'WAN');
+  const legacyClient=legacy.usage.bytes_by_interface[1];
+  assert.deepEqual([legacyClient.download_bytes,legacyClient.upload_bytes,legacyClient.download_covered_seconds,legacyClient.upload_covered_seconds],
+    ['179','31',150,60]);
+  assert.doesNotMatch(JSON.stringify(result),/secret-router|192\.0\.2\.77|password|https:\/\/|eth[01]|private-desktop|aa:bb:cc|private\.example|not allowed/);
 });
 
 test('usage starts collapsed, uses one range request and loads daily readings only when requested',async()=>{
@@ -101,6 +116,97 @@ test('usage starts collapsed, uses one range request and loads daily readings on
   await view.tick();
   assert.equal(requests.length,4);
 });
+
+for(const withFlows of [false,true]){
+  test(`usage shows interface download and upload for all scopes ${withFlows?'with historical flows':'with an older collector'}`,async()=>{
+    const scopeNames=['WAN','LAN','Both'];
+    const config={...profile,monitored_interfaces:['eth0','eth1','eth2'],port_names:{eth2:'MiniPC'}};
+    const now=Math.floor(Date.now()/1000);
+    const status={schema:1,profile:config,host:'router',ts:now,active:{},events:[],
+      sample:{wan_interface:'eth0',ports:{},system:{},probes:{},dns:{}}};
+    const date=new Date(now*1000).toISOString().slice(0,10);
+    const view=createView('dashboard-native',{
+      [paths.config]:config,[paths.status]:status,
+      [paths.service]:{profile:config,state:'running',ts:now,message:''},
+      '/etc/netdiag/display.json':{usageRange:'5'},
+    },{storage:{getItem:key=>key==='netdiag.trafficScope'?'WAN':null},window:{setTimeout(){}},exec(args){
+      if(args[0]!=='usage')return;
+      const [,from,to,scopeArg,port]=args;
+      const scope=scopeArg.slice(1), delta=scopeNames.indexOf(scope)*10;
+      assert.equal(Number(to)-Number(from),300);
+      const bytes=(amount,seconds)=>[String(amount+delta),seconds,false];
+      const wan=['eth0',bytes(121,150),bytes(24,120)];
+      const uplink=['eth1',bytes(6,120),bytes(13,120)];
+      const client=['eth2',bytes(15,90),bytes(210,180)];
+      const result={start:Number(from),end:Number(to),scope,limited:false,legacy:false,split_limited:false,
+        ports:port?[client]:[wan,uplink,client]};
+      if(port)result.days=[[date,bytes(4,15),bytes(80,120)]];
+      if(withFlows){
+        // The historical direction totals differ from what today's port role would imply.
+        const historical=['eth2',bytes(99,150),bytes(126,60)];
+        result.flows=port?[historical]:[wan,[uplink[0],uplink[2],uplink[1]],historical];
+        if(port)result.daily_flows=[[date,bytes(68,75),bytes(16,60)]];
+      }
+      return {code:0,stdout:JSON.stringify(result)};
+    }});
+    const downloads=new Map();
+    const create=view.document.createElement;
+    view.document.createElement=tag=>{
+      const node=create(tag);
+      if(tag==='a')node.click=()=>downloads.set(node.download,node.href);
+      return node;
+    };
+    const root=await view.render();
+    const find=(parent,name)=>parent.walk().find(node=>node.className?.split(' ').includes(name));
+    const button=(parent,label)=>parent.walk().find(node=>node.tagName==='button'&&node.textContent===label);
+    const panel=find(root,'usage-panel');
+    const scopeControls=find(root,'port-scope');
+    const table=container=>find(panel,container).walk().find(node=>node.tagName==='table');
+    const cells=row=>row.children.map(cell=>cell.textContent);
+    const headings=table=>cells(table.children[0].children[0]);
+    const rows=table=>table.children[1].children.map(cells);
+    async function csv(label,filename){
+      button(panel,label).listeners.click();
+      const url=downloads.get(filename);
+      assert.ok(url);
+      try{
+        const text=await (await fetch(url)).text();
+        return text.trimEnd().split('\r\n').map(line=>line.slice(1,-1).split('","'));
+      }finally{URL.revokeObjectURL(url);}
+    }
+    panel.open=true;
+    await panel.ontoggle();
+    await button(panel,'MiniPC').listeners.click();
+    for(const [index,scope] of scopeNames.entries()){
+      if(index)await button(scopeControls,scope).listeners.click();
+      const delta=index*10;
+      const format=values=>values.map(value=>String(value+delta));
+      const [download,upload]=format(withFlows?[99,126]:[210,15]);
+      const [dayDown,dayUp]=format(withFlows?[68,16]:[80,4]);
+      const coverage=withFlows?['50%','20%']:['60%','30%'];
+      const seconds=withFlows?['150','60']:['180','90'];
+      const daySeconds=withFlows?['75','60']:['120','15'];
+      const main=table('usage-data'),daily=table('usage-day-result');
+      assert.deepEqual(headings(main),['Interface','Download','Down coverage','Upload','Up coverage']);
+      assert.deepEqual(headings(daily),['Date (UTC)','Download','Upload','Down seconds','Up seconds']);
+      assert.ok(find(panel,'usage-status').textContent.startsWith(scope==='Both'?'Both (WAN + LAN) ·':scope+' ·'));
+      const [wan,,client]=rows(main);
+      assert.deepEqual(wan.slice(1),[121+delta+' B','50%',24+delta+' B','40%']);
+      assert.deepEqual(client,['MiniPC',download+' B',coverage[0],upload+' B',coverage[1]]);
+      assert.deepEqual(rows(daily),[[date,dayDown+' B',dayUp+' B',...daySeconds]]);
+      const [header,...intervals]=await csv('Usage CSV','netdiag-usage.csv');
+      const [dailyHeader,dailyInterval]=await csv('Daily usage CSV','netdiag-daily-usage.csv');
+      const exportFields=['Download bytes','Upload bytes','Download covered seconds','Upload covered seconds'];
+      assert.deepEqual(header.slice(-4),exportFields);
+      assert.deepEqual(dailyHeader.slice(-4),exportFields);
+      const csvClient=intervals.find(row=>row[0]==='eth2');
+      assert.deepEqual(csvClient.slice(4,8),[...format([15,210]),'90','180']);
+      assert.deepEqual(csvClient.slice(-4),[download,upload,...seconds]);
+      assert.deepEqual(dailyInterval.slice(5,9),[...format([4,80]),'15','120']);
+      assert.deepEqual(dailyInterval.slice(-4),[dayDown,dayUp,...daySeconds]);
+    }
+  });
+}
 
 test('scope switches invalidate published usage and retain an open daily breakdown',async()=>{
   const now=Math.floor(Date.now()/1000);
